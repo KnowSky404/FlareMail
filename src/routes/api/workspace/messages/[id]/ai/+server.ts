@@ -7,7 +7,12 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
   const session = await requireWorkspaceMailboxSession(event);
   const language = event.url.searchParams.get('language') ?? event.locals.locale ?? 'zh-CN';
   if (language !== 'zh-CN' && language !== 'en') throw new ApiError(400, 'AI_INVALID_LANGUAGE', 'Unsupported analysis language.');
-  return apiSuccess(event, await workspaceMailAi(getRequestEnv(event)!, session, requirePathParam(event, 'id'), { language }));
+  try {
+    return apiSuccess(event, await workspaceMailAi(getRequestEnv(event)!, session, requirePathParam(event, 'id'), { language }));
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== 'AI_MESSAGE_UNSUPPORTED') throw error;
+    return apiSuccess(event, { status: 'unsupported', analysis: null, language });
+  }
 });
 
 export const POST: RequestHandler = withApiHandler(async (event) => {

@@ -28,7 +28,7 @@
   import TextField from '$lib/components/ui/TextField.svelte';
   import { ClientApiError, requestJson } from '$lib/client/api';
   import { AUTH_EXPIRED_EVENT } from '$lib/client/auth-session';
-  import { createWorkspaceSync, WORKSPACE_SESSION_ENDED_EVENT } from '$lib/client/workspace-sync';
+  import { createWorkspaceSync, WORKSPACE_SESSION_ENDED_EVENT, type WorkspaceSyncEvent } from '$lib/client/workspace-sync';
   import { useLocale } from '$lib/i18n/runtime.svelte';
 
   type Sender = { email: string; createdAt: string };
@@ -213,7 +213,7 @@
     window.addEventListener(WORKSPACE_SESSION_ENDED_EVENT, cancel);
     return {
       signal: controller.signal,
-      channel,
+      publish: (event: WorkspaceSyncEvent) => (sync ?? channel).publish(event),
       close: () => {
         window.removeEventListener(AUTH_EXPIRED_EVENT, cancel);
         window.removeEventListener(WORKSPACE_SESSION_ENDED_EVENT, cancel);
@@ -230,13 +230,16 @@
     pending = true; error = ''; operationError = ''; failedReleaseId = null; status = ''; retryTarget = null;
     try {
       const result = await requestJson<{ email: string }>('/api/workspace/blocked-senders', { method: 'POST', body: JSON.stringify({ email }), signal: write.signal });
-      write.channel.publish({ type: 'blocked-senders-changed' });
+      write.publish({ type: 'blocked-senders-changed' });
       if (current !== generation) return;
       if (!senders.some((sender) => sender.email === result.email)) senders = [...senders, { email: result.email, createdAt: '' }].sort((a, b) => a.email.localeCompare(b.email));
       email = '';
       status = t('blocked.saved');
     } catch (error) {
-      if (!write.signal.aborted && (!(error instanceof ClientApiError) || error.status < 400 || error.status >= 500)) write.channel.publish({ type: 'blocked-senders-changed' });
+      if (!write.signal.aborted && (!(error instanceof ClientApiError) || error.status < 400 || error.status >= 500)) {
+        write.publish({ type: 'blocked-senders-changed' });
+        if (current === generation) refreshRequested = true;
+      }
       if (current === generation) operationError = t('blocked.saveFailed');
     } finally { write.close(); if (current === generation) pending = false; }
   }
@@ -249,12 +252,15 @@
     pending = true; error = ''; operationError = ''; failedReleaseId = null; status = ''; retryTarget = null;
     try {
       await requestJson('/api/workspace/blocked-senders', { method: 'DELETE', body: JSON.stringify({ email: address }), signal: write.signal });
-      write.channel.publish({ type: 'blocked-senders-changed' });
+      write.publish({ type: 'blocked-senders-changed' });
       if (current !== generation) return;
       senders = senders.filter((sender) => sender.email !== address);
       status = t('blocked.removed');
     } catch (error) {
-      if (!write.signal.aborted && (!(error instanceof ClientApiError) || error.status < 400 || error.status >= 500)) write.channel.publish({ type: 'blocked-senders-changed' });
+      if (!write.signal.aborted && (!(error instanceof ClientApiError) || error.status < 400 || error.status >= 500)) {
+        write.publish({ type: 'blocked-senders-changed' });
+        if (current === generation) refreshRequested = true;
+      }
       if (current === generation) operationError = t('blocked.removeFailed');
     } finally {
       write.close();
@@ -291,8 +297,8 @@
         inInbox = result.message.archivedAt === null;
       }
       rememberRelease(id, false);
-      write.channel.publish({ type: 'mailbox-refresh', id: `email:${id}` });
-      write.channel.publish({ type: 'blocked-senders-changed' });
+      write.publish({ type: 'mailbox-refresh', id: `email:${id}` });
+      write.publish({ type: 'blocked-senders-changed' });
       notifyRelease?.(id);
       if (current !== generation) return;
       page = { ...page, items: page.items.filter((item) => item.id !== id) };

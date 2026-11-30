@@ -22,7 +22,7 @@ export interface MailAiAnalysis {
 }
 
 export interface MailAiResponse {
-  status: 'disabled' | 'unconfigured' | 'empty' | 'processing' | 'ready';
+  status: 'disabled' | 'unconfigured' | 'unsupported' | 'empty' | 'processing' | 'ready';
   analysis: MailAiAnalysis | null;
   truncated?: boolean;
   updatedAt?: number;

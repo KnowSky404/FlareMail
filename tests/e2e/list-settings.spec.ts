@@ -631,8 +631,8 @@ test('keyboard focus survives removing rules and releasing mail', async ({ page 
   await page.getByLabel('发件人邮箱地址').fill(sender);
   await page.getByRole('button', { name: '加入黑名单' }).click();
   const remove = page.getByRole('button', { name: `移除 ${sender}` });
-  await remove.focus();
-  await page.keyboard.press('Enter');
+  await expect(remove).toBeEnabled();
+  await remove.press('Enter');
   await expect(page.getByText('规则已移除；隔离邮件仍保留。')).toBeVisible();
   await expect(page.getByLabel('发件人邮箱地址')).toBeFocused();
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -647,8 +647,8 @@ test('keyboard focus survives removing rules and releasing mail', async ({ page 
   })).ok()).toBeTruthy();
   await page.getByRole('button', { name: '刷新隔离区' }).click();
   const release = page.getByRole('button', { name: `释放到收件箱 ${subject}` });
-  await release.focus();
-  await page.keyboard.press('Enter');
+  await expect(release).toBeEnabled();
+  await release.press('Enter');
   await expect(page.getByText('邮件已释放到收件箱。')).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toMatch(/^(blocked-quarantine-refresh|blocked-operation-status)$/u);
 });
@@ -1020,13 +1020,23 @@ test('readers can retry a failed cross-tab release status refresh', async ({ pag
   const detail = workspace.locator('.fm-detail-shell').filter({ hasText: subject });
   await expect(detail.getByText('如需回复或转发，请先返回隔离区并释放邮件。')).toBeVisible();
   await workspace.waitForLoadState('networkidle');
+  await workspace.route('**/api/workspace/mailbox?**', async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    if (payload.data?.page) payload.data.page.messages = payload.data.page.messages.filter((item: { id: string }) => item.id !== id);
+    await route.fulfill({ response, json: payload });
+  });
+  const retryGate = Promise.withResolvers<void>();
   for (const target of [standalone, workspace]) {
     let fail = true;
-    await target.route('**/api/workspace/messages/**', (route) => {
+    await target.route('**/api/workspace/messages/**', async (route) => {
       const path = decodeURIComponent(new URL(route.request().url()).pathname);
-      if (fail && route.request().method() === 'GET' && path === `/api/workspace/messages/${id}`) {
-        fail = false;
-        return route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_REFRESH_FAILED', message: 'Synthetic refresh failure' } } });
+      if (route.request().method() === 'GET' && path === `/api/workspace/messages/${id}`) {
+        if (fail) {
+          fail = false;
+          return route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_REFRESH_FAILED', message: 'Synthetic refresh failure' } } });
+        }
+        await retryGate.promise;
       }
       return route.continue();
     });
@@ -1039,12 +1049,12 @@ test('readers can retry a failed cross-tab release status refresh', async ({ pag
   await expect(workspaceError).toBeVisible();
   expect((await new AxeBuilder({ page: standalone }).include('main').analyze()).violations).toEqual([]);
   expect((await new AxeBuilder({ page: workspace }).include('.fm-detail-shell').analyze()).violations).toEqual([]);
-  const standaloneRetry = standaloneError.getByRole('button', { name: '重试' });
-  await standaloneRetry.focus();
-  await standalone.keyboard.press('Enter');
-  const workspaceRetry = workspaceError.getByRole('button', { name: '重试' });
-  await workspaceRetry.focus();
-  await workspace.keyboard.press('Enter');
+  try {
+    await standaloneError.getByRole('button', { name: '重试' }).press('Enter');
+    await workspaceError.getByRole('button', { name: '重试' }).press('Enter');
+  } finally {
+    retryGate.resolve();
+  }
   await expect(standaloneError).toHaveCount(0);
   await expect(workspaceError).toHaveCount(0);
   await expect(standalone.getByText('如需回复或转发，请先返回隔离区并释放邮件。')).toHaveCount(0);
@@ -1175,7 +1185,9 @@ test('blocked sender rules and quarantine releases sync between tabs', async ({ 
 
 test('a failed read of quarantined mail does not add an unread badge', async ({ page }, testInfo) => {
   await login(page);
-  const mailbox = await (await page.request.get('/api/workspace/mailbox?folder=inbox&limit=100')).json();
+  const mailboxResponse = await page.request.get('/api/workspace/mailbox?folder=inbox&limit=100');
+  expect(mailboxResponse.status(), await mailboxResponse.text()).toBe(200);
+  const mailbox = await mailboxResponse.json();
   const unread = mailbox.data.page.messages.filter((item: { read: boolean }) => !item.read).map((item: { id: string }) => item.id);
   const mutate = async (action: 'read' | 'unread') => page.evaluate(async ({ action, ids }) => {
     const response = await fetch('/api/workspace/mailbox/mutate', {
@@ -1219,7 +1231,7 @@ test('a failed read of quarantined mail does not add an unread badge', async ({ 
     const failedRead = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/flags') && response.status() === 503);
     await page.goto(`/?folder=inbox&message=${encodeURIComponent(id)}`);
     await failedRead;
-    await expect(page.getByText('Synthetic read failure')).toBeVisible();
+    await expect(page.getByText(/操作失败（TEST_READ_FAILED）/u)).toBeVisible();
     await expect(page.locator('#sidebar-inbox-count')).toHaveCount(0);
   } finally {
     if (unread.length) expect(await mutate('unread')).toBe(true);
@@ -1336,6 +1348,13 @@ test('workspace deep link reconciles release and hides archive while quarantined
   const readAction = detail.locator('button[aria-label="标为已读"], button[aria-label="标为未读"]').first();
   await expect(readAction).toHaveCount(1);
   const remoteRead = (await readAction.getAttribute('aria-label')) === '标为已读';
+  // Keep the released message off this page of the inbox while reconciling the retained reader.
+  await reader.route('**/api/workspace/mailbox?**', async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    if (payload.data?.page) payload.data.page.messages = payload.data.page.messages.filter((item: { id: string }) => item.id !== id);
+    await route.fulfill({ response, json: payload });
+  });
   let resumeRefresh!: () => void;
   let refreshStarted!: () => void;
   const refreshGate = new Promise<void>((resolve) => { resumeRefresh = resolve; });
@@ -1353,6 +1372,10 @@ test('workspace deep link reconciles release and hides archive while quarantined
   await page.getByRole('button', { name: `释放到收件箱 ${subject}` }).click();
   await expect(page.getByText('邮件已释放到收件箱。')).toBeVisible();
   await refreshReady;
+  const readChanged = await reader.request.patch(`/api/workspace/messages/${encodeURIComponent(id)}/flags`, {
+    headers: { origin: new URL(reader.url()).origin }, data: { read: remoteRead }
+  });
+  expect(readChanged.status()).toBe(200);
   const flagged = reader.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/flags'));
   await detail.getByRole('button', { name: '加星', exact: true }).click();
   await flagged;

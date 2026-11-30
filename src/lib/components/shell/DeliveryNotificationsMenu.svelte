@@ -176,7 +176,7 @@
       </div>
     {/snippet}
   </DropdownMenu>
-  <span class="sr-only" role="status">{notifications.summary ? countDescription : ''}</span>
+  <span class="sr-only inset-s-0" role="status">{notifications.summary ? countDescription : ''}</span>
 </div>
 
 <style>

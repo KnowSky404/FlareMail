@@ -446,6 +446,21 @@ describe('D1 mailbox pages', () => {
     expect((await loadMailboxPage(env, workspace, query('inbox', { query: 'label:"Project Beta"' }))).messages.map(({ id }) => id))
       .toEqual(['email:incoming-1']);
   });
+  test('loads labels for a full 100-message page within the D1 parameter limit', async () => {
+    const { env, workspace, database } = fixture();
+    const insert = database.query(`INSERT INTO workspace_messages
+      (id, user_id, folder, from_name, from_email, to_name, to_email, subject, preview, body, sent_at, labels_json)
+      VALUES (?, 'user-1', 'inbox', 'Sender', 'sender@example.test', 'Owner', 'owner@example.test', 'Personal', '', '', '2026-08-14T12:00:00.000Z', '[]')`);
+    for (let index = 0; index < 100; index++) insert.run(`large-page-${index}`);
+    const label = await createMailLabel(env.DB, workspace.userId, 'Follow up');
+    await setMailMessageLabel(env.DB, workspace.userId, label.id, { kind: 'workspace', id: 'large-page-0' }, true);
+
+    const page = await loadMailboxPage(env, workspace, query('inbox', { limit: 100 }));
+    expect(page.messages).toHaveLength(100);
+    expect(page.messages.filter((message) => message.userLabels?.length).map(({ id, userLabels }) => ({ id, userLabels })))
+      .toEqual([{ id: 'large-page-0', userLabels: [label] }]);
+  });
+
   test('bulk-labels only selected Owner mail across folders in one transaction', async () => {
     const { env, workspace, database } = fixture();
     database.query("INSERT INTO workspace_users (id, name, role) VALUES ('user-1', 'Ada', 'owner'), ('user-2', 'Bob', 'owner')").run();

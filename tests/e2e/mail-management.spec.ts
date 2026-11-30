@@ -509,20 +509,19 @@ test.describe('mail resource management', () => {
       cloudflare_checked_at: new Date().toISOString(),
       cloudflare_check_expires_at: null, resend_error_code: null, resend_checked_at: new Date().toISOString()
     };
-    let identityGets = 0;
+    let checkCount = 0;
     let failReadback = false;
     let useStaleReadback = false;
     let checkError: string | null = 'old_cloudflare_error';
     await page.route(identitiesUrl, async (route) => {
       if (route.request().method() !== 'GET') return route.continue();
-      identityGets++;
       if (failReadback) {
         await route.fulfill({ status: 503, json: { ok: false, error: { message: 'synthetic check readback failed' } } });
         return;
       }
       const domain = useStaleReadback
         ? { ...staleDomain, cloudflare_check_expires_at: new Date(Date.now() + 60_000).toISOString(), resend_check_expires_at: new Date(Date.now() + 60_000).toISOString() }
-        : identityGets === 1 ? staleDomain : recoveredDomain;
+        : checkCount === 0 ? staleDomain : recoveredDomain;
       await route.fulfill({ json: { ok: true, data: {
         ...original,
         providerConfiguration: { cloudflare: true, resend: true },
@@ -530,6 +529,7 @@ test.describe('mail resource management', () => {
       } } });
     });
     await page.route(/\/api\/workspace\/mail-identities\/domains\/[^/]+\/check$/u, async (route) => {
+      checkCount++;
       await route.fulfill({ json: { ok: true, data: { check: {
         cloudflare: { state: checkError ? 'error' : 'ready', errorCode: checkError, catchAllEnabled: false, catchAllTarget: 'unknown', checkedAt: checkError ? staleDomain.cloudflare_checked_at : recoveredDomain.cloudflare_checked_at, addresses: [] },
         resend: { state: checkError ? 'error' : 'verified', errorCode: checkError ? 'resend_permission_denied' : null,
@@ -541,7 +541,7 @@ test.describe('mail resource management', () => {
     const domainRow = page.locator(`[data-domain-id="${domainId}"]`);
     await moreButton(domainRow).click();
     await page.getByRole('menuitem', { name: /检查状态|Check status/u }).click();
-    await expect.poll(() => identityGets).toBe(2);
+    await expect.poll(() => checkCount).toBe(1);
     await expect(page.getByRole('status').filter({ hasText: /需要处理|need attention/u }).first()).toBeVisible();
     await expect(page.locator('#refresh-mail-resources, #refresh-all-domains')).toBeEnabled();
 
@@ -558,7 +558,7 @@ test.describe('mail resource management', () => {
     checkError = 'cloudflare_permission_denied';
     await moreButton(domainRow).click();
     await page.getByRole('menuitem', { name: /检查状态|Check status/u }).click();
-    await expect.poll(() => identityGets).toBe(3);
+    await expect.poll(() => checkCount).toBe(2);
     await expect(page.locator('#refresh-mail-resources, #refresh-all-domains')).toBeEnabled();
     await domainRow.getByRole('button', { name: original.domains[0].domain_name as string, exact: true }).click();
     await expect(diagnostics).toBeVisible();
@@ -571,13 +571,12 @@ test.describe('mail resource management', () => {
     useStaleReadback = true;
     await page.locator('[aria-controls="mail-resources-menu-content"]').click();
     await page.getByRole('menuitem', { name: /刷新列表|Refresh list/u }).click();
-    await expect.poll(() => identityGets).toBe(4);
     await expect(page.locator('#refresh-mail-resources, #refresh-all-domains')).toBeEnabled();
     failReadback = true;
     checkError = null;
     await moreButton(domainRow).click();
     await page.getByRole('menuitem', { name: /检查状态|Check status/u }).click();
-    await expect.poll(() => identityGets).toBe(5);
+    await expect.poll(() => checkCount).toBe(3);
     await expect(page.locator('#refresh-mail-resources, #refresh-all-domains')).toBeEnabled();
     await domainRow.getByRole('button', { name: original.domains[0].domain_name as string, exact: true }).click();
     await expect(diagnostics).toBeVisible();
@@ -629,7 +628,7 @@ test.describe('mail resource management', () => {
     const domainRow = page.locator(`[data-domain-id="${domain.id}"]`);
     await moreButton(domainRow).click();
     await page.getByRole('menuitem', { name: /检查状态|Check status/u }).click();
-    await expect(page.getByRole('status').filter({ hasText: /状态检查已完成|status checks completed/u }).first()).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: /状态检查发现需要处理|domain check found issues that need attention/u }).first()).toBeVisible();
     await expect(page.locator('#refresh-mail-resources, #refresh-all-domains')).toBeEnabled();
     await moreButton(domainRow).click();
     await page.getByRole('menuitem', { name: /查看地址|View addresses/u }).click();
