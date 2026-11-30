@@ -41,6 +41,7 @@
   });
   const panelId = $props.id();
   const analysis = $derived(result?.analysis);
+  const currentCategory = $derived(message.inboxCategoryOverride ?? result?.appliedCategory ?? message.inboxCategory ?? 'primary');
   const generation = $derived<Generation | null>(invalidCache || analysis
     ? 'regenerate' : result?.status === 'empty' ? 'generate' : null);
   const details = $derived([
@@ -103,9 +104,10 @@
   }
   function toggle() { open = !open; if (open && !result) void load(); }
   async function apply() {
-    if (!analysis?.suggestion || !onApplyCategory || applying || message.inboxCategoryOverride) return;
+    const category = analysis?.suggestion?.category;
+    if (!category || category === currentCategory || !onApplyCategory || applying || message.inboxCategoryOverride) return;
     applying = true; error = '';
-    try { const category = analysis.suggestion.category; await onApplyCategory(message, category); appliedCategory = category; }
+    try { await onApplyCategory(message, category); appliedCategory = category; }
     catch { error = t('ai.applyFailed'); }
     finally { applying = false; }
   }
@@ -173,14 +175,15 @@
           {/each}
         </div>
         <div id={`${panelId}-category`} role="tabpanel" aria-labelledby={`${panelId}-tab-category`} tabindex="0" hidden={view !== 'category'} class="ai-view">
-          <p class="text-xs text-[var(--fm-text-muted)]">{t('ai.currentCategory', { category: t(`mail.category.${message.inboxCategoryOverride ?? result?.appliedCategory ?? message.inboxCategory ?? 'primary'}`) })}</p>
+          <p class="text-xs text-[var(--fm-text-muted)]">{t('ai.currentCategory', { category: t(`mail.category.${currentCategory}`) })}</p>
           {#if analysis.suggestion}
             <div>
               <p class="font-semibold">{t(`mail.category.${analysis.suggestion.category}`)}</p>
               <p>{analysis.suggestion.reason}</p>
             </div>
             <p class="text-xs text-[var(--fm-text-muted)]">{t('ai.confidence', { confidence: Math.round(analysis.suggestion.confidence * 100) })}</p>
-            {#if message.inboxCategoryOverride || applied}<p role="status">{t(applied ? 'ai.applied' : 'ai.manual')}</p>
+            {#if message.inboxCategoryOverride}<p role="status">{t(applied ? 'ai.applied' : 'ai.manual')}</p>
+            {:else if analysis.suggestion.category === currentCategory}<p role="status">{t('ai.categoryMatches')}</p>
             {:else if onApplyCategory && !message.archivedAt}<Button size="sm" loading={applying} disabled={busy} onclick={() => void apply()}>{t('ai.apply')}</Button>
             {:else}<p class="text-xs">{t('ai.inboxOnly')}</p>{/if}
           {:else}<p>{t('ai.noSuggestion')}</p>{/if}
