@@ -575,21 +575,22 @@ test('restores a draft from the trash', async ({ page, consoleErrors }) => {
 
 test('persists the selected theme across reload', async ({ page, consoleErrors }, testInfo) => {
   await login(page);
-  if (projectIsMobile(testInfo.project.name)) {
-    await page.getByRole('button', { name: '打开导航' }).click({ force: true });
-    await pressHeadlessControl(page.getByRole('navigation', { name: '移动端导航' }).getByRole('button', { name: '设置', exact: true }));
-    await expect(page.getByRole('dialog', { name: '移动端导航' })).toBeHidden();
-  } else {
-    await clickHeadlessControl(page.getByRole('button', { name: '设置', exact: true }).first());
+  async function selectTheme(theme: 'dark' | 'light') {
+    if (projectIsMobile(testInfo.project.name)) {
+      const navigation = page.getByRole('dialog', { name: '移动端导航' });
+      if (!await navigation.isVisible()) await page.getByRole('button', { name: '打开导航' }).click({ force: true });
+      await navigation.getByLabel('颜色主题').selectOption(theme);
+    } else {
+      const preferences = page.getByRole('radiogroup', { name: '颜色主题' });
+      if (!await preferences.isVisible()) await pressHeadlessControl(page.getByRole('button', { name: '显示偏好', exact: true }));
+      await pressHeadlessControl(preferences.getByRole('radio', { name: theme === 'dark' ? '深色' : '浅色', exact: true }));
+    }
   }
-  const theme = page.getByLabel('颜色主题');
-  await expect(theme).toBeVisible();
-  await theme.selectOption('dark');
+  await selectTheme('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.reload();
-  await expect(theme).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await theme.selectOption('light');
+  await selectTheme('light');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await assertNoConsoleErrors(consoleErrors);
 });

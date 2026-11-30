@@ -159,6 +159,7 @@
 
     const frame = requestAnimationFrame(() => {
       if (viewportAware) positionInViewport();
+      if (menuElement?.contains(document.activeElement)) return;
       if (contentRole === 'menu') focusItem(0);
       else {
         const preferred = initialFocusSelector ? menuElement?.querySelector<HTMLElement>(initialFocusSelector) : null;

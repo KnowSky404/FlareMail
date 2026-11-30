@@ -147,8 +147,8 @@
       {#if busy}
         <p role="status" class="ai-status"><LoaderCircle class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />{t('ai.loading')}</p>
       {/if}
-      {#if result?.status === 'disabled' || result?.status === 'unconfigured'}
-        <p role="status" class="ai-status">{t(result.status === 'disabled' ? 'ai.disabled' : 'ai.unconfigured')}</p>
+      {#if result?.status === 'disabled' || result?.status === 'unconfigured' || result?.status === 'unsupported'}
+        <p role="status" class="ai-status">{t(`ai.${result.status}`)}</p>
       {:else if !busy && (result?.status === 'processing' || result?.refreshing || error)}
         <div class="flex flex-wrap items-center gap-2">
           {#if result?.status === 'processing' || result?.refreshing}<p role="status" class="ai-status">{t('ai.processing')}</p>{/if}

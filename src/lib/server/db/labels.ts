@@ -137,12 +137,13 @@ function targetForMessage(message: MailMessage): LabelTarget {
 export async function attachMailLabels(db: D1Database, ownerId: string, messages: MailMessage[]): Promise<void> {
   if (!messages.length) return;
   const targets = messages.map(targetForMessage);
-  const clauses = targets.map(() => '(message_kind = ? AND message_id = ?)').join(' OR ');
   const rows = await db.prepare(`SELECT ml.message_kind, ml.message_id, l.id, l.name
     FROM mail_message_labels AS ml JOIN mail_labels AS l
       ON l.owner_user_id = ml.owner_user_id AND l.id = ml.label_id
-    WHERE ml.owner_user_id = ? AND (${clauses}) ORDER BY l.name_key, l.id`)
-    .bind(ownerId, ...targets.flatMap((target) => [target.kind, target.id]))
+    WHERE ml.owner_user_id = ? AND (ml.message_kind, ml.message_id) IN (
+      SELECT json_extract(value, '$.kind'), json_extract(value, '$.id') FROM json_each(?)
+    ) ORDER BY l.name_key, l.id`)
+    .bind(ownerId, JSON.stringify(targets))
     .all<{ message_kind: MailLabelMessageKind; message_id: string; id: string; name: string }>();
   const byTarget = new Map<string, MailUserLabel[]>();
   for (const row of rows.results ?? []) {
