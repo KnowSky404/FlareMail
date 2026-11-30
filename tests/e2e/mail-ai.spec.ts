@@ -536,7 +536,12 @@ test('cached AI suggestion matching the current category needs no confirmation',
       suggestion: { category: 'primary', confidence: 0.98, reason: 'Synthetic category explanation' }
     } } } });
   });
-  await login(page);
+  // Let the initial workspace request finish before leaving for the standalone reader.
+  const [summary] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/workspace/attention/summary' && response.ok()),
+    login(page)
+  ]);
+  await summary.finished();
   const panel = page.getByRole('region', { name: title });
   await page.goto(messageUrl, { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(messageUrl);

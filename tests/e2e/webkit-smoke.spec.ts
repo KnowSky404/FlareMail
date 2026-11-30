@@ -113,10 +113,11 @@ test('keeps the floating compose footer visible in a short desktop WebKit viewpo
   await clickHeadlessControl(page.getByRole('button', { name: '写邮件', exact: true }).first());
   const composeDialog = page.getByRole('dialog', { name: '新邮件' });
   await page.setViewportSize({ width: 1366, height: 320 });
-  const panel = await composeDialog.boundingBox();
-  const footer = await composeDialog.locator('.compose-window-footer').boundingBox();
-  expect(panel!.y + panel!.height).toBeLessThanOrEqual(320);
-  expect(footer!.y + footer!.height).toBeLessThanOrEqual(320);
+  const footer = composeDialog.locator('.compose-window-footer');
+  await expect(footer).toBeVisible();
+  const bottom = (locator: typeof composeDialog) => locator.evaluate((element) => element.getBoundingClientRect().bottom);
+  await expect.poll(() => bottom(composeDialog)).toBeLessThanOrEqual(320);
+  await expect.poll(() => bottom(footer)).toBeLessThanOrEqual(320);
   await page.screenshot({ path: join(tmpdir(), 'flaremail-compose-floating-short-webkit.png'), fullPage: false });
   await assertNoHorizontalOverflow(page);
   await assertNoConsoleErrors(consoleErrors);
