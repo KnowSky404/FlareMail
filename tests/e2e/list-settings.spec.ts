@@ -626,8 +626,9 @@ test('leaving the blocked tab invalidates an in-flight page navigation', async (
 test('keyboard focus survives removing rules and releasing mail', async ({ page }, testInfo) => {
   await login(page);
   await page.goto('/?folder=settings&tab=blocked');
-  const sender = `focus-${testInfo.project.name}@sender.test`;
-  const subject = `Focus quarantine ${testInfo.project.name}`;
+  const fixtureId = `${testInfo.project.name}-${testInfo.repeatEachIndex}`;
+  const sender = `focus-${fixtureId}@sender.test`;
+  const subject = `Focus quarantine ${fixtureId}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
   await page.getByRole('button', { name: '加入黑名单' }).click();
   const remove = page.getByRole('button', { name: `移除 ${sender}` });
@@ -637,9 +638,10 @@ test('keyboard focus survives removing rules and releasing mail', async ({ page 
   await expect(page.getByLabel('发件人邮箱地址')).toBeFocused();
   await page.getByLabel('发件人邮箱地址').fill(sender);
   await page.getByRole('button', { name: '加入黑名单' }).click();
+  await expect(remove).toBeEnabled();
   const raw = [
     `From: Test Sender <${sender}>`, 'To: e2e-admin@flaremail.test',
-    `Message-ID: <focus-${testInfo.project.name}@sender.test>`,
+    `Message-ID: <focus-${fixtureId}@sender.test>`,
     `Subject: ${subject}`, 'Content-Type: text/plain; charset=utf-8', '', 'Local fake message.'
   ].join('\r\n');
   expect((await page.request.post('/cdn-cgi/local/email?from=bounce%40sender.test&to=e2e-admin%40flaremail.test', {
