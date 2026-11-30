@@ -1,7 +1,8 @@
+import { decodeJwt } from 'jose';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { consumeLoginAttempt } from '$lib/server/auth/rate-limit';
 import { mcpScopeMask, scopesFromMask } from '$lib/domain/mail/mcp';
-import { isMcpOwnerConfiguration, mcpConfig, mcpPaths } from './config';
+import { isAllowedMcpClient, isMcpOwnerConfiguration, mcpConfig, mcpPaths } from './config';
 import { boundedMcpBody, McpHttpError, privateMcpResponse, requireContentType } from './http';
 import { createMcpAuthorizationServer, exchangeFor, isGrantProps, type GrantProps } from './oauth';
 import { activeAccess, credentialDigest, findLiveCredential, ownerPolicy, recordTokenIssue, revokeIssuedCredential, revokeReplayedExchange } from './store';
@@ -87,8 +88,11 @@ export async function handleMcpEndpoint(request: Request, env: CloudflareEnv, ct
     const form = new URLSearchParams(body);
     if ([...form.keys()].some((name) => form.getAll(name).length !== 1)) return error(400, 'invalid_request');
     if (form.has('resource') && form.get('resource') !== config.resource) return error(400, 'invalid_target');
-    const exchange = await exchangeFor(form, signal);
     const client = requestClientId(request, form);
+    if ((client && !isAllowedMcpClient(client, config)) || (!client && form.get('client_assertion'))) {
+      return error(400, 'invalid_client');
+    }
+    const exchange = await exchangeFor(form, signal);
     if (form.get('grant_type') === 'authorization_code') {
       // The provider can revoke a spent code before checking its PKCE verifier.
       const proof = client && exchange && await findLiveCredential(env.DB, config.issuer, client, 'code', exchange.digest);
@@ -130,10 +134,16 @@ export async function handleMcpEndpoint(request: Request, env: CloudflareEnv, ct
 
 function requestClientId(request: Request, form: URLSearchParams) {
   const encoded = /^Basic[ \t]+([^ \t]+)$/iu.exec(request.headers.get('authorization') ?? '')?.[1];
-  if (!encoded) return form.get('client_id');
   try {
-    const [id] = atob(encoded).split(':', 1);
-    return id ? decodeURIComponent(id.replace(/\+/gu, ' ')) : null;
+    if (encoded) {
+      const credentials = atob(encoded);
+      const separator = credentials.indexOf(':');
+      return separator < 1 ? null : decodeURIComponent(credentials.slice(0, separator).replace(/\+/gu, ' '));
+    }
+    const id = form.get('client_id');
+    const assertion = form.get('client_assertion');
+    // This issuer only selects the client and D1 proof. The provider verifies the signature.
+    return id || (assertion ? decodeJwt(assertion).iss : null) || null;
   } catch {
     return null;
   }

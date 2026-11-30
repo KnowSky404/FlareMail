@@ -2,7 +2,8 @@
   "name": "flaremail",
   "compatibilityDate": "2026-08-19",
   "compatibilityFlags": [
-    "nodejs_compat"
+    "nodejs_compat",
+    "global_fetch_strictly_public"
   ],
   "vars": {
     "APP_ENV": "development",

@@ -5,10 +5,13 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import AxeBuilder from '@axe-core/playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { generateKeyPair, SignJWT } from 'jose';
 import { E2E_PASSWORD, E2E_USERNAME } from './fixtures';
 
 const settings = '/api/workspace/integrations/mcp';
 const chatGptCallback = 'https://chatgpt.com/connector_platform_oauth_redirect';
+const chatGptClientId = 'https://chatgpt.com/oauth/client.json';
+const assertionType = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const endpointHeaders = { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' };
 const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
   protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'FlareMail test', version: '1' }
@@ -103,9 +106,15 @@ test('authorizes and queries read-only tools with the official MCP SDK @mcp', as
   expect(challenge.headers()['www-authenticate']).toContain('/.well-known/oauth-protected-resource/mcp');
   const discovery = await page.request.get('/.well-known/oauth-authorization-server');
   expect(await discovery.json()).toMatchObject({ issuer: base, code_challenge_methods_supported: ['S256'],
-    authorization_response_iss_parameter_supported: true });
+    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: true,
+    token_endpoint_auth_methods_supported: expect.arrayContaining(['none', 'client_secret_post', 'client_secret_basic', 'private_key_jwt']) });
   expect((await page.request.get('/mcp')).status()).toBe(405);
   expect((await page.request.post('/mcp/register', { data: { redirect_uris: ['https://example.test/callback'] } })).status()).toBe(400);
+  const dynamic = await page.request.post('/mcp/register', { data: {
+    redirect_uris: [chatGptCallback], token_endpoint_auth_methods_supported: ['private_key_jwt', 'none']
+  } });
+  expect(dynamic.status()).toBe(201);
+  expect(await dynamic.json()).toMatchObject({ token_endpoint_auth_method: 'none' });
   expect((await postMcp('invalid')).status()).toBe(401);
   expect((await page.request.post('/mcp', { headers: { ...endpointHeaders, Origin: 'https://invalid.test' }, data: init })).status()).toBe(403);
 
@@ -288,6 +297,96 @@ test('authorizes and queries read-only tools with the official MCP SDK @mcp', as
   expect(afterRevocation.some((item: { status: string }) => item.status === 'active')).toBe(false);
   expect((await postMcp(revocable.tokens.access_token)).status()).toBe(401);
   await save(page.request, base, { action: 'settings', enabled: false, scopes: ['mail.read'] });
+});
+
+test('rejects unapproved CIMD clients at consent and token exchange @mcp', async ({ page, baseURL: origin }) => {
+  const base = origin!;
+  await login(page, base);
+  await save(page.request, base, { action: 'settings', enabled: true, scopes: ['mail.read'] });
+  const unapprovedClient = 'https://chatgpt.com/oauth/unconfigured/client.json';
+  const options = {
+    resource: new URL(base + '/mcp'), scope: 'mail.read', state: 'cimd-policy',
+    metadata: await (await page.request.get('/.well-known/oauth-authorization-server')).json()
+  };
+  for (const [clientId, redirectUri] of [
+    [unapprovedClient, chatGptCallback],
+    [chatGptClientId, base + '/mcp-test-callback'],
+    ['https://example.test/client.json', chatGptCallback]
+  ]) {
+    const { authorizationUrl } = await startAuthorization(new URL(base), {
+      ...options, clientInformation: { client_id: clientId }, redirectUrl: new URL(redirectUri)
+    });
+    await page.goto(authorizationUrl.href);
+    await expect(page.getByText(/授权请求无效|authorization request is invalid/u)).toBeVisible();
+    await expect(page.getByRole('button', { name: /授权访问|Allow access/ })).toHaveCount(0);
+  }
+  const { privateKey } = await generateKeyPair('RS256');
+  const assertion = await new SignJWT({}).setProtectedHeader({ alg: 'RS256' })
+    .setIssuer(unapprovedClient).setSubject(unapprovedClient).setAudience(base).setExpirationTime('2m')
+    .setJti('unapproved-cimd').sign(privateKey);
+  for (const form of [
+    { client_id: unapprovedClient },
+    { client_assertion: assertion, client_assertion_type: assertionType }
+  ]) {
+    const response = await page.request.post('/mcp/token', { form: {
+      ...form, grant_type: 'refresh_token', refresh_token: 'synthetic-credential'
+    } });
+    expect(response.status()).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_client' });
+  }
+  await save(page.request, base, { action: 'settings', enabled: false, scopes: ['mail.read'] });
+});
+
+test('connects using the published ChatGPT client metadata @mcp', async ({ page, baseURL: origin }) => {
+  test.skip(process.env.FLAREMAIL_E2E_CHATGPT_CIMD !== 'true', 'This check resolves OpenAI’s public client document.');
+  const base = origin!;
+  const resource = new URL(base + '/mcp');
+  await login(page, base);
+  await save(page.request, base, { action: 'settings', enabled: true, scopes: ['mail.read'] });
+  try {
+    const state = randomBytes(24).toString('base64url');
+    const discovery = await page.request.get('/.well-known/oauth-authorization-server');
+    const { authorizationUrl, codeVerifier } = await startAuthorization(new URL(base), {
+      metadata: await discovery.json(), clientInformation: { client_id: chatGptClientId },
+      redirectUrl: new URL(chatGptCallback), resource, scope: 'mail.read', state
+    });
+    const isCallback = (url: URL) => url.origin + url.pathname === chatGptCallback;
+    await page.route(isCallback, (route) => route.fulfill({ contentType: 'text/plain', body: 'Synthetic callback' }));
+    await page.goto(authorizationUrl.href);
+    await expect(page.getByText(/ChatGPT/u)).toBeVisible();
+    await page.getByRole('button', { name: /授权访问|Allow access/ }).click();
+    await page.waitForURL(isCallback);
+    const reply = new URL(page.url()).searchParams;
+    expect(reply.get('iss')).toBe(base);
+    expect(reply.get('state')).toBe(state);
+    const code = reply.get('code');
+    expect(code).toBeTruthy();
+    const exchange = await page.request.post('/mcp/token', { form: {
+      grant_type: 'authorization_code', client_id: chatGptClientId, redirect_uri: chatGptCallback,
+      code: code!, code_verifier: codeVerifier, resource: resource.href
+    } });
+    expect(exchange.status()).toBe(200);
+    const tokens = await exchange.json();
+    const refresh = await page.request.post('/mcp/token', { form: {
+      grant_type: 'refresh_token', client_id: chatGptClientId, refresh_token: tokens.refresh_token, resource: resource.href
+    } });
+    expect(refresh.status()).toBe(200);
+    const rotated = await refresh.json();
+    expect(rotated.refresh_token).not.toBe(tokens.refresh_token);
+    const post = () => page.request.post(resource.href, {
+      headers: { ...endpointHeaders, Authorization: `Bearer ${rotated.access_token}` },
+      data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fetch', arguments: { id: 'e2e-inbox-message' } } }
+    });
+    const fetched = await post();
+    expect(await fetched.json()).toMatchObject({ result: { structuredContent: { id: 'e2e-inbox-message' } } });
+    const revoked = await page.request.post('/mcp/token', { form: {
+      client_id: chatGptClientId, token: rotated.refresh_token
+    } });
+    expect(revoked.status()).toBe(200);
+    expect((await post()).status()).toBe(401);
+  } finally {
+    await save(page.request, base, { action: 'settings', enabled: false, scopes: ['mail.read'] });
+  }
 });
 
 test('integration settings are accessible across languages and themes @mcp', async ({ page, baseURL: origin }, testInfo) => {

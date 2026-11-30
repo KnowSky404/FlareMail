@@ -5,7 +5,7 @@ import { consumeLoginAttempt } from '$lib/server/auth/rate-limit';
 import { validateCsrfOrigin } from '$lib/server/auth/csrf';
 import { mcpScopes, mcpScopeMask, scopesFromMask } from '$lib/domain/mail/mcp';
 import { getRequestEnv } from '$lib/server/workspace-api';
-import { isAllowedRedirect, isMcpOwnerConfiguration, mcpConfig, mcpPaths, type McpConfig } from '$lib/server/mcp/config';
+import { isAllowedMcpClient, isAllowedRedirect, isMcpOwnerConfiguration, mcpConfig, mcpPaths, type McpConfig } from '$lib/server/mcp/config';
 import { boundedMcpBody, requireContentType } from '$lib/server/mcp/http';
 import { addPendingGrant, authorizationCodeKey, consumeConsent, credentialDigest, ownerPolicy, startConsent } from '$lib/server/mcp/store';
 
@@ -45,10 +45,11 @@ export const load: PageServerLoad = async (event) => {
     const rate = await consumeLoginAttempt(env.DB, `mcp:authorize:${session.userId}`, Date.now(), 30, 60_000);
     if (!rate.allowed) return { status: 'unavailable' as const };
     const params = event.url.searchParams;
+    const redirectUri = params.get('redirect_uri') ?? '';
     if (event.url.search.length > 4096 || [...params.keys()].some((key) => params.getAll(key).length !== 1) ||
         (params.has('resource') && params.get('resource') !== config.resource) ||
         params.get('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/u.test(params.get('code_challenge') ?? '') ||
-        !params.get('redirect_uri') || !isAllowedRedirect(params.get('redirect_uri')!, config)) {
+        !isAllowedRedirect(redirectUri, config) || !isAllowedMcpClient(params.get('client_id') ?? '', config, redirectUri)) {
       return { status: 'invalid' as const };
     }
     const request = await oauth.parseAuthRequest(event.request);
@@ -101,7 +102,8 @@ export const actions: Actions = {
         const cookie = cookieFrom(approved.headers);
         if (cookie) event.cookies.delete(cookie[1]!, { path: '/', secure: true, sameSite: 'lax' });
         const auth = approved.request;
-        if (auth.issuer !== config.issuer || auth.resource !== config.resource || !isAllowedRedirect(auth.redirectUri, config)) return fail(400, { reason: 'invalid' });
+        if (auth.issuer !== config.issuer || auth.resource !== config.resource || !isAllowedRedirect(auth.redirectUri, config) ||
+            !isAllowedMcpClient(auth.clientId, config, auth.redirectUri)) return fail(400, { reason: 'invalid' });
         const requested = auth.scope.length ? mcpScopeMask(auth.scope) : policy.scopes;
         const scopes = policy.scopes & requested & mcpScopeMask(selected);
         if (!scopes) {

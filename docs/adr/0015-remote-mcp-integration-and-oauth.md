@@ -15,12 +15,14 @@ both protocol paths in the browser acceptance suite.
 [SDK protocol compatibility](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions).
 
 Use `@cloudflare/workers-oauth-provider` `1.4.0` for authorization server
-metadata, DCR, RFC 9207, PKCE, redirect verification, encrypted opaque tokens and
+metadata, CIMD, DCR, RFC 9207, PKCE, redirect verification, encrypted opaque tokens and
 the consent transaction. Code redemption and refresh wait for the KV per-key write interval before claiming a credential in D1. The token audience derives from the sole permitted
 RFC 8707 resource, the exact configured MCP URL. Deploy a dedicated
-`OAUTH_KV` namespace. CIMD introduces metadata network fetch and another
-trust boundary. DCR satisfies ChatGPT compatibility with a fixed redirect
-allowlist and bounded registration. [Provider](https://github.com/cloudflare/workers-oauth-provider).
+`OAUTH_KV` namespace. Limit CIMD lookups to exact ChatGPT document URLs with
+their matching allowlisted callbacks. Use the Worker's strictly public fetch
+mode and let the provider authenticate client assertions against published
+keys. Keep bounded DCR registration for compatible clients.
+[Provider](https://github.com/cloudflare/workers-oauth-provider).
 [ChatGPT OAuth](https://developers.openai.com/plugins/build/auth).
 
 KV provides storage for the provider and has eventual consistency. A D1 grant

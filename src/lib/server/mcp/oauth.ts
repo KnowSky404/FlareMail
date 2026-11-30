@@ -41,6 +41,7 @@ export function createMcpAuthorizationServer(
     authorizeEndpoint: mcpPaths.authorize,
     tokenEndpoint: mcpPaths.token,
     clientRegistrationEndpoint: mcpPaths.register,
+    clientIdMetadataDocumentEnabled: true,
     scopesSupported: [...mcpScopes],
     accessTokenTTL: accessLifetime,
     refreshTokenTTL: grantLifetime,
@@ -65,7 +66,8 @@ export function createMcpAuthorizationServer(
         return { code: 'invalid_redirect_uri', description: 'Use an allowlisted redirect URI.' };
       }
       const allowed = new Set(['client_name', 'redirect_uris', 'grant_types', 'response_types',
-        'token_endpoint_auth_method', 'scope', 'client_uri', 'logo_uri', 'software_id', 'software_version']);
+        'token_endpoint_auth_method', 'token_endpoint_auth_methods_supported', 'scope',
+        'client_uri', 'logo_uri', 'software_id', 'software_version']);
       if (Object.keys(metadata).some((key) => !allowed.has(key)) ||
           (metadata.client_name !== undefined && (typeof metadata.client_name !== 'string' ||
             metadata.client_name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(metadata.client_name))) ||
