@@ -38,27 +38,29 @@ const categoryConfirmationTest = test.extend<{ restoreInboxFixture: void }>({
 
 for (const reader of ['workspace', 'standalone']) {
   categoryConfirmationTest(`AI category confirmation retains the address boundary after reclassification (${reader})`, async ({ page, consoleErrors }) => {
-    let generated = false;
+    let generations = 0;
     let removeAutomaticallyCategorizedRow = false;
     let metadataStarred = false;
     let delayUpdatesRefresh: Promise<void> | undefined;
     const refreshedCategory = Promise.withResolvers<void>();
     const split = reader === 'workspace' && (page.viewportSize()?.width ?? 0) > 900;
     await page.route(`**${path}*`, async (route) => {
-      if (route.request().method() === 'POST') {
-        generated = true;
+      const generating = route.request().method() === 'POST';
+      if (generating) {
+        generations++;
         removeAutomaticallyCategorizedRow = reader === 'workspace';
       }
-      await route.fulfill({ json: { ok: true, data: generated ? { status: 'ready', appliedCategory: 'updates', analysis: {
+      const automatic = generations === 1;
+      await route.fulfill({ json: { ok: true, data: generations ? { status: 'ready', ...(generating && automatic ? { appliedCategory: 'security' } : {}), analysis: {
         summary: 'Synthetic reclassification', keyPoints: [], actionItems: [], dates: [], language: 'zh-CN',
-        suggestion: { category: 'updates', confidence: 0.9, reason: 'Service update' }
+        suggestion: { category: automatic ? 'security' : 'updates', confidence: 0.9, reason: 'Synthetic reason' }
       } } : { status: 'empty', analysis: null }, requestId: 'fake-reclassification' } });
     });
     await page.route('**/api/workspace/messages/e2e-inbox-message', async (route) => {
       if (route.request().method() !== 'GET') return route.continue();
       const response = await route.fetch(); const body = await response.json();
-      if (response.ok() && generated && (reader === 'standalone' || removeAutomaticallyCategorizedRow) && !body.data.message.inboxCategoryOverride) {
-        body.data.message.inboxCategory = 'updates';
+      if (response.ok() && generations && (reader === 'standalone' || removeAutomaticallyCategorizedRow) && !body.data.message.inboxCategoryOverride) {
+        body.data.message.inboxCategory = 'security';
       }
       if (response.ok() && reader === 'workspace') body.data.message.starred = metadataStarred;
       await route.fulfill({ response, json: body });
@@ -109,11 +111,17 @@ for (const reader of ['workspace', 'standalone']) {
       await expect(page).not.toHaveURL(/message=/u);
     }
     await panel.getByRole('tab', { name: '分类建议', exact: true }).click();
+    const apply = panel.getByRole('button', { name: '确认应用此分类' });
+    await expect(panel.getByText('当前分类：账号安全', { exact: true })).toBeVisible();
+    await expect(apply).toHaveCount(0);
+    await expect(panel.getByText('当前分类与 AI 建议一致。')).toBeVisible();
+    await confirmAnalysis(page, panel.getByRole('button', { name: '同意重新生成', exact: true }), '同意重新生成');
+    await expect(apply).toBeEnabled();
     const detail = page.getByRole('region', { name: '邮件详情', exact: true });
     metadataStarred = true;
     const [request] = await Promise.all([
       page.waitForRequest((request) => request.method() === 'PATCH' && request.url().endsWith('/api/workspace/mailbox/categories')),
-      panel.getByRole('button', { name: '确认应用此分类' }).click()
+      apply.click()
     ]);
     expect(request.postDataJSON()).toMatchObject({ ids: ['e2e-inbox-message'], onlyIfAutomatic: true,
       scope: { section: 'inbox', category: 'all', identityFilter: { kind: 'address', id: addressId } } });
@@ -128,7 +136,6 @@ for (const reader of ['workspace', 'standalone']) {
         channel.postMessage({ type: 'mailbox-refresh' });
         channel.close();
       });
-      const apply = panel.getByRole('button', { name: '确认应用此分类' });
       await expect(apply).toBeVisible();
       await apply.click();
       await expect(panel.getByText(/已有手动分类|已应用分类/u)).toBeVisible();
@@ -518,6 +525,29 @@ for (const change of ['bulk refresh', 'late not-found response']) {
     } finally { release.resolve(); }
   });
 }
+
+test('cached AI suggestion matching the current category needs no confirmation', { tag: '@ci-core' }, async ({ page, consoleErrors }) => {
+  const messageUrl = '/messages/e2e-bulk-02?folder=inbox';
+  let posts = 0;
+  await page.route('**/api/workspace/messages/e2e-bulk-02/ai*', async (route) => {
+    if (route.request().method() === 'POST') posts++;
+    await route.fulfill({ json: { ok: true, data: { status: 'ready', analysis: {
+      summary: 'Synthetic cached analysis', keyPoints: [], actionItems: [], dates: [], language: 'zh-CN',
+      suggestion: { category: 'primary', confidence: 0.98, reason: 'Synthetic category explanation' }
+    } } } });
+  });
+  await login(page);
+  const panel = page.getByRole('region', { name: title });
+  await page.goto(messageUrl, { waitUntil: 'domcontentloaded' });
+  await expect(page).toHaveURL(messageUrl);
+  await panel.getByRole('tab', { name: '分类建议', exact: true }).click();
+  await expect(panel.getByText('当前分类：主要往来', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '确认应用此分类' })).toHaveCount(0);
+  await expect(panel.getByText('当前分类与 AI 建议一致。')).toBeVisible();
+  await expect(panel.getByText('Synthetic category explanation')).toBeVisible();
+  expect(posts).toBe(0);
+  await assertNoConsoleErrors(consoleErrors);
+});
 
 test('AI accessible summary, explicit category application and cached refresh', async ({ page, consoleErrors }, info) => {
   let generations = 0;
