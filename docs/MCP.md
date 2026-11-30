@@ -32,14 +32,22 @@ and scope checks. [Official SDK protocol compatibility](https://ts.sdk.modelcont
    client needs its own Owner approval. Attachment metadata starts unchecked in
    both settings and consent.
 
+Add `global_fetch_strictly_public` to `compatibilityFlags` in existing private
+target files to advertise Client ID Metadata Document (CIMD) support. The
+checked-in targets already include this flag. FlareMail accepts ChatGPT's
+published CIMD client with `private_key_jwt` or PKCE public-client authentication.
+It looks up only the built-in ChatGPT document and documents that correspond to
+explicitly configured ChatGPT callbacks. DCR and pre-registered clients remain
+available.
+
 Optional `MCP_ALLOWED_REDIRECT_URIS` is a comma-separated list of exact redirect
 URIs for additional clients. The standard ChatGPT callback
 `https://chatgpt.com/connector_platform_oauth_redirect` is built in. If ChatGPT
 shows a callback-ID-specific URL, copy that exact URL from its plugin management
 page into the allowlist. The provider advertises RFC 9207 issuer identification
-and returns `iss` on success and on consent denial. Client registration uses
-DCR with PKCE S256. The server advertises its actual client authentication
-methods. See [OpenAI's authentication guide](https://developers.openai.com/plugins/build/auth#redirect-url).
+and returns `iss` on success and on consent denial. OAuth uses PKCE S256 for
+every authorization. The server advertises its client authentication methods.
+See [OpenAI's authentication guide](https://developers.openai.com/plugins/build/auth#redirect-url).
 
 ### Cloudflare Access
 
@@ -129,11 +137,12 @@ mail under their own policies. Links and responses remain private.
 
 ## Connect from ChatGPT
 
-1. In ChatGPT on the web, open **Plugins** and choose the option to add a
-   custom MCP server. Availability depends on the account and workspace policy.
-2. Paste the exact endpoint from FlareMail, choose **OAuth** and select DCR
-   where the client asks for a registration method. Use the callback displayed by
-   ChatGPT and the redirect configuration above.
+1. In ChatGPT on the web, open the workspace's app settings and add a custom
+   MCP server. Follow the account and workspace requirements in the guide below.
+2. Paste the exact endpoint from FlareMail and choose **OAuth**. Select CIMD
+   when the target advertises it, or select DCR for a target that uses dynamic
+   registration. Use the callback displayed by ChatGPT and the redirect
+   configuration above.
 3. Install/connect the plugin. Sign in through FlareMail's normal Owner login.
    Review the client name, redirect host and scopes before approving.
 4. Verify tool discovery and call `search`, `fetch`, and one domain tool using
@@ -163,7 +172,9 @@ FLAREMAIL_E2E_MCP=true FLAREMAIL_E2E_PROJECT=desktop bunx playwright test tests/
 ```
 
 Run each project separately for isolated rate limits. The test uses the official
-SDK as a compatible Streamable HTTP client.
+SDK as a compatible Streamable HTTP client. Set `FLAREMAIL_E2E_CHATGPT_CIMD=true`
+to include a test that resolves OpenAI's public client document, intercepts the
+callback locally, and exercises OAuth and message fetching with synthetic fixtures.
 Alternatively, run the [official Inspector](https://github.com/modelcontextprotocol/inspector)
 and choose Streamable HTTP. Configure the Inspector client's exact callback URI,
 start OAuth, log in as the local Owner, and approve. Test initialization, tools
@@ -218,6 +229,4 @@ before deployment. See [Workers limits](https://developers.cloudflare.com/worker
 [D1 limits](https://developers.cloudflare.com/d1/platform/limits/), and
 [KV pricing](https://developers.cloudflare.com/kv/platform/pricing/).
 
-The current tool catalog is read-only. Mail writes, attachment downloads,
-CIMD, OAuth/OIDC account linking beyond the Owner, and Apps SDK UI are outside
-this implementation.
+The current tool catalog provides read-only queries for the Owner's mailbox.
