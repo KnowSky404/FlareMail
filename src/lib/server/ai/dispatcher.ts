@@ -33,7 +33,8 @@ export async function dispatchMailAiJobs(env: CloudflareEnv, options: { provider
           await finishMailAiJob(env.DB, job, 'failed'); continue;
         }
         view = await workspaceMailAi(env, session, id, { analyze: true, timeoutMs: Math.max(1, deadline - Date.now()),
-          beforeAnalyze: () => reserveMailAiJobAttempt(env.DB, job) }, options.provider);
+          beforeAnalyze: () => reserveMailAiJobAttempt(env.DB, job),
+          checkAnalyzeAuthorization: async () => Boolean(await isMailAiJobAuthorized(env.DB, job)) }, options.provider);
       }
       if (view.analysis) {
         const applied = await applyMailAiJobCategory(env.DB, job, view.analysis);

@@ -18,6 +18,7 @@
     ariaControls,
     ariaDescribedBy,
     tooltipSide = 'bottom',
+    containTooltipEscape = false,
     containerClass = '',
     touchTarget = true,
     class: className = '',
@@ -36,6 +37,7 @@
     ariaControls?: string;
     ariaDescribedBy?: string;
     tooltipSide?: 'top' | 'right' | 'bottom' | 'left';
+    containTooltipEscape?: boolean;
     containerClass?: string;
     touchTarget?: boolean;
     class?: string;
@@ -43,7 +45,7 @@
   } = $props();
 </script>
 
-<Tooltip content={title ?? ariaLabel} side={tooltipSide} class={cn('shrink-0', containerClass)}>
+<Tooltip content={title ?? ariaLabel} side={tooltipSide} containEscape={containTooltipEscape} class={cn('shrink-0', containerClass)}>
   {#snippet trigger(tooltipId)}
     <button
       {id}

@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import BlockSenderDialog from './BlockSenderDialog.svelte';
   import MessageMetadata from './MessageMetadata.svelte';
   import {
     Archive,
     Inbox,
     ArrowLeft,
     ArrowUpRight,
+    Ban,
     Forward,
     Maximize2,
     Mail,
@@ -19,11 +21,14 @@
     X
   } from '@lucide/svelte';
   import {
+    isValidMailboxEmail,
+    normalizeMailboxEmail,
     parseAddressList,
     type DeliveryStatus,
     type InboundMessageDetail,
     type MailMessage
   } from '$lib/domain/mail';
+  import { isClientAuthExpired } from '$lib/client/auth-session';
   import { translateCount } from '$lib/i18n';
   import { Avatar, ConfirmDialog, DropdownMenu, IconButton, StatusBadge } from '$lib/components/ui';
   import { useLocale } from '$lib/i18n/runtime.svelte';
@@ -93,6 +98,8 @@
   let removeConfirmOpen = $state(false);
   let actionsMenuOpen = $state(false);
   let subjectExpanded = $state(false);
+  let blockTarget = $state<{ messageId: string; email: string; restoreFocus: HTMLElement | null } | null>(null);
+  let blockSavedFor = $state<string | null>(null);
   const i18n = useLocale();
   const { t } = i18n;
 
@@ -121,6 +128,30 @@
 
   const senderName = $derived(message?.folder === 'inbox' ? message.fromName : message?.toName);
   const senderEmail = $derived(message?.folder === 'inbox' ? message.fromEmail : message?.toEmail);
+  const blockEmail = $derived(!trashMode && message?.folder === 'inbox' && isValidMailboxEmail(message.fromEmail)
+    ? normalizeMailboxEmail(message.fromEmail) : null);
+
+  $effect(() => {
+    if (blockTarget && blockTarget.messageId !== message?.id) closeBlockDialog();
+    if (blockSavedFor && blockSavedFor !== message?.id) blockSavedFor = null;
+  });
+
+  function closeBlockDialog() {
+    blockTarget = null;
+  }
+
+  function openBlockDialog(event: MouseEvent) {
+    if (!message || !blockEmail || pending || isClientAuthExpired()) return;
+    const restoreFocus = (event.currentTarget as HTMLElement)
+      .closest('.message-actions-menu')?.querySelector<HTMLElement>('.fm-menu-trigger') ?? null;
+    blockSavedFor = null;
+    blockTarget = { messageId: message.id, email: blockEmail, restoreFocus };
+  }
+
+  function reportBlockedSender() {
+    blockSavedFor = blockTarget?.messageId ?? null;
+    closeBlockDialog();
+  }
   const additionalRecipientCount = $derived.by(() => {
     if (!message || (message.folder !== 'sent' && message.folder !== 'drafts')) return 0;
     const to = message.toAddresses?.length ?? parseAddressList(message.toEmail).length;
@@ -158,7 +189,7 @@
   const hasActions = $derived(Boolean(
     trashMode
       ? onRestore || onPermanentDelete
-      : standaloneHref || onEditDraft || onToggleRead || onRemove || onReloadInboundDetail || onReloadDeliveryDetail || onRetryDelivery || downloadHref
+      : standaloneHref || onEditDraft || onToggleRead || onRemove || onReloadInboundDetail || onReloadDeliveryDetail || onRetryDelivery || downloadHref || blockEmail
   ));
   const hasPrimaryActions = $derived(Boolean(message && (trashMode
     ? onRestore || onPermanentDelete
@@ -257,7 +288,13 @@
                 {#if message.folder === 'sent' && onReloadDeliveryDetail}<button class="menu-action fm-touch-target" role="menuitem" type="button" onclick={() => onReloadDeliveryDetail?.(message)} disabled={pending || deliveryDetailPending}><RotateCcw class="size-4" aria-hidden="true" />{deliveryDetailPending ? t('mail.loadingReceipt') : t('mail.reloadReceipt')}</button>{/if}
                 {#if onRetryDelivery}<button class="menu-action fm-touch-target" role="menuitem" type="button" onclick={() => onRetryDelivery?.(message)} disabled={pending}><RotateCcw class="size-4" aria-hidden="true" />{t('mail.retryDelivery')}</button>{/if}
                 {#if downloadHref}<a class="menu-action fm-touch-target" role="menuitem" href={downloadHref} download rel="noopener noreferrer"><ArrowUpRight class="size-4" aria-hidden="true" />{t('mail.downloadRaw')}</a>{/if}
-                {#if onRemove}<button class="menu-action fm-touch-target text-[var(--fm-danger)]" role="menuitem" type="button" onclick={() => (removeConfirmOpen = true)}><Trash2 class="size-4" aria-hidden="true" />{t('mail.moveTrash')}</button>{/if}
+                {#if blockEmail}<hr class="my-1 border-[var(--fm-border)]" />{/if}
+                {#if onRemove}<button class="menu-action menu-danger fm-touch-target" role="menuitem" type="button" onclick={() => (removeConfirmOpen = true)}><Trash2 class="size-4" aria-hidden="true" />{t('mail.moveTrash')}</button>{/if}
+                {#if blockEmail}
+                  <button class="menu-action menu-danger fm-touch-target" role="menuitem" type="button" disabled={pending} onclick={openBlockDialog}>
+                    <Ban class="size-4" aria-hidden="true" />{t('blocked.readerAction')}
+                  </button>
+                {/if}
               {/if}
             {/snippet}
           </DropdownMenu>
@@ -319,8 +356,17 @@
     </div>
     {@render primaryActions(true)}
   </header>
+  <div aria-live="polite">
+    {#if blockSavedFor === message.id}
+      <p class="mx-4 mt-3 text-xs text-[var(--fm-success)]">{t('blocked.saved')}</p>
+    {/if}
+  </div>
 {:else}
   <header class="flex-none border-b border-[var(--fm-border)] px-5 py-4"><h1 class="text-base font-semibold text-[var(--fm-text)]">{t('mail.detail')}</h1></header>
+{/if}
+
+{#if blockTarget && blockTarget.messageId === message?.id}
+  <BlockSenderDialog email={blockTarget.email} restoreFocusElement={blockTarget.restoreFocus} onBlocked={reportBlockedSender} onClose={closeBlockDialog} />
 {/if}
 
 {#if message}
@@ -375,11 +421,13 @@
 
   .menu-action { display: flex; width: 100%; min-height: 36px; align-items: center; gap: 0.5rem; border-radius: var(--radius-md); padding: 0.55rem 0.625rem; text-align: left; font-size: 0.75rem; color: var(--fm-text-secondary); }
   .menu-action:hover { background: var(--fm-surface-hover); color: var(--fm-text); }
+  .menu-action.menu-danger { color: var(--fm-danger); }
+  .menu-danger:hover:not(:disabled) { background: var(--fm-danger-soft); }
+  .menu-danger:disabled { opacity: 0.5; }
 
-  :global(.message-actions-menu > button) {
-    display: grid;
-    width: var(--control-compact);
-    height: var(--control-compact);
+  :global(.message-actions-menu .fm-menu-trigger) {
+    width: 32px;
+    height: 32px;
     place-items: center;
     gap: 0;
     padding: 0;
@@ -387,8 +435,7 @@
     color: var(--fm-text-muted);
   }
 
-  :global(.message-actions-menu > button:hover) { background: var(--fm-surface-hover); color: var(--fm-text); }
-  :global(.message-actions-menu > button > svg:last-child) { display: none; }
+  :global(.message-actions-menu .fm-menu-trigger:hover) { background: var(--fm-surface-hover); color: var(--fm-text); }
   :global(.message-actions-menu [role='menu']) { width: 13rem; }
 
   @media (max-width: 900px) {
@@ -403,7 +450,7 @@
       padding-top: 0.25rem;
     }
 
-    :global(.message-actions-menu > button) {
+    :global(.message-actions-menu .fm-menu-trigger) {
       width: 44px;
       height: 44px;
     }

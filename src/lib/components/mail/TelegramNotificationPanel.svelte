@@ -6,7 +6,8 @@
   import Pagination from '$lib/components/ui/Pagination.svelte';
   import { createPageScroll } from '$lib/client/page-scroll';
   import { CursorPager } from '$lib/client/cursor-pager';
-  import Panel from '$lib/components/ui/Panel.svelte';
+  import SettingsHeader from './settings/SettingsHeader.svelte';
+  import SettingsSection from './settings/SettingsSection.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
   import {
     confirmTelegramBinding,
@@ -25,6 +26,9 @@
 
   let { active = true }: { active?: boolean } = $props();
   let mounted = $state(false);
+  let bindingOpen = $state(true);
+  let optionsOpen = $state(false);
+  let historyOpen = $state(false);
   let history = $state<TelegramDeliveryPage>({ deliveries: [], nextCursor: null, hasMore: false });
   let historyPage = $state(1);
   let historyElement = $state<HTMLDivElement>();
@@ -44,6 +48,9 @@
     if (!mounted) return;
     untrack(() => {
       if (!visible) { cancelRefresh(); historyPager.cancel(); return; }
+      bindingOpen = true;
+      optionsOpen = false;
+      historyOpen = false;
       void (async () => { await refresh(); if (active && !disposed && telegramState?.schemaReady) await historyPager.load(historyPage, true); })();
     });
   });
@@ -131,6 +138,7 @@
         bindingExpiresAt = null;
       }
       if (revealCandidate && active) {
+        bindingOpen = true;
         await tick();
         if (disposed || revision !== refreshRevision) return;
         candidateElement?.focus({ preventScroll: true });
@@ -297,7 +305,10 @@
   }
 </script>
 
-<Panel title={t('telegram.title')} description={t('telegram.description')}>
+<SettingsHeader title={t('telegram.title')} description={t('telegram.description')} />
+{#if message}<p class="feedback" role="status" aria-live="polite">{message}</p>{/if}
+{#if error}<p class="feedback error" role="alert">{error}</p>{/if}
+<SettingsSection title={t('telegram.accountBinding')} bind:open={bindingOpen}>
   {#if loading}
     <p class="muted">{t('telegram.loading')}</p>
   {:else if !telegramState?.globalEnabled}
@@ -330,41 +341,7 @@
             <strong>{telegramState.binding.telegramDisplayName || t('telegram.user')}</strong>
             {#if telegramState.binding.telegramUsername}<span class="muted">@{telegramState.binding.telegramUsername}</span>{/if}
           </div>
-          <Switch
-            id="telegram-enabled"
-            checked={telegramState.binding.enabled}
-            label={t('telegram.enableNotifications')}
-            description={t('telegram.enableNotificationsDescription')}
-            disabled={action !== ''}
-            onchange={(checked) => void changeSettings({ enabled: checked })}
-          />
-          <Switch
-            id="telegram-privacy"
-            checked={telegramState.binding.privacyMode}
-            label={t('telegram.privacyMode')}
-            description={t('telegram.privacyModeDescription')}
-            disabled={action !== ''}
-            onchange={(checked) => void changeSettings({ privacyMode: checked })}
-          />
-          <Switch
-            id="telegram-summary"
-            checked={telegramState.binding.summaryEnabled}
-            label={t('telegram.includeSummary')}
-            description={t('telegram.includeSummaryDescription')}
-            disabled={action !== '' || telegramState.binding.privacyMode}
-            onchange={(checked) => void changeSettings({ summaryEnabled: checked })}
-          />
-          <Switch
-            id="telegram-ai-summary"
-            checked={telegramState.binding.aiSummaryEnabled}
-            label={t('telegram.aiSummary')}
-            description={t('telegram.aiSummaryDescription')}
-            disabled={action !== '' || telegramState.binding.privacyMode || !telegramState.binding.summaryEnabled}
-            onchange={(checked) => void changeSettings({ aiSummaryEnabled: checked })}
-          />
-          <p class="muted">{t('telegram.aiSummaryDependency')}</p>
-          <div class="actions"><Button variant="secondary" loading={action === 'test'} disabled={!telegramState.binding.enabled || action !== ''} onclick={() => void testNotification()}>{t('telegram.sendTest')}</Button><Button variant="danger" loading={action === 'unbind'} disabled={action !== ''} onclick={() => void removeBinding()}>{t('telegram.unbind')}</Button></div>
-          {#if telegramState.binding.lastErrorCode}<p class="muted">{t('telegram.lastError')}：{telegramState.binding.lastErrorCode} · {formatDate(telegramState.binding.lastErrorAt)}</p>{/if}
+          <div class="actions"><Button variant="danger" loading={action === 'unbind'} disabled={action !== ''} onclick={() => void removeBinding()}>{t('telegram.unbind')}</Button></div>
         </div>
       {:else}
         <div class="stack">
@@ -393,12 +370,55 @@
     </div>
   {/if}
 
-  {#if message}<p class="feedback" role="status" aria-live="polite">{message}</p>{/if}
-  {#if error}<p class="feedback error" role="alert">{error}</p>{/if}
-
-  {#if telegramState?.schemaReady}
+</SettingsSection>
+{#if telegramState?.globalEnabled && telegramState.configReady && telegramState.schemaReady}
+  <SettingsSection title={t('telegram.notificationOptions')} bind:open={optionsOpen}>
+    {#if telegramState.binding?.state === 'active'}
+      <div class="stack">
+        <Switch
+          id="telegram-enabled"
+          checked={telegramState.binding.enabled}
+          label={t('telegram.enableNotifications')}
+          description={t('telegram.enableNotificationsDescription')}
+          disabled={action !== ''}
+          onchange={(checked) => void changeSettings({ enabled: checked })}
+        />
+        <Switch
+          id="telegram-privacy"
+          checked={telegramState.binding.privacyMode}
+          label={t('telegram.privacyMode')}
+          description={t('telegram.privacyModeDescription')}
+          disabled={action !== ''}
+          onchange={(checked) => void changeSettings({ privacyMode: checked })}
+        />
+        <Switch
+          id="telegram-summary"
+          checked={telegramState.binding.summaryEnabled}
+          label={t('telegram.includeSummary')}
+          description={t('telegram.includeSummaryDescription')}
+          disabled={action !== '' || telegramState.binding.privacyMode}
+          onchange={(checked) => void changeSettings({ summaryEnabled: checked })}
+        />
+        <Switch
+          id="telegram-ai-summary"
+          checked={telegramState.binding.aiSummaryEnabled}
+          label={t('telegram.aiSummary')}
+          description={t('telegram.aiSummaryDescription')}
+          disabled={action !== '' || telegramState.binding.privacyMode || !telegramState.binding.summaryEnabled}
+          onchange={(checked) => void changeSettings({ aiSummaryEnabled: checked })}
+        />
+        <p class="muted">{t('telegram.aiSummaryDependency')}</p>
+        <div class="actions"><Button variant="secondary" loading={action === 'test'} disabled={!telegramState.binding.enabled || action !== ''} onclick={() => void testNotification()}>{t('telegram.sendTest')}</Button></div>
+        {#if telegramState.binding.lastErrorCode}<p class="muted">{t('telegram.lastError')}：{telegramState.binding.lastErrorCode} · {formatDate(telegramState.binding.lastErrorAt)}</p>{/if}
+      </div>
+    {:else}
+      <p class="muted">{t('telegram.bindToConfigureNotifications')}</p>
+    {/if}
+  </SettingsSection>
+{/if}
+{#if telegramState?.schemaReady}
+  <SettingsSection title={t('telegram.recentDeliveries')} bind:open={historyOpen}>
     <div bind:this={historyElement} class="history" aria-busy={historyLoading}>
-      <h3>{t('telegram.recentDeliveries')}</h3>
       {#if historyError}
         <p class="feedback error" role="alert">{historyError}</p>
         <Button variant="secondary" disabled={historyLoading || action !== ''} onclick={() => void historyPager.load(historyPage, true)}>{t('mail.retry')}</Button>
@@ -413,8 +433,8 @@
       <Pagination page={historyPage} hasPrevious={historyPage > 1} hasNext={history.hasMore} empty={history.deliveries.length === 0}
         pending={historyLoading || action !== ''} onPrevious={() => turnHistoryPage(-1)} onNext={() => turnHistoryPage(1)} />
     </div>
-  {/if}
-</Panel>
+  </SettingsSection>
+{/if}
 
 <style>
   .stack { display: grid; gap: var(--space-3); }
@@ -431,10 +451,9 @@
   .link-value { width: 100%; min-width: 0; box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--fm-border); border-radius: var(--radius-md); background: var(--fm-surface); color: var(--fm-text); font: inherit; font-size: 13px; overflow-wrap: anywhere; resize: vertical; }
   .actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
   .generated-link { display: grid; gap: var(--space-2); margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--fm-border); }
-  .feedback { margin: var(--space-3) 0 0; color: var(--fm-success); font-size: 13px; }
+  .feedback { margin: 0 0 var(--space-3); color: var(--fm-success); font-size: 13px; }
   .feedback.error { color: var(--fm-danger); }
-  .history { display: grid; gap: var(--space-2); margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--fm-border); }
-  .history h3 { margin: 0; font-size: 14px; }
+  .history { display: grid; gap: var(--space-2); }
   .delivery-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--fm-border); }
   .delivery-row > div { min-width: 0; display: grid; gap: 2px; }
   .delivery-row strong, .delivery-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

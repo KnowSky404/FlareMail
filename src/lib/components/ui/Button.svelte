@@ -11,6 +11,7 @@
     disabled = false,
     loading = false,
     id,
+    form,
     ariaExpanded,
     ariaControls,
     class: className = '',
@@ -24,6 +25,7 @@
     disabled?: boolean;
     loading?: boolean;
     id?: string;
+    form?: string;
     ariaExpanded?: boolean;
     ariaControls?: string;
     class?: string;
@@ -34,6 +36,7 @@
 
 <button
   {id}
+  {form}
   {type}
   class={buttonClass(variant, size, className)}
   disabled={disabled || loading}

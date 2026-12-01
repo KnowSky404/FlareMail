@@ -100,7 +100,7 @@ describe('standalone message reader', () => {
     const message = await readWorkspaceMessage(value.env, session('user-1'), 'email:inbound-1');
     expect(message?.quarantinedAt).toBe('2026-11-01T00:00:00.000Z');
     expect(buildWorkspaceBackHref(new URL('https://flaremail.test/messages/email%3Ainbound-1'), message!))
-      .toBe('/?folder=settings&message=email%3Ainbound-1&tab=blocked');
+      .toBe('/?folder=settings&message=email%3Ainbound-1&tab=blocked#quarantine');
     value.db.query("UPDATE workspace_email_states SET quarantined_at = NULL WHERE id = 'quarantine'").run();
     expect((await readWorkspaceMessage(value.env, session('user-1'), 'email:inbound-1'))?.quarantinedAt).toBeNull();
   });
@@ -144,8 +144,8 @@ test('reader retains validated category, identity, and label return context', ()
 
 test('reader retains only validated quarantine page context', () => {
   const message = { id: 'email:inbound-1', folder: 'inbox', source: 'inbound', archivedAt: null } as Parameters<typeof buildWorkspaceBackHref>[1];
-  const valid = new URL('https://flaremail.test/messages/email%3Ainbound-1?folder=settings&tab=blocked&quarantineCursor=cursor_2&quarantinePage=3&quarantineDirection=previous');
-  expect(buildWorkspaceBackHref(valid, message)).toBe('/?folder=settings&message=email%3Ainbound-1&tab=blocked&quarantineCursor=cursor_2&quarantinePage=3&quarantineDirection=previous');
+  const valid = new URL('https://flaremail.test/messages/email%3Ainbound-1?folder=settings&tab=blocked&quarantineCursor=cursor_2&quarantinePage=3&quarantineDirection=previous#quarantine');
+  expect(buildWorkspaceBackHref(valid, message)).toBe('/?folder=settings&message=email%3Ainbound-1&tab=blocked&quarantineCursor=cursor_2&quarantinePage=3&quarantineDirection=previous#quarantine');
   valid.searchParams.set('quarantineCursor', '../bad');
   expect(buildWorkspaceBackHref(valid, message)).not.toContain('quarantineCursor');
   valid.searchParams.set('quarantineCursor', 'cursor_2');

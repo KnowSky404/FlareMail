@@ -76,5 +76,6 @@ export function buildWorkspaceBackHref(url: URL, message: MailMessage): string {
       if (url.searchParams.get('quarantineDirection') === 'previous') params.set('quarantineDirection', 'previous');
     }
   }
-  return `/?${params.toString()}`;
+  const fragment = params.get('tab') === 'blocked' ? '#quarantine' : '';
+  return `/?${params.toString()}${fragment}`;
 }

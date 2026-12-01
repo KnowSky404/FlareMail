@@ -34,17 +34,45 @@ export interface MailAiResponse {
 export const mailAiApiFormats = ['chat-completions', 'responses'] as const;
 export type MailAiApiFormat = typeof mailAiApiFormats[number];
 
-export interface MailAiSettings {
+export interface MailAiBehaviorSettings {
   enabled: boolean;
+  automaticClassification: boolean;
+  summaryLanguage: string;
+  backgroundLanguage: 'zh-CN' | 'en';
+}
+
+export interface MailAiSettings extends MailAiBehaviorSettings {
   baseUrl: string;
   model: string;
   apiFormat: MailAiApiFormat;
   timeoutMs: number;
   maxInputChars: number;
-  automaticClassification: boolean;
-  summaryLanguage: string;
-  backgroundLanguage: 'zh-CN' | 'en';
 }
+
+export const MAIL_AI_PROVIDER_LIMIT = 10;
+export type MailAiRoutingStrategy = 'default-only' | 'round-robin';
+
+export interface MailAiProviderSettings extends Pick<MailAiSettings, 'enabled' | 'baseUrl' | 'model' | 'apiFormat' | 'timeoutMs' | 'maxInputChars'> {
+  id: string;
+  name: string;
+  hasApiKey: boolean;
+}
+
+export interface MailAiProviderSettingsView {
+  settings: MailAiBehaviorSettings;
+  providers: MailAiProviderSettings[];
+  defaultProviderId: string | null;
+  strategy: MailAiRoutingStrategy;
+  revision: string;
+  source: 'server' | 'workspace';
+  canSave: boolean;
+}
+
+export type MailAiProviderSettingsAction = { revision: string } & (
+  | { action: 'save-settings'; settings: MailAiBehaviorSettings; defaultProviderId: string | null; strategy: MailAiRoutingStrategy }
+  | { action: 'save-provider'; provider: Omit<MailAiProviderSettings, 'id' | 'hasApiKey'> & { id?: string; apiKey?: string; clearApiKey?: boolean } }
+  | { action: 'delete-provider'; providerId: string }
+);
 
 export interface MailAiSettingsView {
   settings: MailAiSettings;

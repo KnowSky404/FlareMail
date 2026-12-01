@@ -111,9 +111,18 @@ test('keeps mail information in the header and makes reading guidance accessible
     .getByRole('button', { name: /E2E HTML Safety/u }).first().click();
   const detail = page.getByRole('region', { name: '邮件详情' });
   const plainText = detail.getByRole('button', { name: '纯文本', exact: true });
+  const safeHtml = detail.getByRole('button', { name: '安全 HTML', exact: true });
   const info = detail.getByRole('button', { name: '阅读视图说明', exact: true });
   const metadataTrigger = detail.getByRole('button', { name: '邮件信息', exact: true });
   await expect(plainText).toBeInViewport();
+  await expect(plainText).toHaveText('');
+  await expect(safeHtml).toHaveText('');
+  const archive = await detail.getByRole('button', { name: '归档', exact: true }).boundingBox();
+  for (const mode of [plainText, safeHtml]) {
+    await expect(mode.locator('svg')).toHaveCount(1);
+    const bounds = await mode.boundingBox();
+    expect([bounds?.width, bounds?.height]).toEqual([archive?.width, archive?.height]);
+  }
   if (page.viewportSize()!.width <= 900) {
     const undersized = await detail.locator('.message-view-controls button').evaluateAll((buttons) => buttons
       .filter((button) => { const bounds = button.getBoundingClientRect(); return bounds.width < 44 || bounds.height < 44; })
@@ -170,6 +179,119 @@ test('keeps mail information in the header and makes reading guidance accessible
   await assertNoConsoleErrors(consoleErrors);
 });
 
+test('blocking a sender from the reader keeps past mail and quarantines future deliveries', async ({ page, context }, testInfo) => {
+  const prefix = `Reader block ${testInfo.project.name}`;
+  const sender = `reader-block-${testInfo.project.name}@sender.test`;
+  const subject = (suffix: string) => `${prefix} ${suffix}`;
+  const delivery = async (suffix: string) => {
+    const raw = [
+      `From: Example Sender <${sender.toUpperCase()}>`, 'To: e2e-admin@flaremail.test',
+      `Message-ID: <reader-block-${testInfo.project.name}-${suffix}@sender.test>`,
+      `Subject: ${subject(suffix)}`, 'Content-Type: text/plain; charset=utf-8', '', `Reader fixture body: ${suffix}.`
+    ].join('\r\n');
+    const response = await page.request.post('/cdn-cgi/local/email?from=bounce%40sender.test&to=e2e-admin%40flaremail.test', {
+      data: raw, headers: { 'content-type': 'message/rfc822' }
+    });
+    expect(response.ok()).toBe(true);
+  };
+  const inbox = async () => {
+    const response = await page.request.get(`/api/workspace/mailbox?folder=inbox&q=${encodeURIComponent(prefix)}`);
+    expect(response.ok()).toBe(true);
+    return (await response.json()).data.page.messages as { id: string; subject: string }[];
+  };
+
+  await login(page);
+  await delivery('earlier');
+  await delivery('current');
+  const current = (await inbox()).find((item) => item.subject === subject('current'));
+  expect(current).toBeDefined();
+  await page.goto(`/?folder=inbox&message=${encodeURIComponent(current!.id)}`);
+  const detail = page.getByRole('region', { name: '邮件详情' });
+  await expect(detail.getByText('Reader fixture body: current.')).toBeVisible();
+  const moreName = '更多邮件操作';
+  const confirmName = '屏蔽发件人';
+  const openBlock = async (reader: typeof detail) => {
+    const more = reader.getByRole('button', { name: moreName });
+    await more.press('ArrowDown');
+    const action = reader.getByRole('menuitem', { name: '屏蔽发件人…' });
+    await action.press('End');
+    await expect(action).toBeFocused();
+    await action.press('Enter');
+    return more;
+  };
+  const confirmation = page.getByRole('dialog', { name: confirmName, exact: true });
+  const more = await openBlock(detail);
+  await expect(confirmation).toContainText(sender);
+  await expect(confirmation).toContainText('本邮件和其他历史邮件会保留在原处');
+  await expect(confirmation.getByRole('button', { name: '取消' })).toBeFocused();
+  await page.screenshot({ path: join(tmpdir(), `flaremail-reader-block-${testInfo.project.name}.png`) });
+  await page.keyboard.press('Escape');
+  await expect(confirmation).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  const openReader = detail.getByRole('button', { name: '展开专注阅读', exact: true });
+  const available = await openReader.isVisible();
+  if (available) await openReader.click();
+  const activeReader = available ? page.getByRole('dialog', { name: subject('current'), exact: true }) : detail;
+  const activeMore = await openBlock(activeReader);
+  let failNextWrite = true;
+  await page.route('**/api/workspace/blocked-senders', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    expect(route.request().postDataJSON()).toEqual({ email: sender });
+    if (!failNextWrite) return route.continue();
+    failNextWrite = false;
+    return route.fulfill({ status: 503, json: { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Unavailable' } } });
+  });
+  const confirm = confirmation.getByRole('button', { name: confirmName, exact: true });
+  await confirm.click();
+  await expect(confirmation.getByRole('alert')).toBeVisible();
+
+  const standalone = await context.newPage();
+  await standalone.goto(`/messages/${encodeURIComponent(current!.id)}`);
+  await expect(standalone.getByText('Reader fixture body: current.')).toBeVisible();
+  await standalone.evaluate(() => {
+    const channel = new BroadcastChannel('flaremail-workspace-v1');
+    channel.onmessage = (event) => {
+      if (event.data.type === 'blocked-senders-changed') {
+        sessionStorage.setItem('reader-block-sync', 'received');
+        channel.close();
+      }
+    };
+  });
+  await confirm.click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(activeReader.getByText('发件人已加入黑名单。')).toBeVisible();
+  await expect(activeMore).toBeFocused();
+  await expect(activeReader.getByText('Reader fixture body: current.')).toBeVisible();
+  await standalone.waitForFunction(() => sessionStorage.getItem('reader-block-sync') === 'received');
+
+  await openBlock(standalone.getByRole('main'));
+  await standalone.getByRole('dialog', { name: confirmName, exact: true }).getByRole('button', { name: confirmName, exact: true }).click();
+  await expect(standalone.getByText('发件人已加入黑名单。')).toBeVisible();
+  const { data: { senders } } = await (await page.request.get('/api/workspace/blocked-senders')).json();
+  expect(senders.filter((item: { email: string }) => item.email === sender)).toHaveLength(1);
+
+  await delivery('future');
+  const messages = await inbox();
+  expect(messages.map((message) => message.subject).sort()).toEqual([subject('current'), subject('earlier')].sort());
+  const { data: { items } } = await (await page.request.get('/api/workspace/quarantine')).json();
+  const quarantined = items.find((item: { subject: string }) => item.subject === subject('future'));
+  expect(quarantined).toBeDefined();
+  const origin = new URL(page.url()).origin;
+  const removed = await page.request.delete('/api/workspace/blocked-senders', { data: { email: sender }, headers: { origin } });
+  expect(removed.ok()).toBe(true);
+  const afterRemoval = await (await page.request.get('/api/workspace/quarantine')).json();
+  expect(afterRemoval.data.items.some((item: { id: string }) => item.id === quarantined.id)).toBe(true);
+  await delivery('unblocked');
+  expect((await inbox()).some((message) => message.subject === subject('unblocked'))).toBe(true);
+  const released = await page.request.post(`/api/workspace/quarantine/${encodeURIComponent(quarantined.id)}`, {
+    headers: { origin }
+  });
+  expect(released.ok()).toBe(true);
+  expect((await inbox()).some((message) => message.subject === subject('future'))).toBe(true);
+  await standalone.close();
+});
+
 test('limits unsafe HTML to the selected message and preserves its view in focused reading', async ({ page, consoleErrors }) => {
   await page.route('https://tracker.example/**', async (route) => {
     await route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
@@ -223,7 +345,9 @@ test('keeps remote image controls reachable in the English standalone reader at 
   await page.getByRole('menuitem', { name: 'Load HTTPS images for this email', exact: true }).click();
   const activeView = page.getByRole('button', { name: 'HTML with images', exact: true });
   await expect(activeView).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.view-segments button').evaluateAll((buttons) => {
+  const modes = page.getByRole('group', { name: 'Message body', exact: true }).getByRole('button');
+  await expect(modes).toHaveCount(2);
+  await modes.evaluateAll((buttons) => {
     for (const button of buttons) button.style.fontSize = '18px';
   });
   await expect(activeView).toHaveCSS('font-size', '18px');

@@ -404,6 +404,7 @@ test('integration settings are accessible across languages and themes @mcp', asy
   await expect(page.getByText(/已启用|^Enabled$/)).toBeVisible();
   await expect(page.getByRole('button', { name: /复制 MCP 地址|Copy MCP endpoint/ })).toBeVisible();
   const panel = page.locator('#settings-panel-integrations');
+  await expect(panel.locator('header').getByRole('button', { name: /保存设置|Save settings/ })).toBeVisible();
   const readScope = panel.locator('input[value="mail.read"]');
   const metadataScope = panel.locator('input[value="mail.metadata.read"]');
   await readScope.uncheck();
@@ -422,7 +423,16 @@ test('integration settings are accessible across languages and themes @mcp', asy
   await page.context().addCookies([{ name: 'flaremail-locale', value: 'en', url: origin! }]);
   await page.reload();
   await expect(page.getByRole('tab', { name: 'Integrations' })).toBeVisible();
-  await expect(page.getByText('Authorized clients')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'FlareMail MCP Server', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  for (const name of ['Authorized clients', 'Tool activity', 'Connect ChatGPT']) {
+    await expect(page.getByRole('button', { name, exact: true })).toHaveAttribute('aria-expanded', 'false');
+  }
+  const connect = page.getByRole('button', { name: 'Connect ChatGPT', exact: true });
+  await connect.press('Enter');
+  await expect(connect).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel.getByRole('link')).toBeVisible();
+  await connect.press('Space');
+  await expect(panel.getByRole('link')).toHaveCount(0);
   await testInfo.attach('mcp-settings-dark', { body: await panel.screenshot(), contentType: 'image/png' });
   await enable.click();
   await saveButton.click();

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Check, Copy, RefreshCw } from '@lucide/svelte';
-  import Panel from '$lib/components/ui/Panel.svelte';
+  import SettingsHeader from './settings/SettingsHeader.svelte';
+  import SettingsSection from './settings/SettingsSection.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import IconButton from '$lib/components/ui/IconButton.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -29,6 +30,23 @@
   };
   type Mutation = { action: 'settings'; enabled: boolean; scopes: McpScope[] } |
     { action: 'revoke'; id: string } | { action: 'revoke-all' };
+
+  let { active = true }: { active?: boolean } = $props();
+  const componentId = $props.id();
+  const formId = `mcp-settings-${componentId}`;
+  let serverOpen = $state(true);
+  let clientsOpen = $state(false);
+  let activityOpen = $state(false);
+  let connectOpen = $state(false);
+  $effect(() => {
+    if (!active) confirm = null;
+    else {
+      serverOpen = true;
+      clientsOpen = false;
+      activityOpen = false;
+      connectOpen = false;
+    }
+  });
 
   const locale = useLocale();
   const { t } = locale;
@@ -60,7 +78,7 @@
     return seconds ? new Intl.DateTimeFormat(locale.locale, { dateStyle: 'medium', timeStyle: 'short' }).format(seconds * 1000) : '—';
   }
 
-  async function load(cursor?: Cursor | null) {
+  async function load(cursor?: Cursor | null, preserveDraft = false) {
     loading = true;
     error = null;
     try {
@@ -69,9 +87,11 @@
       if (cursor && summary) {
         summary.activity = { ...result.activity, items: [...summary.activity.items, ...result.activity.items] };
       } else {
+        if (!preserveDraft || !dirty) {
+          enabled = result.enabled;
+          scopes = result.scopes;
+        }
         summary = result;
-        enabled = result.enabled;
-        scopes = result.scopes;
       }
     } catch {
       if (!abort?.signal.aborted) error = 'loadFailed';
@@ -86,7 +106,7 @@
     try {
       await requestJson(endpoint, { method: 'POST', body: JSON.stringify(input), signal: abort?.signal });
       confirm = null;
-      await load();
+      await load(null, input.action !== 'settings');
     } catch {
       if (!abort?.signal.aborted) {
         confirm = null;
@@ -99,7 +119,8 @@
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    if (enabled && !scopes.length) return;
+    if (!active || loading || pending || !summary || !dirty || (enabled && (!scopes.length || ['incomplete', 'unavailable'].includes(summary.status)))) return;
+    serverOpen = true;
     const input = { action: 'settings' as const, enabled, scopes };
     if (summary?.enabled && !enabled) confirm = input;
     else void mutate(input);
@@ -117,11 +138,20 @@
   }
 </script>
 
+<SettingsHeader title={t('mcp.title')}>
+  {#snippet actions()}
+    {#if summary}
+      <Button type="submit" form={formId}
+        disabled={!dirty || loading || (enabled && (!scopes.length || ['incomplete', 'unavailable'].includes(summary.status)))}
+        loading={pending && !confirm}>{t('settings.save')}</Button>
+    {/if}
+  {/snippet}
+</SettingsHeader>
 <div class="integration" aria-busy={loading || pending}>
   {#if error}<Banner variant="danger" title={t(`mcp.${error}`)} />{/if}
-  <Panel title={t('mcp.server')}>
-    {#snippet header()}
-      <IconButton ariaLabel={t('mcp.refresh')} onclick={() => load()} disabled={loading || pending}><RefreshCw size={16} /></IconButton>
+  <SettingsSection title={t('mcp.server')} bind:open={serverOpen}>
+    {#snippet actions()}
+      <IconButton ariaLabel={t('mcp.refresh')} onclick={() => load(null, true)} disabled={loading || pending}><RefreshCw size={16} /></IconButton>
     {/snippet}
     {#if summary}
       <div class="status">
@@ -143,7 +173,7 @@
           <span class="sr-only" aria-live="polite">{copied ? t('mcp.copied') : ''}</span>
         </div>
       {/if}
-      <form onsubmit={save}>
+      <form id={formId} onsubmit={save}>
         <Switch id="mcp-enabled" label={t('mcp.enable')} checked={enabled}
           disabled={pending || (!enabled && ['incomplete', 'unavailable'].includes(summary.status))}
           onchange={(value) => enabled = value} />
@@ -157,21 +187,18 @@
           {/each}
           {#if enabled && !scopes.length}<p role="status">{t('mcp.scopeRequired')}</p>{/if}
         </fieldset>
-        <Button type="submit" disabled={!dirty || loading || (enabled && (!scopes.length || ['incomplete', 'unavailable'].includes(summary.status)))}
-          loading={pending && !confirm}>{t('settings.save')}</Button>
       </form>
     {:else if loading}
       <p role="status">{t('common.loading')}</p>
     {/if}
-  </Panel>
-
-  {#if summary}
-    <Panel title={t('mcp.clients')}>
-      {#snippet header()}
-        <Button variant="secondary" size="sm" disabled={!summary?.clients.some(canRevoke) || pending} onclick={() => confirm = { action: 'revoke-all' }}>
+  </SettingsSection>
+  <SettingsSection title={t('mcp.clients')} bind:open={clientsOpen}>
+    {#if summary}
+      <div class="section-actions">
+        <Button variant="secondary" size="sm" disabled={!summary.clients.some(canRevoke) || pending} onclick={() => confirm = { action: 'revoke-all' }}>
           {t('mcp.revokeAll')}
         </Button>
-      {/snippet}
+      </div>
       {#if !summary.clients.length}<p class="muted">{t('mcp.noClients')}</p>{/if}
       <ul class="rows">
         {#each summary.clients as client (client.id)}
@@ -193,8 +220,10 @@
           </li>
         {/each}
       </ul>
-    </Panel>
-    <Panel title={t('mcp.activity')}>
+    {:else if loading}<p role="status">{t('common.loading')}</p>{/if}
+  </SettingsSection>
+  <SettingsSection title={t('mcp.activity')} bind:open={activityOpen}>
+    {#if summary}
       {#if !summary.activity.items.length}<p class="muted">{t('mcp.noActivity')}</p>{/if}
       <ul class="rows">
         {#each summary.activity.items as entry (entry.id)}
@@ -214,21 +243,24 @@
       {#if summary.activity.next}
         <Button variant="secondary" size="sm" disabled={loading || pending} onclick={() => load(summary?.activity.next)}>{t('mcp.more')}</Button>
       {/if}
-    </Panel>
-    <Panel title={t('mcp.connect')}>
-      <p>{t('mcp.connectInstructions')}</p>
-      <a href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt" target="_blank" rel="noopener noreferrer">{t('mcp.officialGuide')}</a>
-    </Panel>
-  {/if}
+    {:else if loading}<p role="status">{t('common.loading')}</p>{/if}
+  </SettingsSection>
+  <SettingsSection title={t('mcp.connect')} bind:open={connectOpen}>
+    <p>{t('mcp.connectInstructions')}</p>
+    <a href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt" target="_blank" rel="noopener noreferrer">{t('mcp.officialGuide')}</a>
+  </SettingsSection>
 </div>
 
-<ConfirmDialog open={confirm !== null} pending={pending}
+<ConfirmDialog open={active && confirm !== null} pending={pending}
   title={t(confirm?.action === 'settings' ? 'mcp.disabled' : confirm?.action === 'revoke-all' ? 'mcp.revokeAll' : 'mcp.revoke')}
   description={t(confirm?.action === 'settings' ? 'mcp.disableDetail' : confirm?.action === 'revoke-all' ? 'mcp.revokeAllDetail' : 'mcp.revokeOneDetail')}
   onConfirm={() => { if (confirm) return mutate(confirm); }} onCancel={() => { if (!pending) confirm = null; }} />
 
 <style>
-  .integration, form { display: grid; gap: 1rem; min-width: 0; }
+  .integration { min-width: 0; }
+  .integration > :global([role="alert"]) { margin-bottom: var(--space-3); }
+  form { display: grid; gap: var(--space-4); min-width: 0; }
+  .section-actions { display: flex; justify-content: flex-end; margin-bottom: var(--space-2); }
   form { justify-items: start; margin-top: .75rem; }
   fieldset { min-width: 0; }
   legend { font-weight: 600; }

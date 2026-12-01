@@ -23,18 +23,12 @@ AI **默认关闭**。打开邮件只读取共享缓存，有有效摘要即展�
    encryption key. Keep the value stable across deployments, outside D1 and Git.
    With shared D1, saving AI settings also changes production settings; follow
    the existing Preview write-authorization rules.
-3. Sign in as the workspace **Owner**, open **Settings → AI settings**, enter
-   the API base URL, model and API key, choose **Chat Completions** or
-   **Responses API**, enable AI, and save. Changes apply immediately without
-   redeployment. Saving does not call the provider. No new database or bucket
-   is needed: public options and an AES-GCM encrypted key use the existing
-   `workspace_settings` record. The encryption Secret stays outside D1.
-4. A blank key preserves the current key; entering a value replaces it. Keys
-   are never returned or prefilled. Changing the API base requires re-entering
-   the key. To remove it, disable AI and select **Delete the saved API key**.
-   Concurrent edits return `AI_SETTINGS_CONFLICT`; reload before saving again.
-   Losing or rotating the encryption Secret requires entering a replacement
-   provider key; the old encrypted value cannot be recovered without it.
+3. Sign in as the workspace **Owner**, open **Settings → AI**, and use **Add provider**. In the dialog, enter a display name, trusted HTTPS API endpoint, model and API key. Choose **Chat Completions** or **Responses API**, review the timeout and input limit, and save the provider.
+4. Open **Routing and behavior**. Choose the default provider, select **Default only** or **Round robin**, and turn on mail AI. Save from the top right. Provider edits and routing changes take effect without redeployment. Saving makes no provider request.
+5. With round robin, each fresh analysis uses the next enabled provider, beginning with the default. The three AI workflows share this selection. Cached results use their eligible configuration and do not advance the rotation. A failed analysis reports the upstream error without sending the message to another provider.
+6. Edit a provider to replace its key or leave the input empty to keep the saved key. Changing the API endpoint requires re-entering the key or explicitly clearing it. Disable the provider before clearing its key. Reload settings after an `AI_SETTINGS_CONFLICT` response. If the encryption Secret is lost or rotated, re-enter the keys.
+
+A workspace can save up to ten providers in the existing `workspace_settings` record. API keys are encrypted and never returned to the browser. The old single-provider configuration appears as the default on the list. If the set of active endpoints changes, enable automatic classification and Telegram AI summaries again in their respective settings. Ordinary Telegram notifications continue. The first save in the new format leaves an explicit disabled value for older Workers. If you roll back, those Workers pause AI processing while the new provider list remains in D1.
 
 The API base is a trusted public HTTPS address, such as
 `https://api.your-provider.com/v1`. Full URLs ending in `/chat/completions` or
@@ -52,13 +46,15 @@ from resolving to an inappropriate destination.
 （随机 32 字节，64 位十六进制）。共享同一 D1/Owner 设置的生产和 PRE 必须配置
 **相同的密钥值**；只有 D1/设置完全隔离时才能使用独立密钥。原生 PRE 需要单独配置
 Secret 绑定，但不能因此为共享数据重新生成不同的密钥。共享 D1 时保存配置也会影响
-生产，仍须遵循 PRE 写入授权范围。后续 Owner 直接在「设置 → AI 设置」修改地址、模型、Key、接口格式、
-超时和正文长度，保存立即生效，无需重新部署，也不会发起模型调用。复用现有设置表，
-Key 经 AES-GCM 加密保存且永不回显；留空保留，填新值替换，更换地址须重新输入。
-地址可填到 `/v1`，也可粘贴完整 `/responses` 或 `/chat/completions` 地址，
-最终调用路径按所选接口格式确定，不会重复追加；已保存 Key 不受此兼容修复影响。
-删除 Key 前先关闭 AI，再勾选删除。并发修改时重新读取配置后保存。加密 Secret 必须跨部署
-保持稳定；丢失或轮换后需重新填写供应商 Key。原生 PRE 的 Secret 与生产环境分别配置。
+生产，仍须遵循 PRE 写入授权范围。后续 Owner 在「设置 → AI」添加或编辑 Provider，填写名称、端点、模型和 Key，
+选择 API 格式、超时和正文长度。系统保留原有单项配置并显示为默认项，最多可保存十项。
+Key 留空时保留已保存值，填写新值时替换。更换地址时重新输入或明确清除 Key；清除前先禁用该 Provider。
+地址可填到 `/v1`，也可粘贴完整 `/responses` 或 `/chat/completions` 地址，调用路径按接口格式确定。
+在「路由与行为」选择默认项、固定使用默认项或轮询，再用右上角按钮保存。轮询仅在新分析时推进，
+缓存读取保持原有位置。一次分析只使用一个 Provider，失败后直接返回错误。并发修改时重新读取后保存。
+加密 Secret 跨部署保持稳定，丢失或轮换后需重新录入。
+有效端点集合变化后，在对应标签重新启用自动分类和 Telegram AI 摘要。普通 Telegram 通知继续投递。
+回退到旧 Worker 时暂停 AI 处理，新版 Provider 列表保留在 D1。
 
 For server-managed installations with no saved UI override, the existing
 string variables remain supported: `AI_ENABLED`, `AI_PROVIDER` (only

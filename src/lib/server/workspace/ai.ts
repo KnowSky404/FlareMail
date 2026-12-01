@@ -4,7 +4,8 @@ import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { readBodyObject } from '$lib/server/body';
 import { findBodyObject } from '$lib/server/db/body';
 import { applyMailAiCategory, claimMailAi, consumeMailAiQuota, finishMailAi, readMailAi, type MailAiKey } from '$lib/server/db/mail-ai';
-import { resolveWorkspaceMailAiConfiguration } from '$lib/server/ai/settings';
+import { resolveWorkspaceMailAiRouting } from '$lib/server/ai/settings';
+import type { MailAiConfig } from '$lib/server/ai/config';
 import { mailAiFingerprint, prepareMailAiInput } from '$lib/server/ai/input';
 import { createMailAiProvider, validateMailAiAnalysis, type MailAiProvider } from '$lib/server/ai/provider';
 import { categorySenderAddress, classifyInboxCategory } from '$lib/domain/mail/categories';
@@ -23,7 +24,7 @@ async function readEligibleMessage(env: CloudflareEnv, session: WorkspaceContext
   return message;
 }
 
-async function loadInput(env: CloudflareEnv, session: WorkspaceContext, id: string, language: MailAiInput['language'], limit: number) {
+async function loadMessageContent(env: CloudflareEnv, session: WorkspaceContext, id: string) {
   const message = await readEligibleMessage(env, session, id);
   const key: MailAiKey = { owner: session.userId, kind: isInboundMessageId(id) ? 'inbound' : 'workspace', id: isInboundMessageId(id) ? fromInboundMessageId(id) : id };
   const row = key.kind === 'inbound'
@@ -42,76 +43,143 @@ async function loadInput(env: CloudflareEnv, session: WorkspaceContext, id: stri
       bodyFingerprint = object.sha256;
     } catch { throw new ApiError(409, 'AI_BODY_UNAVAILABLE', 'Email body integrity check failed.'); }
   }
-  const input = prepareMailAiInput(message.subject, message.fromEmail, text, html, language, limit);
-  // Include the full canonical body in the cache identity, including the omitted tail.
-  const contentHash = await mailAiFingerprint({ ...input, body: bodyFingerprint ?? JSON.stringify([text, html]) }, '', '', MAIL_AI_VERSION);
-  return { key, input, contentHash, fallbackCategory: classifyInboxCategory(message.fromEmail, message.subject) };
+  return { key, message, text, html, canonicalBody: bodyFingerprint ?? JSON.stringify([text, html]) };
+}
+
+type MessageContent = Awaited<ReturnType<typeof loadMessageContent>>;
+
+function projectInput(
+  content: MessageContent, language: MailAiInput['language'], candidates: Omit<MailAiConfig, 'apiKey'>[]
+) {
+  const { message, text, html, canonicalBody } = content;
+  const maxChars = Math.max(...candidates.map((candidate) => candidate.maxInputChars));
+  const prepared = prepareMailAiInput(message.subject, message.fromEmail, text, html, language, maxChars);
+  const hashes = new Map<boolean, Promise<string>>();
+  return async (candidate: Omit<MailAiConfig, 'apiKey'>) => {
+    const input = { ...prepared, body: prepared.body.slice(0, candidate.maxInputChars),
+      truncated: prepared.truncated || prepared.body.length > candidate.maxInputChars };
+    // Include the full canonical body in the cache identity, including the omitted tail.
+    let contentHash = hashes.get(input.truncated);
+    if (!contentHash) {
+      contentHash = mailAiFingerprint({ ...input, body: canonicalBody }, '', '', MAIL_AI_VERSION);
+      hashes.set(input.truncated, contentHash);
+    }
+    const hash = await contentHash;
+    const fingerprint = await mailAiFingerprint({ ...input, body: JSON.stringify([input.body, hash]) },
+      candidate.model, `${candidate.baseUrl}#${candidate.apiFormat}`, MAIL_AI_VERSION);
+    return { input, fingerprint, contentHash: hash, candidate };
+  };
 }
 
 export async function workspaceMailAi(
   env: CloudflareEnv, session: WorkspaceContext, id: string,
-  options: { language?: Locale; analyze?: boolean; regenerate?: boolean; timeoutMs?: number; beforeAnalyze?: () => Promise<boolean> },
+  options: {
+    language?: Locale;
+    analyze?: boolean;
+    regenerate?: boolean;
+    timeoutMs?: number;
+    beforeAnalyze?: () => Promise<boolean>;
+    /** Recheck guarded background authorization immediately before a rotating provider call. */
+    checkAnalyzeAuthorization?: () => Promise<boolean>;
+  },
   provider?: MailAiProvider
 ) {
   if (session.storage !== 'd1') throw new ApiError(503, 'WORKSPACE_UNAVAILABLE', 'Workspace storage unavailable.');
   if (options.language !== undefined && !isSupportedLocale(options.language)) throw new ApiError(400, 'AI_INVALID_LANGUAGE', 'Unsupported interface language.');
   if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1)) throw new ApiError(400, 'AI_INVALID_REQUEST', 'Invalid analysis time budget.');
   const deadline = options.timeoutMs === undefined ? null : Date.now() + options.timeoutMs;
-  const configuration = await resolveWorkspaceMailAiConfiguration(env, session.userId);
-  const language = configuration.summaryLanguage === 'auto' ? configuration.backgroundLanguage : configuration.summaryLanguage;
-  if (!configuration.config) {
+  const state = await resolveWorkspaceMailAiRouting(env, session.userId);
+  const language = state.summaryLanguage === 'auto' ? state.backgroundLanguage : state.summaryLanguage;
+  if (state.status !== 'configured') {
     await readEligibleMessage(env, session, id);
-    return { status: configuration.status, analysis: null, language };
+    return { status: state.status, analysis: null, language };
   }
-  const loaded = await loadInput(env, session, id, language, configuration.config.maxInputChars);
-  const config = { ...configuration.config, timeoutMs: Math.min(configuration.config.timeoutMs, options.timeoutMs ?? configuration.config.timeoutMs) };
+  const routing = state;
+  const content = await loadMessageContent(env, session, id);
+  const { key } = content;
+  const candidates = routing.candidates;
+  const project = projectInput(content, language, candidates);
+
   async function requireCurrentConfiguration() {
-    const latest = await resolveWorkspaceMailAiConfiguration(env, session.userId);
+    const latest = await resolveWorkspaceMailAiRouting(env, session.userId);
     const latestLanguage = latest.summaryLanguage === 'auto' ? latest.backgroundLanguage : latest.summaryLanguage;
-    if (!latest.config || latestLanguage !== language || latest.config.model !== config.model ||
-      latest.config.baseUrl !== config.baseUrl || latest.config.apiFormat !== config.apiFormat || latest.config.maxInputChars !== config.maxInputChars) {
+    if (latest.status !== 'configured' || latestLanguage !== language || latest.revision !== routing.revision ||
+      (!routing.revision && JSON.stringify(latest.legacyConfig) !== JSON.stringify(routing.legacyConfig))) {
       throw new ApiError(409, 'AI_SETTINGS_CHANGED', 'AI settings changed. Please retry.');
     }
   }
-  const { key, input, contentHash } = loaded;
-  const fingerprint = await mailAiFingerprint({ ...input, body: JSON.stringify([input.body, contentHash]) }, config.model, `${config.baseUrl}#${config.apiFormat}`, MAIL_AI_VERSION);
+
   async function applyCategory(analysis: MailAiAnalysis) {
-    if (options.analyze && !options.beforeAnalyze && configuration.automaticClassification && configuration.classificationConsent) {
-      const applied = await applyMailAiCategory(env.DB, key, analysis, configuration.classificationConsent);
-      return applied === null ? loaded.fallbackCategory : applied;
+    if (options.analyze && !options.beforeAnalyze && routing.automaticClassification && routing.classificationConsent) {
+      const applied = await applyMailAiCategory(env.DB, key, analysis, routing.classificationConsent);
+      return applied === null ? classifyInboxCategory(content.message.fromEmail, content.message.subject) : applied;
     }
   }
+
   const cached = await readMailAi(env.DB, key);
-  if (cached?.fingerprint === fingerprint && cached.result_json && !options.regenerate) {
-    let analysis: MailAiAnalysis;
-    try { analysis = validateMailAiAnalysis(JSON.parse(cached.result_json), input); }
-    catch { throw new ApiError(409, 'AI_CACHE_INVALID', 'Saved analysis is invalid. Regenerate it.'); }
-    return { status: 'ready', analysis, language, truncated: input.truncated, updatedAt: cached.result_updated_at,
-      appliedCategory: await applyCategory(analysis), refreshing: cached.status === 'processing' && cached.lease_until > Date.now() };
+  let matched: Awaited<ReturnType<typeof project>> | undefined;
+  if (cached?.result_json) {
+    for (const candidate of candidates) {
+      if (candidate.model !== cached.model) continue;
+      const projected = await project(candidate);
+      if (projected.fingerprint === cached.fingerprint) {
+        matched = projected;
+        break;
+      }
+    }
+    if (matched && !options.regenerate) {
+      let analysis: MailAiAnalysis;
+      try { analysis = validateMailAiAnalysis(JSON.parse(cached.result_json), matched.input); }
+      catch { throw new ApiError(409, 'AI_CACHE_INVALID', 'Saved analysis is invalid. Regenerate it.'); }
+      return { status: 'ready', analysis, language, truncated: matched.input.truncated, updatedAt: cached.result_updated_at,
+        appliedCategory: await applyCategory(analysis), refreshing: cached.status === 'processing' && cached.lease_until > Date.now() };
+    }
   }
   if (!options.analyze) return { status: cached?.status === 'processing' && cached.lease_until > Date.now() ? 'processing' : 'empty', analysis: null, language };
-  if (!input.body.trim()) throw new ApiError(422, 'AI_BODY_EMPTY', 'This message has no readable text.');
-  const token = await claimMailAi(env.DB, key, fingerprint, config.model, Boolean(options.regenerate));
+
+  // Claim with the current cache identity if valid. Rotation can pick a different
+  // provider for regeneration without erasing the last result during a failed attempt.
+  const initial = matched ?? await project(candidates[0]);
+  if (!initial.input.body.trim()) throw new ApiError(422, 'AI_BODY_EMPTY', 'This message has no readable text.');
+  const token = await claimMailAi(env.DB, key, initial.fingerprint, initial.candidate.model, Boolean(options.regenerate));
   if (!token) throw new ApiError(429, 'AI_BUSY', 'Analysis is busy or cooling down. Retry in a minute.');
+  const authorizationError = () => new ApiError(409, 'AI_AUTHORIZATION_CHANGED', 'AI authorization changed.');
+  function remainingBudget() {
+    if (deadline === null) return Infinity;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new ApiError(503, 'AI_TIMEOUT', 'AI analysis timed out.', undefined, { reason: 'before_provider_request' });
+    return remaining;
+  }
   try {
     if (!await consumeMailAiQuota(env.DB, key.owner)) throw new ApiError(429, 'AI_QUOTA_EXCEEDED', 'AI analysis hourly limit reached.');
-    await requireCurrentConfiguration();
-    // Caller authorization is the final await before any billable request.
-    if (options.beforeAnalyze && !await options.beforeAnalyze()) throw new ApiError(409, 'AI_AUTHORIZATION_CHANGED', 'AI authorization changed.');
-    if (deadline !== null) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new ApiError(503, 'AI_TIMEOUT', 'AI analysis timed out.', undefined, { reason: 'before_provider_request' });
-      config.timeoutMs = Math.min(config.timeoutMs, remaining);
+    let index = 0;
+    if (routing.reserveTurn) {
+      await requireCurrentConfiguration();
+      if (options.beforeAnalyze && !await options.beforeAnalyze()) throw authorizationError();
+      remainingBudget();
+      index = await routing.reserveTurn();
     }
-    const analysis = validateMailAiAnalysis(await (provider ?? createMailAiProvider(config, fetch, { retryRateLimit: !options.beforeAnalyze })).analyze(input), input);
+    const selected = initial.candidate === candidates[index] ? initial : await project(candidates[index]);
+    const config = { ...await routing.resolveConfig(index) };
+    await requireCurrentConfiguration();
+    // For production background dispatchers, this is the last await before the external request.
+    const authorize = routing.reserveTurn ? options.checkAnalyzeAuthorization : options.beforeAnalyze;
+    if (authorize && !await authorize()) throw authorizationError();
+    config.timeoutMs = Math.min(config.timeoutMs, remainingBudget());
+    const analysis = validateMailAiAnalysis(
+      await (provider ?? createMailAiProvider(config, fetch, { retryRateLimit: !options.beforeAnalyze })).analyze(selected.input), selected.input);
     // Recheck visibility and content after the external request, before returning or saving.
-    const current = await loadInput(env, session, id, language, config.maxInputChars);
-    if (current.contentHash !== contentHash) throw new ApiError(409, 'AI_CONTENT_CHANGED', 'The message changed. Please retry.');
+    const current = await loadMessageContent(env, session, id);
+    if ((await projectInput(current, language, [selected.candidate])(selected.candidate)).contentHash !== selected.contentHash) {
+      throw new ApiError(409, 'AI_CONTENT_CHANGED', 'The message changed. Please retry.');
+    }
     await requireCurrentConfiguration();
     const updatedAt = Date.now();
-    const completed = await finishMailAi(env.DB, key, token, JSON.stringify(analysis), updatedAt);
+    const completed = await finishMailAi(env.DB, key, token, JSON.stringify(analysis), updatedAt, {
+      fingerprint: selected.fingerprint, model: config.model, revision: routing.legacyConfig ? undefined : routing.revision ?? undefined
+    });
     if (!completed.meta.changes) throw new ApiError(409, 'AI_CLAIM_LOST', 'Analysis expired. Please retry.');
-    return { status: 'ready', analysis, language, truncated: input.truncated, updatedAt, appliedCategory: await applyCategory(analysis) };
+    return { status: 'ready', analysis, language, truncated: selected.input.truncated, updatedAt, appliedCategory: await applyCategory(analysis) };
   } catch (error) {
     await finishMailAi(env.DB, key, token, null);
     throw error;

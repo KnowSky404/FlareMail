@@ -29,6 +29,7 @@ Use [DEPLOY.md](../DEPLOY.md) for deployment order and the current checkout's `m
 | [AI language and Telegram summary SPEC](./specs/ai-language-and-telegram-summary.md) | 中文 | Language resolution, automatic-summary consent, retry behavior, implementation split and acceptance |
 | [List pagination and settings tabs spec](./specs/list-pagination-and-settings-tabs.md) | 中文 | Implemented pagination APIs, independent settings saves, tab navigation, and local acceptance |
 | [Account menu and About spec](./specs/account-menu-and-about.md) | 中文 | Menu actions, project metadata, centered dialog, focus behavior and acceptance |
+| [Settings and reader spec](./specs/settings-reader-provider-routing.md) | 中文 | Settings hierarchy, reading toolbar, sender action and AI provider routing |
 | [Blocked senders spec](./specs/blocked-senders.md) | 中文 | Owner rules, recoverable quarantine, notification boundaries and release constraints |
 | [Inbound reliability spec](./specs/inbound-delivery-reliability.md) | 中文 | Ingest conflicts, plus-address identity mapping, routing scope and verification limits |
 | [Sidebar attention-count spec](./specs/sidebar-attention-counts.md) | 中文 | Attention badges, sending/exception states, identity scope and acceptance |
