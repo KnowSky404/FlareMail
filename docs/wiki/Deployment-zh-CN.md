@@ -1,0 +1,41 @@
+# FlareMail 部署手册
+
+## 准备工具与本地验证
+
+准备 Bun 与 Node.js ≥ 22.18。Cloudflare 命令统一通过全局 `cf`，构建先由 SvelteKit 生成应用，再由 Cloudflare Vite 插件打包包含 `fetch`、`email` 和 `scheduled` 的 Worker。
+
+```sh
+bun add --global cf
+cf --version
+cf auth login
+bun install --frozen-lockfile
+bun run db:migrate:local
+bun run test
+bun run check
+bun run build
+bun run cf:typegen -- --check
+bun run deploy:dry-run
+bun run audit:dependencies
+```
+
+SSH 可用 `cf auth login --no-browser`。核对仓库部署文档中的兼容工具版本。使用 `bun run preview` 验证完整本地 Worker。公开目标的 dry-run 仅做构建和部署校验。
+
+## 配置目标
+
+| 环境 | 配置文件 | 用途 |
+| --- | --- | --- |
+| 本地 | `cloudflare.local.json` | 隔离 D1/R2、demo provider |
+| PRE | `cloudflare.preview.json` | 验收候选，专用存储及 Owner 映射 |
+| 生产 | `cloudflare.deploy.json` | 真实绑定、Owner 认证及发信供应商 |
+
+从对应的公开示例创建私有目标，核对 Worker 名称、D1 UUID、R2 桶、`APP_BASE_URL`、认证和供应商变量。私有文件权限设为 `0600`。Secret 值通过批准的 Secret 路径管理。发布会用目标文件里的 `vars` 替换 Dashboard 普通变量，先把已有普通变量纳入目标配置。
+
+## 迁移、PRE 与生产
+
+1. 以 `migrations/` 的追加顺序为准。评估当前 Worker、新 Worker 和目标 schema 的兼容性，核对 D1 UUID、待应用迁移及恢复点。获准后才运行 `bun run db:migrate:remote`。迁移命令可加 `-- --dry-run` 预检。
+2. 首次部署时按 [英文部署手册](Deployment) 和 [生产发布清单](Production-Checklist) 初始化 Owner，核对登录、绑定与域名。使用 Resend 验证发信域名，为接收地址配置指向正确 Worker 的 Email Routing。
+3. PRE 候选通过所需 CI 与审查后，经授权运行 `bun run deploy:pre -- --preview-name mail-ai`。记录提交、源码树、部署 ID、URL 和验收结果。PRE 默认只读验收，远端写入和真实供应商请求需各自授权。
+4. 生产从干净、已核对的 `origin/main` 提交构建。先获取标签，浅克隆须补齐历史。需要发版时按部署指南准备稳定标签。在明确获得生产授权后运行 `bun run deploy`。生产脚本禁用资源自动预置。
+5. 检查 `/api/health` 和登录后的 `/api/readiness`，再验收登录、邮箱、附件、权限及适用的邮件事件、定时任务和供应商链路。
+
+Worker 回滚与 D1 恢复分别评估。选择兼容当前 schema 的 Worker，数据恢复前核对恢复点之后的写入并取得独立授权。启用单 Worker PRE 收信的环境要保留保留地址拒收保护，回滚时暂停 PRE 投递。进一步操作见 [运维与恢复](Maintenance-zh-CN)。

@@ -17,7 +17,7 @@ forward the original message.
 ## Data and delivery boundary
 
 The inbound Worker first stores the accepted message in D1/R2. When Telegram
-is enabled, configured, and the current schema (version 31) is present, the same D1 batch inserts a
+is enabled, configured, and the schema required by the deployed Worker is present, the same D1 batch inserts a
 small Telegram outbox row only when all of these checks pass:
 
 - the trusted Email Routing envelope recipient resolves to an active managed
@@ -168,7 +168,7 @@ stored in the browser.
    `TELEGRAM_WEBHOOK_SECRET` as an independent override, but it is not needed.
    Do not put either value in Git, D1, browser storage, or a URL.
 4. Apply all ordered migrations through the checkout's current schema version
-   (currently 31) and verify `workspace_schema_metadata.schema_version = 31`.
+   and verify that authenticated readiness reports the expected schema.
    The Telegram tables originate in migrations 0019-0022; migrations 0023-0024
    add Owner/auth separation and managed mail identities without changing the
    Telegram delivery model. Then deploy the Worker and
@@ -191,10 +191,10 @@ This repository change does not run migrations, deploy a Worker, register a
 webhook, or send a real Telegram message.
 
 1. Review the release commit, create/verify the intended D1 Time Travel
-   bookmark, and apply all ordered migrations through 0031 to the intended D1
-   database, following the compatibility rollout above for an existing deployment.
-   Confirm `workspace_schema_metadata.schema_version = 31` before enabling the
-   feature.
+   bookmark, and apply all ordered migrations required by the release to the intended D1
+   database using the [production checklist](PRODUCTION_CHECKLIST.md). Confirm
+   the release’s expected schema through authenticated readiness before enabling
+   the feature.
 2. Create a Bot with BotFather. Record the username without `@`. Keep the
    returned token in the secret manager only.
 3. Deploy with `TELEGRAM_ENABLED=false` first, upload the Telegram Bot Token
@@ -327,7 +327,7 @@ not evidence of Cloudflare Cron execution or Telegram delivery.
 | Telegram `403` | The user blocked the Bot or the chat is no longer reachable; the row is terminal until the user rebinds |
 | Telegram `429` | Inspect persistent Bot/user/chat cooldowns and wait for the stored retry time |
 | `unknown_delivery` | Do not assume absence. Inspect Telegram manually, then use the UI's warned manual retry only if a duplicate is acceptable |
-| Schema/readiness failure | Apply migrations in order, verify the checkout's schema version (currently 24), the Telegram tables, account-delete cleanup trigger, challenge provenance column, and privacy snapshot columns, then rerun authenticated readiness locally |
+| Schema/readiness failure | Apply migrations in order, verify the checkout's expected schema version, the Telegram tables, account-delete cleanup trigger, challenge provenance column, and privacy snapshot columns, then rerun authenticated readiness locally |
 | `getUpdates` conflict | Delete polling or webhook mode and use only one update transport for this Bot |
 
 Do not treat `/api/health = 200`, local unit/integration tests, a mocked

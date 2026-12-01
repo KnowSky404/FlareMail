@@ -10,6 +10,10 @@
 
 达到 [Review 预算](docs/WORKFLOW.md#review-边界与轮次) 仍有阻断项时，保留分支、PR 和证据，由 Owner 决定拆分或处置。满足 [完成标准](docs/WORKFLOW.md#完成标准) 后停止扩展任务。
 
+## 文档与 Wiki 同步
+
+新增功能、修改用户可见行为、API、配置、部署或运维步骤时，同一 PR 必须更新仓库对应文档及中英文 Wiki 来源。合并后同步 Wiki，并在 PR 记录已验证的 Wiki 提交和页面链接。无用户或运维文档影响时写明原因。参见 [Wiki 维护说明](docs/wiki/README.md)。
+
 ## Code Review Rules
 
 审查本次引入或明显放大的行为，优先核对权限、邮件隐私、数据完整性、兼容性和回归。用可复现触发条件和实际影响说明问题。级别、阻断和延期规则见 [Review 指南](docs/WORKFLOW.md#review-边界与轮次)。
