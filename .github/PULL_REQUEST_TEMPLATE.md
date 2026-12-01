@@ -14,6 +14,11 @@ Task / base / head:
 - Blocking findings and disposition:
 - Deferred findings:
 
+### Documentation and Wiki
+
+- Repository docs and affected English / Chinese Wiki pages, or reason for N/A:
+- Wiki commit and verified page links (record after merge):
+
 ### Release evidence
 
 - PRE candidate, tree, build inputs, URL, deployment, acceptance or alternative:

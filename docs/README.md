@@ -1,6 +1,6 @@
 # Documentation
 
-[English overview](../README.md) · [简体中文介绍](../README.zh-CN.md)
+[English overview](../README.md) · [简体中文介绍](../README.zh-CN.md) · [GitHub Wiki / 双语手册](https://github.com/KnowSky404/FlareMail/wiki) · [Wiki maintenance / 维护说明](wiki/README.md)
 
 The project overview is available in both languages. Detailed guides currently use English or Chinese as marked below.
 
