@@ -6,6 +6,14 @@ export interface MailAiRow {
   status: 'processing' | 'ready' | 'failed'; result_json: string | null;
   lease_until: number; created_at: number; updated_at: number; result_updated_at: number;
 }
+/** Both persisted versions remain supported without rewriting existing Owner records. */
+export function mailAiSetting(field: 'enabled' | 'automaticClassification' | 'classificationConsent', column = 'settings_json') {
+  const providerPath = field === 'classificationConsent' ? field : `settings.${field}`;
+  return `CASE WHEN json_type(${column}, '$.mailAiProviders') IS NOT NULL
+    THEN json_extract(${column}, '$.mailAiProviders.${providerPath}')
+    ELSE json_extract(${column}, '$.mailAi.${field}') END`;
+}
+
 export function readMailAi(db: D1Database, key: MailAiKey) {
   return db.prepare(`SELECT fingerprint, model, schema_version, status, result_json, lease_until, created_at, updated_at, result_updated_at
     FROM mail_ai_analyses WHERE owner_user_id = ? AND message_kind = ? AND message_id = ?`)
@@ -51,14 +59,21 @@ export async function consumeMailAiQuota(db: D1Database, owner: string, now = Da
   return Boolean(row && row.attempts <= 30);
 }
 
-export function finishMailAi(db: D1Database, key: MailAiKey, token: string, result: string | null, now = Date.now()) {
+export function finishMailAi(
+  db: D1Database, key: MailAiKey, token: string, result: string | null, now = Date.now(),
+  target?: { fingerprint: string; model: string; revision?: string }
+) {
   return db.prepare(`UPDATE mail_ai_analyses SET
     status = CASE WHEN COALESCE(?, result_json) IS NULL THEN 'failed' ELSE 'ready' END,
     result_json = COALESCE(?, result_json),
+    fingerprint = COALESCE(?, fingerprint), model = COALESCE(?, model),
     result_updated_at = CASE WHEN ? IS NOT NULL THEN ? ELSE result_updated_at END,
     lease_until = 0, updated_at = ?
-    WHERE owner_user_id = ? AND message_kind = ? AND message_id = ? AND claim_token = ? AND status = 'processing'`)
-    .bind(result, result, result, now, now, key.owner, key.kind, key.id, token).run();
+    WHERE owner_user_id = ? AND message_kind = ? AND message_id = ? AND claim_token = ? AND status = 'processing'
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM workspace_settings WHERE user_id = ?
+        AND json_extract(settings_json, '$.mailAiProviders.revision') = ?))`)
+    .bind(result, result, target?.fingerprint ?? null, target?.model ?? null, result, now, now, key.owner, key.kind, key.id, token,
+      target?.revision ?? null, key.owner, target?.revision ?? null).run();
 }
 
 /** Explicit analysis may update automatic classification, never a manual override. */
@@ -74,9 +89,9 @@ export async function applyMailAiCategory(db: D1Database, key: MailAiKey, analys
     WHERE ${ownerColumn} = ? AND id = ? AND inbox_category_v2 IS NULL AND ${visible}
       AND EXISTS (SELECT 1 FROM mail_ai_analyses WHERE owner_user_id = ? AND message_kind = ? AND message_id = ? AND result_json = ?)
       AND EXISTS (SELECT 1 FROM workspace_settings WHERE user_id = ?
-        AND json_extract(settings_json, '$.mailAi.enabled') = 1
-        AND json_extract(settings_json, '$.mailAi.automaticClassification') = 1
-        AND json_extract(settings_json, '$.mailAi.classificationConsent') = ?)`)
+        AND ${mailAiSetting('enabled')} = 1
+        AND ${mailAiSetting('automaticClassification')} = 1
+        AND ${mailAiSetting('classificationConsent')} = ?)`)
     .bind(category, key.owner, key.id, key.owner, key.kind, key.id, JSON.stringify(analysis), key.owner, consent).run();
   return result.meta.changes ? category : undefined;
 }

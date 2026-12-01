@@ -11,5 +11,5 @@
 1. 为邮箱和 MCP 选择同一个 HTTPS 源。将 `MCP_PUBLIC_URL` 设为 `APP_BASE_URL` 加 `/mcp`。
 2. 按环境配置独立 OAuth KV，在私有目标配置中填写 `oauthKvId`，按照发布流程应用 `0043_mcp_integration.sql`。启用 ChatGPT CIMD 时，既有私有目标须包含 `global_fetch_strictly_public`。
 3. 使用 Cloudflare Access 时，按 [MCP 英文手册](Remote-MCP) 的精确路径与方法表配置机器端点，保留 Owner 授权页的登录保护。
-4. Owner 进入「设置 → 集成」，核对端点、开启服务并选择允许的只读权限。在 ChatGPT 自定义应用或其他 MCP 客户端填写端点并选择 OAuth，使用服务端支持的 CIMD 或 DCR，核对回调地址与请求权限后批准。
+4. Owner 进入「设置 → 集成」，核对端点、开启服务并选择允许的只读权限，然后用右上角保存。按需展开已授权客户端、工具活动或连接 ChatGPT。在 ChatGPT 自定义应用或其他 MCP 客户端填写端点并选择 OAuth，使用服务端支持的 CIMD 或 DCR，核对回调地址与请求权限后批准。
 5. 使用合成邮件验证授权、查询、引用和撤销。应用授权可独立撤销；关闭 MCP 会撤销所有客户端访问。附件只在明确获得对应权限后提供元数据。

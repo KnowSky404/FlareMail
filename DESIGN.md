@@ -2,7 +2,7 @@
 
 > 状态：FlareMail 重构的权威设计规范
 >
-> 调研基线日期：2026-08-13
+> 初版调研：2026-08-13 · 设置与阅读工具栏复核：2026-11-30
 >
 > 产品：FlareMail——部署在 Cloudflare Workers 上的邮件工作台
 >
@@ -470,6 +470,8 @@ Header：
 - 时间；
 - 回复、转发、星标、已读/未读、删除、原文下载、更多操作；
 - 已发送邮件显示投递状态/时间线。
+- 阅读工具栏的左组为返回、显示格式、安全说明和显示选项；右组保留邮件操作。纯文字与安全 HTML 用同一套 16 px 描边图标、32 px 桌面按钮和 44 px 触控区。选中态用主色浅背景和 `aria-pressed`，两个图标均有 Tooltip。开启远程图片时，HTML 图标保有选中态并使用可感知的警告提示。
+- 屏蔽发件人放入右侧更多菜单的危险操作区。确认对话框呈现地址和新邮件隔离规则，完成后保留阅读上下文；历史邮件和后续入站行为见[设置与阅读 Spec](docs/specs/settings-reader-provider-routing.md)。
 
 正文：
 
@@ -575,20 +577,15 @@ API 受理不能显示为“已送达”。在 webhook 确认之前使用“已�
 
 ### 12.2 设置
 
-使用四个独立标签面板，只有当前标签可见：
+设置使用七个独立标签，保留 URL 深链接和键盘导航。桌面与手机共享内容层级，手机允许标签导航独立滚动，并保持当前标签可见。内容从标题和动作开始，标题用 22–24 px 半粗字；内容列最大约 960 px，桌面边距 24–32 px，手机 16 px。标签的激活状态用主色文字与下边线，页面主要采用中性 canvas、语义表面和 1 px 边框。
 
-- 个人资料（包括显示身份、签名和自动回复说明）
-- 通知
-- 诊断（包括域名、邮箱管理入口）
-- Telegram（包括绑定、通知和分页历史）
-
-供应商字段可以出现，但必须有清楚说明。
-
-个人资料编辑中的未保存字段不得被后台会话刷新或其他标签页的身份变更覆盖；未编辑字段可同步服务端新值，保存成功后以服务端规范化结果为准。
-
-个人资料和通知分别保存本标签字段，切换标签保留另一标签草稿。语言和主题从桌面全局显示偏好或手机导航抽屉切换，设置页不重复提供相同入口；旧外观链接回到个人资料。标签 URL、键盘交互和所有独立数据列表的分页契约见[列表分页与设置标签 Spec](docs/specs/list-pagination-and-settings-tabs.md)。
-
-诊断不得泄露 secret 值，只显示已配置/缺失、最近成功的入站/外发事件和安全 ID。
+- 每个有可提交设置的标签在内容标题右侧显示该页主保存按钮。窄屏保留清楚的标题与操作对齐，并允许换行。独立的复制、撤销、释放和其他列表操作放在相关行或区块。对话框的提交和取消放在对话框操作区。
+- 多主题面板使用共享折叠样式。折叠标题是整行可操作的按钮或原生 disclosure，带方向一致的 chevron、明确焦点和可见展开状态。默认打开第一项，其余按主题在需要时展开。避免在可折叠标题内部嵌套按钮。折叠保留字段和已加载数据；错误需露出可定位入口。返回隔离列表时恢复对应区块和页码。
+- 折叠区使用 6 px 圆角、1 px 中性边框和开放的内层布局，区块之间 8–12 px。标题 14 px 半粗体，正文 14 px，次要说明 12–13 px。桌面区块横向内边距 16–20 px，触控目标至少 44 px；多列字段在窄屏变成单列。常规页面在两个主题下使用同一套语义 token。
+- 数据列表使用紧凑表头和行分隔线。Provider 名称、模型、状态和默认角色各有稳定位置，行操作右对齐。窄屏允许一行拆成多行，并保留字段语义、可访问名称和操作。编辑弹窗使用共享 Dialog，约 520 px 宽，受视口限制，保留 Escape、焦点圈定和关闭后恢复焦点。已保存密钥以说明文本表示，输入框为空。
+- 个人资料含显示身份、签名和额外资料；通知、Telegram、黑名单、AI、集成、诊断的主题见[设置与阅读 Spec](docs/specs/settings-reader-provider-routing.md)。集成依次显示 FlareMail MCP Server、Authorized clients、Tool activity、Connect ChatGPT，只预先展开首项。
+- 个人资料和通知分别保存本标签字段，切换标签保留草稿。会话刷新可同步未编辑字段；保存成功后采用服务端规范化结果。语言和主题由全局显示偏好和手机导航抽屉控制。标签 URL 与分页行为见[列表分页与设置标签 Spec](docs/specs/list-pagination-and-settings-tabs.md)。
+- 诊断的敏感配置使用状态和安全 ID 表示。设置采用 FlareMail 现有字标、字体和主色，折叠、表格和浮层的层级借鉴 Cloudflare 公开的组件系统。[Kumo 组件库](https://github.com/cloudflare/kumo) · [Cloudflare 产品界面设计](https://blog.cloudflare.com/new-application-security-experience/) · [Cloudflare 无障碍工程](https://blog.cloudflare.com/project-a11y/)
 
 ## 13. 主题
 
@@ -710,7 +707,7 @@ API 受理不能显示为“已送达”。在 webhook 确认之前使用“已�
 - Cloudflare Email Service Workers API 文档
 - Cloudflare D1 migrations 文档
 - Cloudflare Dashboard 当前导航、KV UI、Observability UI、键盘快捷键和 Dark Mode 更新
-- Cloudflare Design System 与无障碍文章
+- [Cloudflare Kumo 组件库](https://kumo-ui.com/)与[无障碍工程](https://blog.cloudflare.com/project-a11y/)
 - Resend Send Email API 文档
 - Resend idempotency key 文档
 - Resend webhook 验签与事件类型文档
@@ -748,7 +745,7 @@ API 受理不能显示为“已送达”。在 webhook 确认之前使用“已�
 | 规范职责 | 当前路径 | 目标路径/改造边界 |
 | --- | --- | --- |
 | 登录 | `src/lib/components/mail/LoginView.svelte`、`src/routes/+page.server.ts`、`src/hooks.server.ts` | 使用无 demo 凭据的生产配置；登录面板保持中性 canvas，字段具备 autocomplete，错误对用户通用、细节只进安全日志 |
-| 个人资料/设置 | `src/lib/components/mail/ProfilePane.svelte`、`src/routes/api/workspace/profile/+server.ts` | 个人资料、通知、诊断和 Telegram 四个标签；显示身份、签名和自动回复说明归个人资料，主题使用全局入口；供应商信息只在相关设置/诊断上下文出现 |
+| 个人资料/设置 | `src/lib/components/mail/ProfilePane.svelte`、`src/routes/api/workspace/profile/+server.ts` | 七个标签；用共享标题与折叠区组织，编辑页保存置顶；Provider 列表使用单独对话框 |
 | 会话、工作区和消息 API | `src/routes/api/workspace/**`、`src/lib/server/workspace.ts`、`workspace-api.ts` | 保持 API 与 UI 状态边界；可深链状态进入 URL；加载、错误、成功结果具备明确 aria-live/视觉呈现 |
 | D1/R2/Email Routing/Resend 适配 | `src/lib/server/cloudflare.ts`、`cloudflare-email.ts`、`email.ts`、`inbound-email.ts`、`outbound.ts` | 平台逻辑留在 `src/lib/server/` 与 `worker/index.ts`；UI 只消费安全、语义化状态 |
 | Worker 入口和邮件事件 | `worker/index.ts` | 继续统一承载 `fetch` 与 `email()`；不把供应商技术标识提升为主导航 |

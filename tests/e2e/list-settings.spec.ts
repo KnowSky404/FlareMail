@@ -1,7 +1,14 @@
 import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test, expect, login, openFolder, selectSettings, assertNoConsoleErrors, assertNoHorizontalOverflow, E2E_USERNAME, E2E_PASSWORD } from './fixtures';
+
+async function expandQuarantine(page: Page) {
+  const disclosure = page.getByRole('button', { name: '隔离区', exact: true });
+  await expect(disclosure).toBeVisible();
+  if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
+}
 
 test('accepts the pending search result at the 200-character query limit', async ({ page }, testInfo) => {
   test.skip(!['desktop', 'firefox-desktop', 'webkit-desktop'].includes(testInfo.project.name), 'This scenario uses the desktop search input.');
@@ -116,15 +123,21 @@ test('settings tabs preserve drafts, save only the active fields, and support de
     if (route.request().method() === 'PUT') submissions.push(route.request().postDataJSON());
     await route.continue();
   });
-  const details = page.locator('#settings-profile summary');
+  const details = page.getByRole('button', { name: '更多资料', exact: true });
+  const identity = page.getByRole('button', { name: '工作区身份', exact: true });
+  await expect(identity).toHaveAttribute('aria-expanded', 'true');
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#settings-panel-profile header').getByRole('button', { name: '保存设置' })).toBeVisible();
   await expect(page.getByLabel('职位角色')).toBeHidden();
   await expect(page.getByRole('textbox', { name: '资料签名', exact: true })).toHaveAccessibleDescription(/发信签名请在「邮箱地址」中编辑/u);
-  const unusedWidth = await page.locator('.settings-layout').evaluate((layout) => {
+  const layoutWidthDifference = await page.locator('.settings-layout').evaluate((layout) => {
     const container = layout.parentElement!;
     const style = getComputedStyle(container);
-    return container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - layout.getBoundingClientRect().width;
+    const available = container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const maxWidth = 60 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return Math.min(available, maxWidth) - layout.getBoundingClientRect().width;
   });
-  expect(Math.abs(unusedWidth)).toBeLessThanOrEqual(1);
+  expect(Math.abs(layoutWidthDifference)).toBeLessThanOrEqual(1);
   await page.screenshot({
     path: join(tmpdir(), `flaremail-settings-profile-${testInfo.project.name}.png`),
     mask: [page.locator('#profile-email')], maskColor: '#cbd5e1'
@@ -146,6 +159,12 @@ test('settings tabs preserve drafts, save only the active fields, and support de
   await tabs.getByRole('tab', { name: '个人资料', exact: true }).click();
   await expect(page.getByLabel('显示姓名')).toHaveValue('  Separate tab draft  ');
   await expect(page.getByLabel('显示邮箱')).toHaveValue('invalid');
+  await identity.click();
+  await expect(page.getByLabel('显示邮箱')).toBeHidden();
+  await page.getByRole('button', { name: '保存设置', exact: true }).click();
+  await expect(identity).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByLabel('显示邮箱')).toBeFocused();
+  expect(submissions).toHaveLength(1);
   await page.getByLabel('显示邮箱').fill(baseline.email);
   await page.getByRole('button', { name: '保存设置', exact: true }).click();
   await expect.poll(() => submissions.length).toBe(2);
@@ -312,6 +331,9 @@ test('Telegram history pages independently and keeps binding links while the hid
   expect(settingsReads).toBe(0);
   await tabs.getByRole('tab', { name: 'Telegram 通知', exact: true }).click();
   const panel = page.getByRole('tabpanel');
+  const history = panel.getByRole('button', { name: '最近通知', exact: true });
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await history.click();
   await expect(panel.locator('.delivery-row')).toHaveCount(20);
   await panel.getByRole('button', { name: '下一页', exact: true }).click();
   await expect(panel.locator('.delivery-row')).toHaveCount(1);
@@ -324,6 +346,8 @@ test('Telegram history pages independently and keeps binding links while the hid
   expect(settingsReads).toBe(readsWhileHidden);
   await tabs.getByRole('tab', { name: 'Telegram 通知', exact: true }).click();
   await expect(page.getByRole('tabpanel').getByRole('link', { name: '打开 Telegram 继续绑定' })).toHaveAttribute('href', /synthetic-challenge/u);
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await history.click();
   await expect(page.getByRole('tabpanel').locator('.delivery-row')).toHaveCount(1);
   await page.getByRole('tabpanel').getByRole('button', { name: '上一页', exact: true }).click();
   await expect(page.getByRole('tabpanel').locator('.delivery-row')).toHaveCount(20);
@@ -374,6 +398,10 @@ test('blocked sender quarantine keeps mail until an explicit release', async ({ 
   await expect(tabs.getByRole('tab', { name: '黑名单' })).toHaveAttribute('aria-selected', 'true');
   await tabs.getByRole('tab', { name: 'AI 设置' }).press(await tabs.getAttribute('aria-orientation') === 'vertical' ? 'ArrowUp' : 'ArrowLeft');
   await expect(tabs.getByRole('tab', { name: '黑名单' })).toBeFocused();
+  const disclosure = page.getByRole('button', { name: '隔离区', exact: true });
+  await expect(page.getByRole('button', { name: '发件人规则', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: '刷新隔离区', exact: true })).toHaveCount(0);
   const sender = `blocked-${testInfo.project.name}@sender.test`;
   const subject = `Quarantine regression ${testInfo.project.name}`;
   const senderName = 'Test "<Sender';
@@ -389,6 +417,8 @@ test('blocked sender quarantine keeps mail until an explicit release', async ({ 
     data: raw, headers: { 'content-type': 'message/rfc822' }
   });
   expect(delivery.ok()).toBeTruthy();
+  await disclosure.press('Enter');
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '刷新隔离区' }).click();
   const message = page.getByRole('link', { name: subject });
   await expect(message).toBeVisible();
@@ -401,6 +431,7 @@ test('blocked sender quarantine keeps mail until an explicit release', async ({ 
   await expect(page.getByText('如需回复或转发，请先返回隔离区并释放邮件。')).toBeVisible();
   await expect(page.getByRole('button', { name: '回复', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: /返回工作台/u }).click();
+  await expect(page).toHaveURL(/#quarantine$/u);
   await expect(page.getByRole('button', { name: `释放到收件箱 ${subject}` })).toBeVisible();
   await page.screenshot({ path: join(tmpdir(), `flaremail-blocked-${testInfo.project.name}.png`), fullPage: false });
   expect((await new AxeBuilder({ page }).include('main').analyze()).violations).toEqual([]);
@@ -418,7 +449,7 @@ test('blocked sender quarantine keeps mail until an explicit release', async ({ 
 for (const recovery of ['retry', 'refresh', 'reload', 'late', 'late-other'] as const) {
   test(`reconciles an uncertain quarantine release after reconnecting with ${recovery}`, async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `release-${recovery}-${testInfo.project.name}@sender.test`;
   const subject = `Quarantine ${recovery} ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -574,7 +605,7 @@ test('refresh during quarantine navigation keeps the committed page', async ({ p
       previousCursor: cursor ? 'previous' : null, nextCursor: cursor ? null : 'page_two'
     } } });
   });
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   await expect(page.getByRole('link', { name: 'Race page one' })).toBeVisible();
   await page.getByRole('button', { name: '下一页' }).click();
   await nextReady;
@@ -608,12 +639,13 @@ test('leaving the blocked tab invalidates an in-flight page navigation', async (
       previousCursor: cursor ? 'previous' : null, nextCursor: cursor ? null : 'page_two'
     } } });
   });
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   await expect(page.getByRole('link', { name: 'Current page one' })).toBeVisible();
   await page.getByRole('button', { name: '下一页' }).click();
   await intercepted;
   await page.getByRole('tab', { name: '个人资料' }).click();
   await page.getByRole('tab', { name: '黑名单' }).click();
+  await expandQuarantine(page);
   const staleResponse = page.waitForResponse((response) => new URL(response.url()).searchParams.get('cursor') === 'page_two');
   resume();
   await staleResponse;
@@ -625,7 +657,7 @@ test('leaving the blocked tab invalidates an in-flight page navigation', async (
 
 test('keyboard focus survives removing rules and releasing mail', async ({ page }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const fixtureId = `${testInfo.project.name}-${testInfo.repeatEachIndex}`;
   const sender = `focus-${fixtureId}@sender.test`;
   const subject = `Focus quarantine ${fixtureId}`;
@@ -677,7 +709,7 @@ test('quarantine retries the requested page and returns to it from the reader', 
       nextCursor: number === 4 ? null : number === 3 ? 'page_four' : number === 2 ? 'page_three' : 'page_two'
     } } });
   });
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   await page.getByRole('button', { name: '下一页' }).click();
   await expect(page.getByRole('alert')).toContainText('无法读取');
   await page.getByRole('button', { name: '重试' }).click();
@@ -702,6 +734,7 @@ test('quarantine retries the requested page and returns to it from the reader', 
   await tabs.getByRole('tab', { name: '个人资料' }).click();
   pageOneSubject = 'New quarantine arrival';
   await tabs.getByRole('tab', { name: '黑名单' }).click();
+  await expandQuarantine(page);
   await expect(page.getByRole('link', { name: pageOneSubject })).toBeVisible();
   await page.getByRole('button', { name: '下一页' }).click();
   await expect(page.getByRole('link', { name: 'Quarantine page 2' })).toBeVisible();
@@ -715,7 +748,7 @@ test('quarantine retries the requested page and returns to it from the reader', 
 
 test('reader reconciles a release after an in-flight read update', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `blocked-race-${testInfo.project.name}@sender.test`;
   const subject = `Quarantine release race ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -813,7 +846,7 @@ for (const action of ['add', 'remove'] as const) {
 
 test('release still syncs after leaving settings during its response', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `release-leave-${testInfo.project.name}@sender.test`;
   const subject = `Release while leaving ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -878,7 +911,7 @@ for (const sessionEnd of ['expiry', 'logout'] as const) {
     items: [{ id: 'delayed-release', sender: 'sender@example.test', subject: 'Delayed release', timestamp: '2026-08-01T08:00:00.000Z' }],
     previousCursor: null, nextCursor: null
   } } }));
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   if (sessionEnd === 'logout') await page.evaluate(() => Reflect.deleteProperty(window, 'BroadcastChannel'));
   const release = page.getByRole('button', { name: '释放到收件箱 Delayed release' });
   await expect(release).toBeVisible();
@@ -927,7 +960,7 @@ for (const sessionEnd of ['expiry', 'logout'] as const) {
 
 test('release invalidates a pending workspace deep-link read', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `pending-deep-link-${testInfo.project.name}@sender.test`;
   const subject = `Pending deep link ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -994,7 +1027,7 @@ test('release invalidates a pending workspace deep-link read', async ({ page, co
 
 test('readers can retry a failed cross-tab release status refresh', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `status-retry-${testInfo.project.name}@sender.test`;
   const subject = `Status retry ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -1076,7 +1109,7 @@ test('readers can retry a failed cross-tab release status refresh', async ({ pag
 
 test('reader reconciles a release before its page finishes loading', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `blocked-load-${testInfo.project.name}@sender.test`;
   const subject = `Quarantine load race ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -1136,7 +1169,7 @@ test('an emptied quarantine page returns to the first page', async ({ page }) =>
       nextCursor: !second && firstPageHasMessage && lastPageHasMessage ? 'page_two' : null
     } } });
   });
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   await expect(page.getByRole('link', { name: 'Earlier message' })).toBeVisible();
   await page.getByRole('button', { name: '下一页' }).click();
   await page.getByRole('button', { name: '释放到收件箱 Last message' }).click();
@@ -1154,9 +1187,9 @@ test('an emptied quarantine page returns to the first page', async ({ page }) =>
 
 test('blocked sender rules and quarantine releases sync between tabs', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const other = await context.newPage();
-  await other.goto('/?folder=settings&tab=blocked');
+  await other.goto('/?folder=settings&tab=blocked#quarantine');
   await expect(other.getByLabel('发件人邮箱地址')).toBeEnabled();
   const sender = `blocked-tabs-${testInfo.project.name}@sender.test`;
   const subject = `Cross-tab quarantine ${testInfo.project.name}`;
@@ -1202,7 +1235,7 @@ test('a failed read of quarantined mail does not add an unread badge', async ({ 
   try {
     const metrics = await (await page.request.get('/api/workspace/mailbox/metrics')).json();
     expect(metrics.data.metrics.unreadCount).toBe(0);
-    await page.goto('/?folder=settings&tab=blocked');
+    await page.goto('/?folder=settings&tab=blocked#quarantine');
     const sender = `unread-quarantine-${testInfo.project.name}@sender.test`;
     const subject = `Unread quarantine ${testInfo.project.name}`;
     await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -1242,7 +1275,7 @@ test('a failed read of quarantined mail does not add an unread badge', async ({ 
 
 test('same-tab release clears a cached deep-linked quarantine state', async ({ page }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `same-tab-release-${testInfo.project.name}@sender.test`;
   const subject = `Same tab release ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -1267,6 +1300,7 @@ test('same-tab release clears a cached deep-linked quarantine state', async ({ p
   if (await back.isVisible().catch(() => false)) await back.click();
   await selectSettings(page);
   await page.getByRole('tablist', { name: '设置分区' }).getByRole('tab', { name: '黑名单' }).click();
+  await expandQuarantine(page);
   await page.getByRole('button', { name: `释放到收件箱 ${subject}` }).click();
   await expect(page.getByText('邮件已释放到收件箱。')).toBeVisible();
   await openFolder(page, '收件箱');
@@ -1279,7 +1313,7 @@ test('same-tab release clears a cached deep-linked quarantine state', async ({ p
 
 test('cross-tab release refreshes an unselected cached deep link', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `unselected-release-${testInfo.project.name}@sender.test`;
   const subject = `Unselected release ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -1307,9 +1341,10 @@ test('cross-tab release refreshes an unselected cached deep link', async ({ page
   if (await back.isVisible().catch(() => false)) await back.click();
   await selectSettings(page);
   await page.getByRole('tablist', { name: '设置分区' }).getByRole('tab', { name: '黑名单' }).click();
+  await expandQuarantine(page);
   await expect(page.getByRole('link', { name: subject })).toBeVisible();
   const other = await context.newPage();
-  await other.goto('/?folder=settings&tab=blocked');
+  await other.goto('/?folder=settings&tab=blocked#quarantine');
   await other.getByRole('button', { name: `释放到收件箱 ${subject}` }).click();
   await expect(other.getByText('邮件已释放到收件箱。')).toBeVisible();
   await expect(page.getByRole('link', { name: subject })).toHaveCount(0);
@@ -1322,7 +1357,7 @@ test('cross-tab release refreshes an unselected cached deep link', async ({ page
 
 test('workspace deep link reconciles release and hides archive while quarantined', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `deep-link-${testInfo.project.name}@sender.test`;
   const subject = `Quarantine deep link ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -1461,7 +1496,7 @@ test('cross-tab changes retry a failed quarantine page', async ({ page, context 
       previousCursor: cursor ? 'back' : null, nextCursor: cursor ? null : 'page_two'
     } } });
   });
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   await page.getByRole('button', { name: '下一页' }).click();
   await expect(page.getByRole('alert')).toContainText('无法读取');
   const other = await context.newPage();
@@ -1479,7 +1514,7 @@ test('cross-tab changes retry a failed quarantine page', async ({ page, context 
 
 test('moving a quarantined deep link to trash refreshes another tab', async ({ page, context }, testInfo) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   const sender = `trash-sync-${testInfo.project.name}@sender.test`;
   const subject = `Quarantine trash ${testInfo.project.name}`;
   await page.getByLabel('发件人邮箱地址').fill(sender);
@@ -1506,7 +1541,7 @@ test('moving a quarantined deep link to trash refreshes another tab', async ({ p
 
 test('blocked sender requests cannot update the next authentication session', async ({ page }) => {
   await login(page);
-  await page.goto('/?folder=settings&tab=blocked');
+  await page.goto('/?folder=settings&tab=blocked#quarantine');
   await expect(page.getByLabel('发件人邮箱地址')).toBeEnabled();
   let resume!: () => void;
   let started!: () => void;
@@ -1576,9 +1611,9 @@ test('failed block keeps its error and input until the owner retries the action'
 for (const recovery of ['refresh', 'reload', 'late'] as const) {
   test(`a lost sender rule write is reconciled after ${recovery}`, async ({ page, context }, testInfo) => {
     await login(page);
-    await page.goto('/?folder=settings&tab=blocked');
+    await page.goto('/?folder=settings&tab=blocked#quarantine');
     const other = await context.newPage();
-    await other.goto('/?folder=settings&tab=blocked');
+    await other.goto('/?folder=settings&tab=blocked#quarantine');
     await expect(other.getByLabel('发件人邮箱地址')).toBeEnabled();
     const sender = `rule-lost-${recovery}-${testInfo.project.name}@sender.test`;
     await page.route('**/api/workspace/blocked-senders', async (route) => {

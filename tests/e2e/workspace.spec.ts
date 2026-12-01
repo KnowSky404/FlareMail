@@ -2962,6 +2962,7 @@ test('binds, confirms, enables, tests, and unbinds Telegram from a non-default m
   expect(await page.evaluate(() => Object.keys(localStorage).some((key) => /telegram/i.test(key)))).toBe(false);
 
   await page.getByRole('button', { name: '确认绑定' }).click();
+  await page.getByRole('button', { name: '通知选项', exact: true }).click();
   await expect(page.getByRole('button', { name: '发送测试通知' })).toBeVisible();
   await expect(page.getByRole('group', { name: 'Telegram 绑定身份' })).toContainText('Alice E2E');
 
@@ -3066,6 +3067,7 @@ test('ignores a stale Telegram status read after confirmation and stops reads on
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect.poll(() => readStarted).toBe(true);
     await page.getByRole('button', { name: '确认绑定', exact: true }).click();
+    await page.getByRole('button', { name: '通知选项', exact: true }).click();
     await expect(page.getByRole('button', { name: '发送测试通知', exact: true })).toBeVisible();
   } finally {
     releaseRead();

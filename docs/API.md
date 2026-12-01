@@ -839,6 +839,10 @@ Only owned inbox messages are supported, including archived inbox sources. Trash
 
 ### Owner AI settings
 
+`GET /api/workspace/ai/settings/providers` lists the sanitized provider settings. `PATCH` at the same path accepts one revision-checked action. Use `save-settings` for the AI enablement, language, classification, default provider and `default-only` or `round-robin` strategy. Use `save-provider` for an individual provider configuration, with an optional new or cleared key. Use `delete-provider` with a provider ID to remove it. Both methods return the updated public settings view. See [the configuration contract](specs/settings-reader-provider-routing.md#ai-配置与路由) for shapes.
+
+The compatibility endpoint can still read the default provider. Legacy single-provider writes cannot replace multi-provider settings.
+
 `GET /api/workspace/ai/settings` returns `{settings, hasApiKey, canSave, revision, source}`.
 `settings` contains `enabled`, `baseUrl`, `model`, `apiFormat` (`chat-completions` or
 `responses`), `timeoutMs` (100–30000), `maxInputChars` (256–32000),

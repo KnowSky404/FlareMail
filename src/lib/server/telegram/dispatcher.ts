@@ -111,8 +111,9 @@ export async function dispatchTelegramOutbox(env: CloudflareEnv, options: Telegr
             if (await reserveTelegramAiAttempt(env.DB, claimed.id, claimed.claim_token, new Date((options.now ?? Date.now)()).toISOString())) {
               const timeoutMs = Math.floor(budget - ((options.now ?? Date.now)() - started) - config.timeoutMs - 500);
               if (timeoutMs > 0) {
-                const analysis = await workspaceMailAi(env, session, messageId, { analyze: true, timeoutMs,
-                  beforeAnalyze: () => isReservedTelegramAiAuthorized(env.DB, claimed.id, claimed.claim_token, new Date((options.now ?? Date.now)()).toISOString())
+                const authorize = () => isReservedTelegramAiAuthorized(env.DB, claimed.id, claimed.claim_token, new Date((options.now ?? Date.now)()).toISOString());
+                const analysis = await workspaceMailAi(env, session, messageId, {
+                  analyze: true, timeoutMs, beforeAnalyze: authorize, checkAnalyzeAuthorization: authorize
                 }, options.aiProvider);
                 if (analysis.status === 'ready') aiSummary = analysis.analysis?.summary;
               }

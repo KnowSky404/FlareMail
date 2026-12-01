@@ -324,7 +324,6 @@
   let sendAnnouncement = $state('');
   let loginError = $state('');
   let profileStatus = $state('');
-  let profileStatusError = $state(false);
   let pending = $state(false);
   let mailboxLoading = $state(false);
   let mailboxError = $state('');
@@ -1252,7 +1251,6 @@
     deliveryDetailCache.reset();
     workspaceBodyCache.reset();
     profileStatus = '';
-    profileStatusError = false;
     loginError = '';
     sendAnnouncement = '';
     workspaceSnapshotController.reset();
@@ -1319,6 +1317,15 @@
     const next = buildWorkspaceUrl(currentWorkspaceUrl, updates);
     browserWorkspaceUrl = next.href;
     await goto(next, { state: page.state, shallow: true, replace: replaceHistory });
+    recordWorkspaceHistory?.();
+  }
+
+  function setQuarantineSectionOpen(open: boolean) {
+    const next = new URL(currentWorkspaceUrl);
+    next.hash = open ? 'quarantine' : '';
+    if (next.href === currentWorkspaceUrl.href) return;
+    replaceState(next, page.state);
+    browserWorkspaceUrl = next.href;
     recordWorkspaceHistory?.();
   }
 
@@ -2359,7 +2366,6 @@
   async function saveProfile(nextProfile: UserProfile) {
     pending = true;
     profileStatus = '';
-    profileStatusError = false;
 
     try {
       const result = await updateProfile(nextProfile);
@@ -2370,7 +2376,6 @@
       notify(t('notify.profileUpdated'), 'success');
       return profile;
     } catch (error) {
-      profileStatusError = true;
       profileStatus = displayError(error, t('notify.saveFailed'));
       notifyError(error, t('notify.profileSaveFailed'));
       return null;
@@ -3565,7 +3570,7 @@
 
           <main class:settings-main={activeSection === 'profile'} class="fm-workspace-main" aria-label={t('shell.mailWorkspace')}>
             {#if activeSection === 'profile'}
-              <div class={`h-full overflow-y-auto bg-fm-surface ${managementView === 'settings' ? 'p-4 sm:p-6' : 'p-6'} lg:p-8`}>
+              <div class={`h-full overflow-y-auto lg:p-8 ${managementView === 'settings' ? 'bg-fm-canvas p-4 sm:p-6' : 'bg-fm-surface p-6'}`}>
                 {#if managementView === 'settings' && ProfilePane}
                   <ProfilePane
                     tab={urlState.settingsTab}
@@ -3586,7 +3591,6 @@
                       senderConfigured: mailIdentityOptions.addresses.some((address) => address.sendReady)
                     } : null}
                     status={profileStatus}
-                    statusError={profileStatusError}
                     onSave={saveProfile}
                     onOpenDomains={() => setManagementView('domains')}
                     onOpenAddresses={() => setManagementView('addresses')}
@@ -3595,6 +3599,7 @@
                       handleWorkspaceSync({ type: 'mailbox-refresh', id: `email:${id}` });
                     }}
                     onQuarantinePageChange={(cursor, number, direction) => updateWorkspaceUrl({ quarantineCursor: cursor, quarantinePage: number, quarantineDirection: direction }, true)}
+                    onQuarantineOpenChange={setQuarantineSectionOpen}
                   />
                 {:else if managementView !== 'settings' && MailIdentityManager}
                   <MailIdentityManager
@@ -4101,7 +4106,6 @@
   <ToastRegion
     messages={toastMessages}
     aboveActions={composeOpen}
-    aboveSettingsSave={authenticated && activeSection === 'profile' && managementView === 'settings' && !composeOpen}
     onAction={(id) => void toastController.invoke(id)}
     onDismiss={(id) => toastController.dismiss(id)}
   />

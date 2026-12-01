@@ -30,7 +30,8 @@ and scope checks. [Official SDK protocol compatibility](https://ts.sdk.modelcont
 4. Sign in as the existing Owner. Open **Settings → Integrations**, check the
    endpoint and configuration state, select permissions, and enable MCP. Each
    client needs its own Owner approval. Attachment metadata starts unchecked in
-   both settings and consent.
+   both settings and consent. Use the top-right save action. Expand Authorized
+   clients, Tool activity, or Connect ChatGPT to see those controls.
 
 Add `global_fetch_strictly_public` to `compatibilityFlags` in existing private
 target files to advertise Client ID Metadata Document (CIMD) support. The

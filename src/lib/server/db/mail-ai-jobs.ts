@@ -1,4 +1,5 @@
 import type { MailAiAnalysis } from '$lib/domain/mail/ai';
+import { mailAiSetting } from './mail-ai';
 
 export interface MailAiJob {
   owner_user_id: string;
@@ -13,9 +14,9 @@ const authorized = `EXISTS (
   SELECT 1 FROM workspace_settings settings JOIN email_messages e ON e.owner_user_id = settings.user_id
   LEFT JOIN workspace_email_states state ON state.user_id = e.owner_user_id AND state.email_message_id = e.id
   WHERE settings.user_id = mail_ai_jobs.owner_user_id AND e.id = mail_ai_jobs.message_id
-    AND json_extract(settings.settings_json, '$.mailAi.enabled') = 1
-    AND json_extract(settings.settings_json, '$.mailAi.automaticClassification') = 1
-    AND json_extract(settings.settings_json, '$.mailAi.classificationConsent') = mail_ai_jobs.consent_token
+    AND ${mailAiSetting('enabled', 'settings.settings_json')} = 1
+    AND ${mailAiSetting('automaticClassification', 'settings.settings_json')} = 1
+    AND ${mailAiSetting('classificationConsent', 'settings.settings_json')} = mail_ai_jobs.consent_token
     AND e.inbox_category_v2 IS NULL AND state.deleted_at IS NULL AND state.quarantined_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM blocked_senders b WHERE b.owner_user_id = e.owner_user_id
       AND b.email = lower(trim(CASE WHEN instr(e."from", '<') > 0 AND instr(e."from", '>') > instr(e."from", '<')
@@ -25,10 +26,10 @@ const authorized = `EXISTS (
 /** Optional statement for the inbound transaction; never backfills existing messages. */
 export function insertMailAiJobIfEligible(db: D1Database, owner: string, id: string, now = Date.now()) {
   return db.prepare(`INSERT OR IGNORE INTO mail_ai_jobs (owner_user_id, message_id, consent_token, created_at)
-    SELECT ?, ?, json_extract(settings_json, '$.mailAi.classificationConsent'), ? FROM workspace_settings
-    WHERE user_id = ? AND json_extract(settings_json, '$.mailAi.enabled') = 1
-      AND json_extract(settings_json, '$.mailAi.automaticClassification') = 1
-      AND json_extract(settings_json, '$.mailAi.classificationConsent') IS NOT NULL`)
+    SELECT ?, ?, ${mailAiSetting('classificationConsent')}, ? FROM workspace_settings
+    WHERE user_id = ? AND ${mailAiSetting('enabled')} = 1
+      AND ${mailAiSetting('automaticClassification')} = 1
+      AND ${mailAiSetting('classificationConsent')} IS NOT NULL`)
     .bind(owner, id, now, owner);
 }
 

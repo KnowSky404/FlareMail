@@ -24,7 +24,8 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import Button from '$lib/components/ui/Button.svelte';
-  import Panel from '$lib/components/ui/Panel.svelte';
+  import SettingsHeader from './settings/SettingsHeader.svelte';
+  import SettingsSection from './settings/SettingsSection.svelte';
   import TextField from '$lib/components/ui/TextField.svelte';
   import { ClientApiError, requestJson } from '$lib/client/api';
   import { AUTH_EXPIRED_EVENT } from '$lib/client/auth-session';
@@ -35,8 +36,11 @@
   type Quarantined = { id: string; sender: string; subject: string; timestamp: string };
   type QuarantinePage = { items: Quarantined[]; previousCursor: string | null; nextCursor: string | null };
   type PageTarget = { cursor: string | null; direction: 'next' | 'previous'; number: number };
-  let { active, onRelease, onPageChange }: {
-    active: boolean; onRelease?: (id: string) => void; onPageChange?: (cursor: string | null, page: number, direction: 'next' | 'previous') => void | Promise<void>;
+  let { active, onRelease, onPageChange, onQuarantineOpenChange }: {
+    active: boolean;
+    onRelease?: (id: string) => void;
+    onPageChange?: (cursor: string | null, page: number, direction: 'next' | 'previous') => void | Promise<void>;
+    onQuarantineOpenChange?: (open: boolean) => void;
   } = $props();
   const { t } = useLocale();
   let email = $state('');
@@ -45,6 +49,8 @@
   let position = $state<PageTarget>({ cursor: null, direction: 'next', number: 1 });
   let retryTarget = $state<PageTarget | null>(null);
   let mounted = $state(false);
+  let rulesOpen = $state(true);
+  let quarantineOpen = $state(false);
   let loaded = $state(false);
   let loading = $state(false);
   let pending = $state(false);
@@ -70,13 +76,29 @@
     return { cursor: null, direction: 'next', number: 1 };
   }
 
+  function restoreQuarantineSection() {
+    quarantineOpen = window.location.hash === '#quarantine' || positionFromUrl().cursor !== null;
+  }
+
+  $effect(() => {
+    if (active && mounted) {
+      rulesOpen = true;
+      restoreQuarantineSection();
+    }
+  });
+
   onMount(() => {
     restoreUncertainReleases();
     mounted = true;
     sync = createWorkspaceSync((event) => {
       if (event.type === 'blocked-senders-changed' || event.type === 'mailbox-refresh') refreshRequested = true;
     });
-    const restorePosition = () => { retryTarget = null; error = ''; refreshRequested = true; };
+    const restorePosition = () => {
+      retryTarget = null;
+      error = '';
+      refreshRequested = true;
+      restoreQuarantineSection();
+    };
     const expire = () => {
       generation++;
       sessionRequests.abort();
@@ -329,8 +351,11 @@
 
 </script>
 
+<SettingsHeader title={t('blocked.title')} description={t('blocked.description')} />
 <div class="blocked-layout">
-  <Panel title={t('blocked.title')} description={t('blocked.description')}>
+  {#if error || operationError}<p class="blocked-error" role="alert">{error || operationError} {#if error && retryTarget}<Button variant="ghost" size="sm" disabled={!active} onclick={() => retryTarget && navigate(retryTarget)}>{t('blocked.retry')}</Button>{/if}</p>{/if}
+  {#if status}<p class="blocked-status" id="blocked-operation-status" role="status" aria-live="polite" tabindex="-1">{status}</p>{/if}
+  <SettingsSection title={t('blocked.rules')} bind:open={rulesOpen}>
     <form class="add-row" onsubmit={add}>
       <TextField id="blocked-sender-email" type="email" label={t('blocked.email')} bind:value={email} maxlength={254} required disabled={!active || pending || loading || !loaded} />
       <Button type="submit" disabled={!active || pending || loading || !loaded}>{t('blocked.add')}</Button>
@@ -342,8 +367,8 @@
         <li><span>{sender.email}</span><Button variant="secondary" disabled={!active || pending || loading} ariaLabel={`${t('blocked.remove')} ${sender.email}`} onclick={(event) => remove(sender.email, event.currentTarget)}>{t('blocked.remove')}</Button></li>
       {/each}
     </ul>
-  </Panel>
-  <Panel title={t('blocked.quarantine')} description={t('blocked.quarantineDescription')}>
+  </SettingsSection>
+  <SettingsSection title={t('blocked.quarantine')} description={t('blocked.quarantineDescription')} bind:open={quarantineOpen} onOpenChange={onQuarantineOpenChange}>
     <Button id="blocked-quarantine-refresh" variant="secondary" disabled={!active || loading || pending} onclick={() => { announceRulesOnLoad = true; void navigate({ cursor: null, direction: 'next', number: 1 }); }}>{t('blocked.refresh')}</Button>
     {#if loaded && page.items.length === 0}<p class="note">{t('blocked.quarantineEmpty')}</p>{/if}
     <ul class="entries">
@@ -359,13 +384,14 @@
       <span>{position.number}</span>
       <Button variant="secondary" disabled={!active || loading || pending || !page.nextCursor} onclick={() => navigate({ cursor: page.nextCursor, direction: 'next', number: position.number + 1 })}>{t('blocked.next')}</Button>
     </div>
-  </Panel>
-  {#if error || operationError}<p role="alert">{error || operationError} {#if error && retryTarget}<button type="button" disabled={!active} onclick={() => retryTarget && navigate(retryTarget)}>{t('blocked.retry')}</button>{/if}</p>{/if}
-  {#if status}<p id="blocked-operation-status" role="status" aria-live="polite" tabindex="-1">{status}</p>{/if}
+  </SettingsSection>
 </div>
 
 <style>
-  .blocked-layout { display: grid; gap: var(--space-5); }
+  .blocked-layout { min-width: 0; }
+  .blocked-error, .blocked-status { margin: 0 0 var(--space-3); font-size: 13px; }
+  .blocked-error { color: var(--fm-danger); }
+  .blocked-status { color: var(--fm-success); }
   .add-row { display: flex; gap: var(--space-3); align-items: end; flex-wrap: wrap; }
   .add-row :global(label) { flex: 1 1 15rem; min-width: 0; }
   .note { margin: var(--space-3) 0 0; color: var(--fm-text-muted); font-size: 12px; }
@@ -374,6 +400,6 @@
   .entries span, .message a { overflow-wrap: anywhere; }
   .message { display: grid; min-width: 0; gap: var(--space-1); }
   .message span { color: var(--fm-text-muted); font-size: 12px; }
-  .message a, [role='alert'] button { color: var(--fm-primary); text-decoration: underline; }
+  .message a { color: var(--fm-primary); text-decoration: underline; }
   .paging { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
 </style>
