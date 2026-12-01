@@ -76,7 +76,7 @@ test('AI provider dialogs, default routing, and the top save preserve drafts and
   const list = panel.getByRole('table', { name: 'AI 服务商', exact: true });
   await expect(routing).toHaveAttribute('aria-expanded', 'false');
   await expect(panel.getByRole('button', { name: 'AI 服务商', exact: true })).toHaveAttribute('aria-expanded', 'true');
-  await expect(panel.locator('header').filter({ has: panel.getByRole('heading', { name: 'AI 设置', exact: true }) }).getByRole('button', { name: '保存设置', exact: true })).toBeVisible();
+  await expect(panel.locator('header').filter({ has: page.getByRole('heading', { name: 'AI 设置', exact: true }) }).getByRole('button', { name: '保存设置', exact: true })).toBeVisible();
 
   await mkdir('/tmp/flaremail-ai-settings-evidence', { recursive: true });
   await routing.click();
@@ -100,7 +100,7 @@ test('AI provider dialogs, default routing, and the top save preserve drafts and
     await dialog.getByLabel(/^API 基础地址/u).fill(url);
     await dialog.getByLabel(/^模型名称/u).fill(`${name}-model`);
     await dialog.getByRole('combobox', { name: '接口格式', exact: true }).selectOption(format);
-    await dialog.getByLabel('API Key', { exact: true }).fill('synthetic-provider-key');
+    await dialog.getByLabel(/^API Key/u).fill('synthetic-provider-key');
     await dialog.getByRole('button', { name: '保存服务商', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(add).toBeFocused();
@@ -139,7 +139,7 @@ test('AI provider dialogs, default routing, and the top save preserve drafts and
   await secondaryActions.click();
   await page.getByRole('menuitem', { name: '编辑服务商', exact: true }).click();
   const edit = page.getByRole('dialog', { name: '编辑服务商', exact: true });
-  await expect(edit.getByLabel('API Key', { exact: true })).toHaveValue('');
+  await expect(edit.getByLabel(/^API Key/u)).toHaveValue('');
   await expect(edit.getByRole('combobox', { name: '接口格式', exact: true })).toHaveValue('chat-completions');
   await page.screenshot({ path: `/tmp/flaremail-ai-settings-evidence/${info.project.name}-provider-dialog.png` });
   await edit.getByLabel(/^模型名称/u).fill('Secondary-updated');
@@ -155,7 +155,7 @@ test('AI provider dialogs, default routing, and the top save preserve drafts and
   await edit.getByLabel(/^API 基础地址/u).fill('https://other.example.com/v1');
   await edit.getByRole('button', { name: '保存服务商', exact: true }).click();
   await expect(edit.getByText('更换 API 地址时', { exact: false })).toBeVisible();
-  await expect(edit.getByLabel('API Key', { exact: true })).toBeFocused();
+  await expect(edit.getByLabel(/^API Key/u)).toBeFocused();
   expect(writes).toHaveLength(5);
   await page.keyboard.press('Escape');
   await expect(edit).toBeHidden();
@@ -193,7 +193,7 @@ test('AI settings fail closed while preserving read-only server configuration', 
   const dialog = page.getByRole('dialog', { name: '查看服务商', exact: true });
   await expect(dialog.getByLabel(/^API 基础地址/u)).toHaveValue('https://server.example.com/v1');
   await expect(dialog.getByLabel(/^API 基础地址/u)).toBeDisabled();
-  await expect(dialog.getByLabel('API Key', { exact: true })).toHaveValue('');
+  await expect(dialog.getByLabel(/^API Key/u)).toHaveValue('');
   await expect(dialog.getByRole('button', { name: '保存服务商', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(view).toBeFocused();
@@ -209,17 +209,17 @@ test('AI provider conflict requires refreshing before sending another edit', asy
   await dialog.getByLabel(/^服务商名称/u).fill('Pending');
   await dialog.getByLabel(/^API 基础地址/u).fill('https://vendor.example.com/v1');
   await dialog.getByLabel(/^模型名称/u).fill('mock-model');
-  await dialog.getByLabel('API Key', { exact: true }).fill('synthetic-provider-key');
+  await dialog.getByLabel(/^API Key/u).fill('synthetic-provider-key');
   conflictNextWrite();
   const save = dialog.getByRole('button', { name: '保存服务商', exact: true });
   await save.click();
   await expect(dialog.getByRole('alert')).toContainText('配置在别处被修改');
   await expect(save).toBeDisabled();
-  await expect(dialog.getByLabel('API Key', { exact: true })).toHaveValue('');
+  await expect(dialog.getByLabel(/^API Key/u)).toHaveValue('');
   await dialog.getByRole('button', { name: '重新读取配置', exact: true }).click();
   await expect(dialog).toBeHidden();
   expect(writes).toHaveLength(0);
-  await assertNoConsoleErrors(consoleErrors);
+  await assertNoConsoleErrors(consoleErrors.filter((message) => !/^Failed to load resource: the server responded with a status of 409(?:\s|$)/u.test(message)));
 });
 
 test('Telegram AI summaries accessible consent is independent of short summaries and privacy mode', async ({ page, consoleErrors }, info) => {
