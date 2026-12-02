@@ -9,7 +9,7 @@ Task / base / head:
 
 ### Changes and verification
 
-- Local checks, CI run, and test inputs:
+- Local checks and test inputs:
 - Review types, reviewed head, results, and round:
 - Blocking findings and disposition:
 - Deferred findings:
@@ -22,6 +22,7 @@ Task / base / head:
 ### Release evidence
 
 - PRE candidate, tree, build inputs, URL, deployment, acceptance or alternative:
+- Stable version tag, exact commit, and Release CI gate (new product versions, after merge):
 - Migration and configuration impact:
 - Rollback:
 - Known limitations:

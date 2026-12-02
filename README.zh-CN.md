@@ -24,11 +24,11 @@ Cloudflare 操作统一使用全局 `cf`（Node.js ≥ 22.18），可用 `bun ad
 
 自托管请按[部署指南](./DEPLOY.md)操作。需要 Cloudflare 账号、已配置 Email Routing 的域名，以及用于发件的 Resend。
 
-本地 Bun、测试数据和演示服务见[开发指南](./docs/DEVELOPMENT.md)。GitHub Actions 使用项目锁定的 CI 基准。
+本地 Bun、测试数据和演示服务见[开发指南](./docs/DEVELOPMENT.md)。GitHub Actions 在推送稳定版本标签时执行发布检查。
 
 邮件地址是由同一工作区 Owner 管理的收发资源；登录凭据和资料邮箱单独配置。
 
-研发使用独立 worktree，按 [研发工作流](./docs/WORKFLOW.md) 确定 CI、Review 和 PRE 门禁。PRE 与生产部署分别授权。
+研发使用独立 worktree，按 [研发工作流](./docs/WORKFLOW.md) 确定本地检查、远端审查和 PRE 门禁。PRE 与生产部署分别授权。
 
 ## Remote MCP
 

@@ -33,7 +33,7 @@ rejects missing required bindings or secrets. See [Preview guide](./PREVIEW.md).
 ## Worktree and PR workflow
 
 Use the [risk-based workflow](./WORKFLOW.md) for all changes. Record scope,
-risk and acceptance criteria before starting. Follow its CI, review and PRE
+risk and acceptance criteria before starting. Follow its local, review and PRE
 requirements and the authorization boundaries in [AGENTS.md](../AGENTS.md).
 
 Inspect the current directory, branch, upstream, status and existing worktrees
@@ -83,9 +83,10 @@ for follow-up changes within the risk policy.
 
 ### Rebase merge and cleanup
 
-Verify the exact candidate's CI and required reviews under the
-[workflow gates](./WORKFLOW.md#review-边界与轮次). Record blocking and deferred
-findings, PRE acceptance when required, and any permitted alternative evidence.
+Verify the applicable local checks and required remote reviews for the exact PR
+head under the [workflow gates](./WORKFLOW.md#review-边界与轮次). Record blocking
+and deferred findings, PRE acceptance when required, and any permitted
+alternative evidence. Ordinary PRs merge without GitHub Actions CI.
 
 After all gates pass, proceed with rebase merge under the standing authorization
 unless the user withholds merge or specifies another strategy.
@@ -93,8 +94,8 @@ Inspect the PR's base branch, head SHA, commits/files, mergeability and required
 checks, and confirm the applicable [workflow gates](./WORKFLOW.md) have passed. Lock the merge to the
 verified and reviewed head using
 `gh pr merge <PR> --rebase --match-head-commit <HEAD_SHA>`. Verify the base SHA
-against the CI result immediately before submitting the command. The head lock
-does not lock the base. Keep auto-merge disabled when review or PRE gates
+against the reviewed and locally checked integration inputs before submitting
+the command. The head lock does not lock the base. Keep auto-merge disabled when review or PRE gates
 depend on manual verification. On an unprotected branch, run a single checked merge,
 then verify its actual integration tree. If another merge advanced the base
 during the request, mark the changed result unverified and rerun affected
@@ -236,13 +237,11 @@ documented alternative when Preview cannot cover the changed handler.
 
 ## GitHub checks
 
-See the [CI design](./WORKFLOW.md#ci-和仓库门禁) for fast checks, the extended
-browser suites and the stable merge check. An offline build or a local test
-does not substitute for required PR CI.
-
-Verify a scheduled, dispatched or published-Release audit against its exact
-SHA and final conclusion. The production checklist requires a dependency
-audit before deployment.
+GitHub Actions runs the full release suite only on a stable version tag push.
+For a new product version, verify the `Release CI gate` against the exact
+tagged commit before production deployment. The suite includes the GitHub
+dependency audit. The production checklist also requires a local dependency
+audit before deployment. [Release CI](./WORKFLOW.md#ci-和仓库门禁)
 
 ## Repository map
 

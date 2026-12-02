@@ -25,12 +25,12 @@ Cloudflare commands use the globally installed `cf` CLI (Node.js ≥ 22.18). Ins
 For self-hosting, follow the [deployment guide](./DEPLOY.md). You will need a Cloudflare account, a domain configured for Email Routing, and Resend for outbound mail.
 
 See the [development guide](./docs/DEVELOPMENT.md) for Bun, local fixtures and
-a demo mail provider. GitHub Actions runs checks from the pinned CI baseline.
+a demo mail provider. GitHub Actions runs release checks on stable version tag pushes.
 
 Mail addresses are managed resources under one workspace Owner; login credentials and profile email are configured separately.
 
 Use a dedicated worktree and the [development workflow](./docs/WORKFLOW.md)
-to choose CI, review and Preview gates by risk. Preview and production
+to choose local checks, reviews and Preview gates by risk. Preview and production
 deployments require separate authorization.
 
 ## Remote MCP
