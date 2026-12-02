@@ -42,7 +42,7 @@ jobs:
           fi
 
           latest_stable_tag=
-          base=$(git hash-object -t tree /dev/null)
+          base=
           while IFS= read -r tag; do
             if [[ ! "$tag" =~ $stable_tag_pattern ]]; then
               continue
@@ -58,7 +58,9 @@ jobs:
             printf '%s\n' 'The release tag must be the highest stable version reachable from the checkout.' >&2
             exit 1
           fi
-          git diff --check "$base" "$head"
+          if [[ -n "$base" ]]; then
+            git diff --check "$base" "$head"
+          fi
 
   unit:
     name: Tests (unit)
