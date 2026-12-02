@@ -12,7 +12,7 @@ Worker 的 `preview` 和 `production` 构建模式关闭 source map。核对 PRE
 
 ## 默认验收顺序
 
-按 [研发工作流](./WORKFLOW.md) 在当前候选通过 CI 和必要审查、且阻断项已处理后做正式验收。提前的远程调试需有理由及授权，单独记录。共享 `mail-ai` 发布和验收串行进行，确认当前无其他候选占用。操作者记录占用起止，在业务测试前后重新核对运行中的部署 ID、SHA、代码树和构建输入。
+按 [研发工作流](./WORKFLOW.md) 在当前候选通过适用的本地检查和必要审查、且阻断项已处理后做正式验收。提前的远程调试需有理由及授权，单独记录。共享 `mail-ai` 发布和验收串行进行，确认当前无其他候选占用。操作者记录占用起止，在业务测试前后重新核对运行中的部署 ID、SHA、代码树和构建输入。
 
 1. 在独立 worktree 从最新 `origin/main` 开发，完成[受影响范围的本地验证](./DEVELOPMENT.md#verify-changes)和 `bun run deploy:dry-run`，创建干净原子提交。
 2. 仅在已获 Preview 授权时，填写忽略的 `cloudflare.preview.json`（模板 `cloudflare.preview.json.example`），权限 `0600`。使用现有生产 Worker 名称作为原生 Preview 的父级，沿用 `mail-ai` 的独立 D1 和 R2。发布前核对 PRE 的 D1 UUID 和 R2 桶名分别与生产不同。设置 `APP_ENV=preview`、实际 Provider/Auth 配置，关闭自动回复、通知和 Telegram，使用 `cron=[]`。资源创建、Owner 初始化和邮件规则调整各自独立授权。

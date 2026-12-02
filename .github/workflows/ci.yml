@@ -1,99 +1,91 @@
-name: CI
+name: Release CI
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
   push:
-    branches: [main]
-  workflow_dispatch:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '!v0[0-9]+.[0-9]+.[0-9]+'
+      - '!v[0-9]+.0[0-9]+.[0-9]+'
+      - '!v[0-9]+.[0-9]+.0[0-9]+'
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-metadata' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  scope:
-    name: Scope and diff
-    if: github.event.action != 'edited' || github.event.changes.base != null
+  source:
+    name: Release tag and source
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    outputs:
-      runtime: ${{ steps.scope.outputs.runtime }}
-      dependencies: ${{ steps.scope.outputs.dependencies }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: scope
-        name: Select deterministic checks
+      - name: Verify the release tag and source
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.before }}
+          TAG_CREATED: ${{ github.event.created }}
         run: |
-          runtime=true
-          dependencies=false
-          case "$GITHUB_EVENT_NAME" in
-            pull_request)
-              git rev-parse --verify HEAD^2 >/dev/null
-              BASE_SHA=$(git rev-parse HEAD^1)
-              runtime=false ;;
-            push) ;;
-            workflow_dispatch) BASE_SHA=$(git rev-parse HEAD^) ;;
-            *) exit 1 ;;
-          esac
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 && "$GITHUB_EVENT_NAME" == push ]]; then
-            BASE_SHA=$(git hash-object -t tree /dev/null)
+          stable_tag_pattern='^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$'
+          if [[ "$TAG_CREATED" != true || "$GITHUB_REF" != "refs/tags/$GITHUB_REF_NAME" || ! "$GITHUB_REF_NAME" =~ $stable_tag_pattern ]]; then
+            printf '%s\n' 'Release CI requires a newly pushed stable version tag.' >&2
+            exit 1
           fi
-          git diff --check "$BASE_SHA" HEAD
-          paths=$(mktemp)
-          trap 'rm -- "$paths"' EXIT
-          git diff --no-renames --name-only -z "$BASE_SHA" HEAD > "$paths"
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              docs/WORKFLOW.md|docs/DEVELOPMENT.md|docs/PREVIEW.md|docs/PRODUCTION_CHECKLIST.md)
-                runtime=true ;;
-              README.md|README.zh-CN.md|TODO.md|docs/*.md) ;;
-              *) runtime=true ;;
-            esac
-            case "$path" in
-              package.json|worker/package.json|bun.lock) dependencies=true ;;
-            esac
-          done < "$paths"
-          printf 'runtime=%s\ndependencies=%s\n' "$runtime" "$dependencies" >> "$GITHUB_OUTPUT"
+
+          head=$(git rev-parse --verify 'HEAD^{commit}')
+          event_commit=$(git rev-parse --verify --end-of-options "${GITHUB_SHA}^{commit}")
+          tagged_commit=$(git rev-parse --verify --end-of-options "${GITHUB_REF}^{commit}")
+          if [[ "$head" != "$event_commit" || "$head" != "$tagged_commit" ]] || ! git merge-base --is-ancestor "$head" refs/remotes/origin/main; then
+            printf '%s\n' 'The release tag must identify the checked-out commit reachable from origin/main.' >&2
+            exit 1
+          fi
+
+          latest_stable_tag=
+          base=
+          while IFS= read -r tag; do
+            if [[ ! "$tag" =~ $stable_tag_pattern ]]; then
+              continue
+            fi
+            if [[ -z "$latest_stable_tag" ]]; then
+              latest_stable_tag=$tag
+              continue
+            fi
+            base=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
+            break
+          done < <(git tag --merged "$head" --sort=-version:refname)
+          if [[ "$latest_stable_tag" != "$GITHUB_REF_NAME" ]]; then
+            printf '%s\n' 'The release tag must be the highest stable version reachable from the checkout.' >&2
+            exit 1
+          fi
+          if [[ -n "$base" ]]; then
+            git diff --check "$base" "$head"
+          fi
 
   unit:
     name: Tests (unit)
-    needs: scope
-    if: needs.scope.outputs.runtime == 'true'
+    needs: source
     uses: ./.github/workflows/ci-tests.yml
     with:
       partition: unit
 
   integration:
     name: Tests (integration)
-    needs: scope
-    if: needs.scope.outputs.runtime == 'true'
+    needs: source
     uses: ./.github/workflows/ci-tests.yml
     with:
       partition: integration
 
   remaining:
     name: Tests (remaining)
-    needs: scope
-    if: needs.scope.outputs.runtime == 'true'
+    needs: source
     uses: ./.github/workflows/ci-tests.yml
     with:
       partition: remaining
 
   build:
     name: Types and Worker package
-    needs: scope
-    if: needs.scope.outputs.runtime == 'true'
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -108,40 +100,35 @@ jobs:
 
   chromium:
     name: chromium
-    needs: scope
-    if: needs.scope.outputs.runtime == 'true'
+    needs: source
     uses: ./.github/workflows/ci-browser.yml
     with:
       suite: chromium
 
   webkit:
     name: webkit
-    needs: scope
-    if: needs.scope.result == 'success' && github.event_name != 'pull_request'
+    needs: source
     uses: ./.github/workflows/ci-browser.yml
     with:
       suite: webkit
 
   firefox:
     name: firefox
-    needs: scope
-    if: needs.scope.result == 'success' && github.event_name != 'pull_request'
+    needs: source
     uses: ./.github/workflows/ci-browser.yml
     with:
       suite: firefox
 
   a11y:
     name: a11y
-    needs: scope
-    if: needs.scope.result == 'success' && github.event_name != 'pull_request'
+    needs: source
     uses: ./.github/workflows/ci-browser.yml
     with:
       suite: a11y
 
   dependency-audit:
-    name: Dependency change audit
-    needs: scope
-    if: needs.scope.outputs.dependencies == 'true'
+    name: Dependency security audit
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -154,22 +141,16 @@ jobs:
       - run: bun run audit:dependencies
 
   gate:
-    name: >-
-      ${{ github.event_name == 'push' && 'Main CI gate'
-        || github.event_name == 'workflow_dispatch' && 'Manual CI gate'
-        || github.event.action == 'edited' && github.event.changes.base == null && 'Metadata edit'
-        || 'CI gate' }}
-    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
-    needs: [scope, unit, integration, remaining, build, chromium, dependency-audit, webkit, firefox, a11y]
+    name: Release CI gate
+    if: ${{ always() && !github.event.deleted }}
+    needs: [source, unit, integration, remaining, build, chromium, dependency-audit, webkit, firefox, a11y]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check the exact expected job results
         shell: bash
         env:
-          SCOPE: ${{ needs.scope.result }}
-          RUNTIME: ${{ needs.scope.outputs.runtime }}
-          DEPENDENCIES: ${{ needs.scope.outputs.dependencies }}
+          SOURCE: ${{ needs.source.result }}
           UNIT: ${{ needs.unit.result }}
           INTEGRATION: ${{ needs.integration.result }}
           REMAINING: ${{ needs.remaining.result }}
@@ -180,24 +161,9 @@ jobs:
           FIREFOX: ${{ needs.firefox.result }}
           A11Y: ${{ needs.a11y.result }}
         run: |
-          [[ "$SCOPE" == success ]]
-          case "$RUNTIME" in
-            true) expected=success ;;
-            false) expected=skipped ;;
-            *) exit 1 ;;
-          esac
-          for result in "$UNIT" "$INTEGRATION" "$REMAINING" "$BUILD" "$CHROMIUM"; do
-            [[ "$result" == "$expected" ]]
+          for job in SOURCE UNIT INTEGRATION REMAINING BUILD CHROMIUM AUDIT WEBKIT FIREFOX A11Y; do
+            if [[ "${!job}" != success ]]; then
+              printf '%s ended as %s\n' "$job" "${!job}" >&2
+              exit 1
+            fi
           done
-          case "$DEPENDENCIES" in
-            true) expected=success ;;
-            false) expected=skipped ;;
-            *) exit 1 ;;
-          esac
-          [[ "$AUDIT" == "$expected" ]]
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            expected=skipped
-          else
-            expected=success
-          fi
-          [[ "$WEBKIT" == "$expected" && "$FIREFOX" == "$expected" && "$A11Y" == "$expected" ]]
