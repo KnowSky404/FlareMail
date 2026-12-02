@@ -7,8 +7,9 @@ import { cloudflare } from '@cloudflare/vite-plugin';
 import { fileURLToPath } from 'node:url';
 
 export default defineConfig(({ command, mode }) => {
+  const isReleaseMode = mode === 'production' || mode === 'preview';
   // Development targets for PRE inbound are served by cf dev only.
-  if (command === 'build' && mode !== 'production' && mode !== 'preview') {
+  if (command === 'build' && !isReleaseMode) {
     checkPreInboundRelease(readCloudflareTarget());
   }
   const { FLAREMAIL_E2E, FLAREMAIL_E2E_TLS_KEY_FILE: tlsKey, FLAREMAIL_E2E_TLS_CERT_FILE: tlsCert } = process.env;
@@ -27,6 +28,7 @@ export default defineConfig(({ command, mode }) => {
       types: { generate: false }
     })],
     publicDir: prepareAssets(),
-    build: { sourcemap: true }
+    // Native release uploads can include generated maps and their embedded source.
+    build: { sourcemap: !isReleaseMode }
   };
 });

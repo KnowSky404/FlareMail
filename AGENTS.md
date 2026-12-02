@@ -8,6 +8,8 @@
 
 本地以隔离 D1/R2 和 demo 或 mock provider 验证。需要正式 PRE 的任务在当前候选的 CI、必要审查和阻断项处理结束后部署，记录业务证据。生产发布需要独立授权，并执行 [生产清单](docs/PRODUCTION_CHECKLIST.md)。发布台账要区分本地、CI、PRE、PRO、远程迁移和真实供应商验收。
 
+正式 PRE 和生产只发布轻量 Worker 产物，包含编译后的 Worker 模块、运行所需的静态资产和部署元数据。上传前核对实际产物，排除未编译仓库源码、源码归档和独立或内联的 source map。按各环境现有授权和预检流程发布。[部署指南](DEPLOY.md#pre-pr-and-production)
+
 达到 [Review 预算](docs/WORKFLOW.md#review-边界与轮次) 仍有阻断项时，保留分支、PR 和证据，由 Owner 决定拆分或处置。满足 [完成标准](docs/WORKFLOW.md#完成标准) 后停止扩展任务。
 
 ## 文档与 Wiki 同步

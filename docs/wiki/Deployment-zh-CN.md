@@ -32,6 +32,8 @@ SSH 可用 `cf auth login --no-browser`。核对仓库部署文档中的兼容�
 
 ## 迁移、PRE 与生产
 
+正式 PRE 和生产构建均关闭 Worker source map。上传前核对轻量产物只包含编译后的 Worker 模块、运行所需的静态资产和部署元数据，排除未编译仓库源码、源码归档及独立或内联的 source map。按各环境现有授权和预检流程发布。
+
 1. 以 `migrations/` 的追加顺序为准。评估当前 Worker、新 Worker 和目标 schema 的兼容性，核对 D1 UUID、待应用迁移及恢复点。获准后才运行 `bun run db:migrate:remote`。迁移命令可加 `-- --dry-run` 预检。
 2. 首次部署时按 [英文部署手册](Deployment) 和 [生产发布清单](Production-Checklist) 初始化 Owner，核对登录、绑定与域名。使用 Resend 验证发信域名，为接收地址配置指向正确 Worker 的 Email Routing。
 3. PRE 候选通过所需 CI 与审查后，经授权运行 `bun run deploy:pre -- --preview-name mail-ai`。记录提交、源码树、部署 ID、URL 和验收结果。PRE 默认只读验收，远端写入和真实供应商请求需各自授权。
