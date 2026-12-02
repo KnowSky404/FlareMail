@@ -2,11 +2,13 @@
 
 ## 默认开发工作流
 
-按 [研发工作流](docs/WORKFLOW.md) 确认需求、范围、验收标准和 R0–R3 风险。每次变更在基于最新 `origin/main` 的独立 worktree 和任务分支完成。本地定向验证和差异自检后创建原子 Conventional Commit，可推送任务分支并提前开 Draft PR。按风险完成 CI、独立审查和业务验收，再以 rebase 合并 `main`。详细命令见 [开发指南](docs/DEVELOPMENT.md)。
+按 [研发工作流](docs/WORKFLOW.md) 确认需求、范围、验收标准和 R0–R3 风险。每次变更在基于最新 `origin/main` 的独立 worktree 和任务分支完成。本地定向验证和差异自检后创建原子 Conventional Commit，可推送任务分支并提前开 Draft PR。完成所需的独立审查、当前 PR head 的远端 Code Review 和 Security Review，以及适用验收。处理阻断项后以 rebase 合并 `main`。详细命令见 [开发指南](docs/DEVELOPMENT.md)。
 
 项目默认授权覆盖任务分支 push、PR、门禁通过后的 rebase 合并及经核对的任务分支和 worktree 清理。用户明确限制的步骤以其要求为准。直接推送 `main`、PRE/生产部署、远程迁移、远程数据写入和资源操作各自遵循已有明确授权。禁止未经授权改动远端仓库规则或生产流量。保留原工作树、无关改动和未合并分支。
 
-本地以隔离 D1/R2 和 demo 或 mock provider 验证。需要正式 PRE 的任务在当前候选的 CI、必要审查和阻断项处理结束后部署，记录业务证据。生产发布需要独立授权，并执行 [生产清单](docs/PRODUCTION_CHECKLIST.md)。发布台账要区分本地、CI、PRE、PRO、远程迁移和真实供应商验收。
+本地以隔离 D1/R2 和 demo 或 mock provider 验证。需要正式 PRE 的任务在当前候选通过适用的本地检查和必要审查，且阻断项已处理后部署，记录业务证据。生产发布需要独立授权，并执行 [生产清单](docs/PRODUCTION_CHECKLIST.md)。发布台账区分本地、版本 CI、PRE、PRO、远程迁移和真实供应商验收。
+
+普通 PR 和 `main` 分支推送无需 GitHub Actions CI。向已核验的 `main` 合入提交推送获准的稳定产品版本标签 `vMAJOR.MINOR.PATCH` 时运行 `Release CI`，通过 `Release CI gate` 后才可发布该版本到生产。`APP_VERSION` 构建标识和依赖升级无需版本 CI。[版本发布规则](docs/WORKFLOW.md#ci-和仓库门禁)
 
 正式 PRE 和生产只发布轻量 Worker 产物，包含编译后的 Worker 模块、运行所需的静态资产和部署元数据。上传前核对实际产物，排除未编译仓库源码、源码归档和独立或内联的 source map。按各环境现有授权和预检流程发布。[部署指南](DEPLOY.md#pre-pr-and-production)
 
