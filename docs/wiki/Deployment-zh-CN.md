@@ -36,9 +36,9 @@ SSH 可用 `cf auth login --no-browser`。核对仓库部署文档中的兼容�
 
 1. 以 `migrations/` 的追加顺序为准。评估当前 Worker、新 Worker 和目标 schema 的兼容性，核对 D1 UUID、待应用迁移及恢复点。获准后才运行 `bun run db:migrate:remote`。迁移命令可加 `-- --dry-run` 预检。
 2. 首次部署时按 [英文部署手册](Deployment) 和 [生产发布清单](Production-Checklist) 初始化 Owner，核对登录、绑定与域名。使用 Resend 验证发信域名，为接收地址配置指向正确 Worker 的 Email Routing。
-3. PRE 候选通过所需 CI 与审查后，经授权运行 `bun run deploy:pre -- --preview-name mail-ai`。记录提交、源码树、部署 ID、URL 和验收结果。PRE 默认只读验收，远端写入和真实供应商请求需各自授权。
-4. 生产从干净、已核对的 `origin/main` 提交构建。先获取标签，浅克隆须补齐历史。需要发版时按部署指南准备稳定标签。在明确获得生产授权后运行 `bun run deploy`。生产脚本禁用资源自动预置。
-5. 检查 `/api/health` 和登录后的 `/api/readiness`，再验收登录、邮箱、附件、权限及适用的邮件事件、定时任务和供应商链路。
+3. PRE 候选通过适用的本地检查和必要审查后，经授权运行 `bun run deploy:pre -- --preview-name mail-ai`。记录提交、源码树、部署 ID、URL 和验收结果。PRE 默认只读验收，远端写入和真实供应商请求需各自授权。
+4. 生产从干净、已核对的 `origin/main` 提交构建。先获取标签，浅克隆须补齐历史。发布新稳定版本时，在核验的合入提交上创建 `v主版本.次版本.补丁版本` 标签。核对本地和 PRE 证据，推送获准的标签并等待该提交的 `Release CI gate` 通过。沿用产品版本时按同一生产清单核对适用的本地和 PRE 证据。
+5. 独立取得生产授权后运行 `bun run deploy`。生产脚本禁用资源自动预置。检查 `/api/health` 和登录后的 `/api/readiness`，再验收登录、邮箱、附件、权限及适用的邮件事件、定时任务和供应商链路。发布新稳定版本时，完成冒烟后再发布对应的 GitHub Release。
 
 Worker 回滚与 D1 恢复分别评估。选择兼容当前 schema 的 Worker，数据恢复前核对恢复点之后的写入并取得独立授权。启用单 Worker PRE 收信的环境要保留保留地址拒收保护，回滚时暂停 PRE 投递。进一步操作见 [运维与恢复](Maintenance-zh-CN)。
 

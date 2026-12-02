@@ -15,7 +15,7 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
 ## Release identity
 
 - [ ] Verify the [risk-based workflow](./WORKFLOW.md) evidence. The PR records
-  the applicable local checks, CI, review results, blocking-finding resolutions
+  the applicable local checks, remote review results, blocking-finding resolutions
   and final PRE business acceptance or the permitted alternative. PRE evidence
   includes candidate SHA, tree, build inputs, URL and deployment/version ID.
 - [ ] Shared source and build inputs match the accepted candidate, including the
@@ -33,9 +33,13 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
 - [ ] Record the version shown in PRE's About dialog. If tags fetched or
   created after PRE acceptance change the resolved version, verify the About
   dialog in the new build against the planned release tag before upload.
-- [ ] When publishing a GitHub Release, push the reviewed tag after deployment
-  checks and verify that the remote tag resolves to the exact deployed SHA,
-  including dereferencing annotated tags, before publishing the Release.
+- [ ] For a new stable product version, create the `vMAJOR.MINOR.PATCH` tag on
+  the exact verified merge commit on `origin/main`. Verify the local and PRE
+  evidence before pushing the authorized tag. Verify the remote tag resolves
+  to that commit, including dereferencing annotated tags.
+- [ ] Before deploying a new stable version, record a successful `Release CI gate`
+  and its dependency audit for the exact tag and commit. Publish the matching
+  GitHub Release after production smoke checks pass.
 - [ ] The release SHA is reachable from `origin/main`:
 
   ```bash
@@ -43,12 +47,9 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
   git merge-base --is-ancestor <RELEASE_SHA> origin/main
   ```
 
-- [ ] The final commit has applicable CI, browser QA, build and local release
+- [ ] The final commit has applicable local browser QA, build and release
   preflight evidence. Any reuse is justified by the recorded build inputs.
-- [ ] Any manually triggered or published-Release dependency scan is recorded
-  with its exact SHA and final result. A published-Release scan is a
-  post-publication check; the local dependency audit remains required before
-  production deployment.
+  These checks also apply to deployments that retain the product version.
 - [ ] No gate depends on a historical RC branch, old base SHA, closed PR, or
   feature-branch relationship.
 - [ ] The checkout uses the newest locally installed stable Bun satisfying
@@ -56,7 +57,9 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
   baseline from `packageManager` in `package.json`. Local Bun need not equal
   that baseline, and release preflight accepts supported stable versions.
 - [ ] `bun.lock` is committed and `bun install --frozen-lockfile` succeeds.
-- [ ] `bun run audit:dependencies` reports no high-severity dependency issue.
+- [ ] Record a passing local dependency audit for every production deployment,
+  including deployments that retain the product version. Release preflight
+  runs `bun run audit:dependencies`, which checks for high and critical issues.
 
 ## Target, configuration and invariants
 

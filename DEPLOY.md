@@ -53,7 +53,8 @@ Keep production `APP_ENV=production`, the real provider (normally `resend`), the
 
 When a release candidate needs PRE, follow the
 [workflow](docs/WORKFLOW.md) and [Preview guide](docs/PREVIEW.md) after the
-required CI and reviews. Native PRE uses dedicated storage and Owner mapping.
+applicable local checks and required remote reviews. Native PRE uses dedicated
+storage and Owner mapping.
 Default acceptance is read-only. Writes, migrations and real provider actions
 require their own authorization.
 
@@ -73,7 +74,9 @@ Record the accepted commit, tree, build inputs, Preview URL/ID and business
 checks. Follow the [production checklist](docs/PRODUCTION_CHECKLIST.md) for
 the exact final release input, authorization and smoke tests.
 
-About displays the highest stable `vMAJOR.MINOR.PATCH` Git tag reachable from the build commit. Before building for deployment, run `git fetch --tags`, or `git fetch --unshallow --tags` from a shallow checkout. Release preflight and deployment reject shallow checkouts. For a new release, create its tag locally on the verified commit before the production build, then publish the matching GitHub Release after deployment checks. A source checkout without release tags uses the version in `package.json`. Authenticated `/api/readiness` continues to report the configured `APP_VERSION` build label.
+About displays the highest stable `vMAJOR.MINOR.PATCH` Git tag reachable from the build commit. A checkout without release tags uses `package.json.version`. Authenticated `/api/readiness` reports the `APP_VERSION` Worker build label. Before building for deployment, run `git fetch --tags`, or `git fetch --unshallow --tags` from a shallow checkout. Release preflight and deployment reject shallow checkouts.
+
+For a new stable product version, create its local tag on the exact verified merge commit on `origin/main`. Verify the final local and PRE inputs before pushing the authorized tag. If the tag changes the version shown in About, verify the tagged build's display. Push the tag, confirm that it resolves to the intended commit, and record a successful `Release CI gate` for that commit before production deployment. Publish the matching GitHub Release after the production smoke checks pass. Deployments that retain the product version use the applicable local checks, PRE evidence and production checklist.
 
 Production is a separate, explicitly authorized step from a clean verified `origin/main` commit:
 
@@ -107,9 +110,11 @@ With single-Worker PRE inbound configured, verify the running production email h
 
 `bun run build` 会先构建 SvelteKit，再由全局 `cf` 原生打包 Worker。`bun run preview` 用于本地预览，`bun run deploy:pre -- --preview-name mail-ai` 用于授权后的远程 PRE，`bun run deploy` 用于另行授权的生产发布。私有配置分别为 `cloudflare.preview.json` 和 `cloudflare.deploy.json`，由对应公开示例填写，禁止提交真实资源标识或密钥。
 
-当前原生 PRE 使用独立 D1、R2 和 Owner 映射，默认只读验收。通过当前候选所需的 CI 和审查后，按 [研发工作流](docs/WORKFLOW.md) 和 [Preview 指南](docs/PREVIEW.md) 完成正式验收。生产发布独立授权。
+当前原生 PRE 使用独立 D1、R2 和 Owner 映射，默认只读验收。在当前候选通过适用的本地检查和必要审查后，按 [研发工作流](docs/WORKFLOW.md) 和 [Preview 指南](docs/PREVIEW.md) 完成正式验收。生产发布独立授权。
 
-「关于」显示构建提交历史中版本号最高的稳定 `v主版本.次版本.补丁版本` 标签。部署构建前执行 `git fetch --tags`，浅克隆应执行 `git fetch --unshallow --tags`，发版预检和部署脚本都会拒绝浅克隆。发新版本时，在核对过的提交上先创建本地标签，再构建和部署生产，验收后发布对应的 GitHub Release。PRE 验收后如果补打标签导致版本显示改变，上传前用新构建复核「关于」显示。拿不到发布标签时使用 `package.json` 中的版本。登录后访问 `/api/readiness` 仍能看到 `APP_VERSION` 构建标识。
+「关于」显示构建提交历史中版本号最高的稳定 `v主版本.次版本.补丁版本` 标签。无稳定发布标签时使用 `package.json.version`。登录后访问 `/api/readiness` 可查看 `APP_VERSION` 构建标识。部署构建前执行 `git fetch --tags`，浅克隆须使用 `git fetch --unshallow --tags`。发版预检和部署脚本拒绝浅克隆。
+
+发布新稳定版本时，在已核验的 `origin/main` 合入提交创建本地标签。核对本地与 PRE 验收证据。如果标签改变了「关于」版本显示，先复核带标签的构建。推送获准的标签，核对远端标签的提交，并等待该提交的 `Release CI gate` 通过。获得独立授权并完成生产部署与冒烟后，再发布对应的 GitHub Release。沿用产品版本时，按适用的本地检查、PRE 证据及生产清单发布。
 
 单 Worker 收信方案启用后，调整 PRE 存储须同时核对生产收信代码。生产回退使用保留地址拒收保护、且暂停 PRE 投递的版本。参见 [生产发布清单](docs/PRODUCTION_CHECKLIST.md)和[单 Worker SPEC](docs/specs/single-worker-pre-inbound.md)。
 
