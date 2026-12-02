@@ -4,6 +4,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import Pagination from '$lib/components/ui/Pagination.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
   import { createPageScroll } from '$lib/client/page-scroll';
   import { CursorPager } from '$lib/client/cursor-pager';
   import SettingsHeader from './settings/SettingsHeader.svelte';
@@ -23,11 +24,14 @@
     type TelegramSettingsStatus
   } from '$lib/client/telegram-api';
   import { useLocale } from '$lib/i18n/runtime.svelte';
+  import { isSupportedLocale } from '$lib/i18n/locale';
+  import type { TelegramSettingsPatch } from '$lib/domain/telegram-settings';
 
   let { active = true }: { active?: boolean } = $props();
   let mounted = $state(false);
   let bindingOpen = $state(true);
   let optionsOpen = $state(false);
+  let interactionOpen = $state(false);
   let historyOpen = $state(false);
   let history = $state<TelegramDeliveryPage>({ deliveries: [], nextCursor: null, hasMore: false });
   let historyPage = $state(1);
@@ -50,6 +54,7 @@
       if (!visible) { cancelRefresh(); historyPager.cancel(); return; }
       bindingOpen = true;
       optionsOpen = false;
+      interactionOpen = false;
       historyOpen = false;
       void (async () => { await refresh(); if (active && !disposed && telegramState?.schemaReady) await historyPager.load(historyPage, true); })();
     });
@@ -72,6 +77,12 @@
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   const i18n = useLocale();
   const { t } = i18n;
+  const interactionPermissions = $derived([
+    { key: 'bodyEnabled', label: t('telegram.allowBody'), description: t('telegram.allowBodyDescription') },
+    { key: 'replyEnabled', label: t('telegram.allowReply'), description: t('telegram.allowReplyDescription') },
+    { key: 'organizeEnabled', label: t('telegram.allowOrganize'), description: t('telegram.allowOrganizeDescription') },
+    { key: 'blockSenderEnabled', label: t('telegram.allowBlockSender'), description: t('telegram.allowBlockSenderDescription') }
+  ] as const);
 
   const deliveryStatusLabels = $derived<Record<TelegramSettingsStatus['recentDeliveries'][number]['status'], string>>({
     pending: t('telegram.statusPending'),
@@ -124,6 +135,7 @@
   async function refresh() {
     cancelRefresh();
     if (disposed || !active) return;
+    if (!telegramState) loading = true;
     const revision = refreshRevision;
     const controller = new AbortController();
     refreshController = controller;
@@ -203,6 +215,7 @@
     try {
       const result = await setupTelegram();
       message = t('telegram.connected', { username: result.botUsername });
+      await refresh();
     } catch (value) {
       error = errorMessage(value);
     } finally {
@@ -237,14 +250,15 @@
     }
   }
 
-  async function changeSettings(input: { enabled?: boolean; privacyMode?: boolean; summaryEnabled?: boolean; aiSummaryEnabled?: boolean }) {
-    if (!telegramState?.binding || telegramState.binding.state !== 'active') return;
+  async function changeSettings(input: TelegramSettingsPatch) {
+    if (action || telegramState?.binding?.state !== 'active') return;
     cancelRefresh();
     action = 'settings';
     error = '';
+    message = '';
     try {
       const result = await updateTelegramSettings(input);
-      if (result.settings && telegramState?.binding) telegramState = { ...telegramState, userEnabled: result.settings.enabled, binding: { ...telegramState.binding, ...result.settings } };
+      telegramState = { ...telegramState, userEnabled: result.settings.enabled, binding: { ...telegramState.binding, ...result.settings } };
       message = t('telegram.settingsSaved');
     } catch (value) {
       error = errorMessage(value);
@@ -310,8 +324,10 @@
 {#if error}<p class="feedback error" role="alert">{error}</p>{/if}
 <SettingsSection title={t('telegram.accountBinding')} bind:open={bindingOpen}>
   {#if loading}
-    <p class="muted">{t('telegram.loading')}</p>
-  {:else if !telegramState?.globalEnabled}
+    <p class="muted" role="status">{t('telegram.loading')}</p>
+  {:else if !telegramState}
+    <Button variant="secondary" onclick={() => void refresh()}>{t('telegram.refreshStatus')}</Button>
+  {:else if !telegramState.globalEnabled}
     <div class="notice"><Badge>{t('settings.disabled')}</Badge><span>{t('telegram.globalDisabled')}</span></div>
   {:else if !telegramState.configReady}
     <div class="notice warning"><Badge>{t('settings.needsConfiguration')}</Badge><span>{t('telegram.configMissing')}</span></div>
@@ -322,7 +338,11 @@
       <div class="setup-strip">
         <div class="setup-copy">
           <strong>{t('telegram.connection')}</strong>
-          <p class="muted">{t('telegram.connectionDescription')}</p>
+          <p class="muted">
+            {telegramState.webhookStatus === 'registered' ? t('telegram.webhookRegistered')
+              : telegramState.webhookStatus === 'update_required' ? t('telegram.webhookUpdateRequired')
+              : t('telegram.connectionDescription')}
+          </p>
         </div>
         <Button variant="secondary" loading={action === 'setup'} disabled={action !== ''} onclick={() => void connectTelegram()}>{t('telegram.connect')}</Button>
       </div>
@@ -415,6 +435,52 @@
       <p class="muted">{t('telegram.bindToConfigureNotifications')}</p>
     {/if}
   </SettingsSection>
+  <SettingsSection title={t('telegram.mailInteraction')} bind:open={interactionOpen}>
+    {#if !telegramState.interactionSchemaReady}
+      <p class="muted">{t('telegram.interactionMigrationRequired')}</p>
+    {:else if telegramState.binding?.state === 'active'}
+      {@const binding = telegramState.binding}
+      <div class="stack">
+        <p class="muted">{t('telegram.interactionPrivacyNotice')}</p>
+        <Switch
+          id="telegram-interaction"
+          checked={binding.interactionEnabled}
+          label={t('telegram.enableInteraction')}
+          description={t('telegram.enableInteractionDescription')}
+          disabled={action !== ''}
+          onchange={(checked) => void changeSettings({ interactionEnabled: checked })}
+        />
+        {#if binding.privacyMode}
+          <p class="muted">{t('telegram.interactionPausedForPrivacy')}</p>
+        {/if}
+        {#each interactionPermissions as permission (permission.key)}
+          <Switch
+            id={`telegram-${permission.key}`}
+            checked={binding[permission.key]}
+            label={permission.label}
+            description={permission.description}
+            disabled={action !== '' || !binding.interactionEnabled || binding.privacyMode}
+            onchange={(checked) => void changeSettings({ [permission.key]: checked })}
+          />
+        {/each}
+        <div class="telegram-locale">
+          <Select
+            id="telegram-language"
+            label={t('telegram.botLanguage')}
+            value={binding.locale}
+            disabled={action !== ''}
+            options={[{ value: 'zh-CN', label: t('common.zhCN') }, { value: 'en', label: t('common.en') }]}
+            onchange={(value, event) => {
+              (event.currentTarget as HTMLSelectElement).value = binding.locale;
+              if (isSupportedLocale(value)) void changeSettings({ locale: value });
+            }}
+          />
+        </div>
+      </div>
+    {:else}
+      <p class="muted">{t('telegram.bindToConfigureInteraction')}</p>
+    {/if}
+  </SettingsSection>
 {/if}
 {#if telegramState?.schemaReady}
   <SettingsSection title={t('telegram.recentDeliveries')} bind:open={historyOpen}>
@@ -447,6 +513,7 @@
   .setup-copy { display: grid; gap: var(--space-1); min-width: 0; }
   .setup-copy strong { color: var(--fm-text); font-size: 13px; }
   .muted { margin: 0; color: var(--fm-text-muted); font-size: 12px; line-height: 1.6; }
+  .telegram-locale { width: min(100%, 16rem); }
   .bind-link { color: var(--fm-accent); font-size: 13px; overflow-wrap: anywhere; }
   .link-value { width: 100%; min-width: 0; box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--fm-border); border-radius: var(--radius-md); background: var(--fm-surface); color: var(--fm-text); font: inherit; font-size: 13px; overflow-wrap: anywhere; resize: vertical; }
   .actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }

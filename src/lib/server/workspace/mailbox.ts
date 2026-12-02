@@ -1,3 +1,4 @@
+import type { SqlWritePredicate } from '$lib/server/db/write-predicate';
 import { inboxCategorySql } from '$lib/server/db/inbox-categories';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { ApiError } from '$lib/server/http/api';
@@ -47,7 +48,7 @@ import type {
   WorkspaceMetrics,
   WorkspaceSnapshot
 } from '$lib/domain/mail';
-import { getMailThreadGroups, isInboxCategoryFilter, parseMailSearchQuery } from '$lib/domain/mail';
+import { getMailThreadGroups, isInboxCategoryFilter, isInboundMessageId, parseMailSearchQuery } from '$lib/domain/mail';
 
 export function parseArchiveMailboxQuery(params: URLSearchParams): MailboxQuery {
   const normalized = new URLSearchParams(params);
@@ -128,6 +129,19 @@ export async function mutateWorkspaceMailbox(
   workspace: WorkspaceContext,
   input: WorkspaceMailboxMutationInput
 ): Promise<MailboxMutationResult> {
+  const result = await applyWorkspaceMailboxMutation(env, workspace, input);
+  const { identityFilter } = result.scope;
+  return {
+    ...result, metrics: await getMailboxMetrics(env.DB, workspace.userId, identityFilter), metricsScope: { identityFilter }
+  };
+}
+
+export async function applyWorkspaceMailboxMutation(
+  env: CloudflareEnv,
+  workspace: WorkspaceContext,
+  input: WorkspaceMailboxMutationInput,
+  options: { beforeWrite?: () => Promise<void>; expectedInboundVersion?: string | null; writeAuthorization?: SqlWritePredicate } = {}
+): Promise<Omit<MailboxMutationResult, 'metrics' | 'metricsScope'>> {
   const suppliedScope = input.scope as MailboxMutationScope | undefined;
   if (!suppliedScope || typeof suppliedScope !== 'object' ||
     !mailboxMutationSections.has(suppliedScope.section) ||
@@ -255,8 +269,15 @@ export async function mutateWorkspaceMailbox(
 
   const timestamp = new Date().toISOString();
   const writeIds = filteredDelivery ? rows.map(({ id }) => id) : messageIds;
-  const statements = buildMailboxMutationStatements(env.DB, workspace.userId, writeIds, input.action, timestamp, writeScope);
+  if (options.writeAuthorization && (writeIds.length !== 1 || !isInboundMessageId(writeIds[0]))) {
+    throw new ApiError(400, 'MAILBOX_ACTION_INVALID', 'This operation requires one inbound email.');
+  }
+  const statements = buildMailboxMutationStatements(env.DB, workspace.userId, writeIds, input.action, timestamp, writeScope, options);
+  if (statements.length) await options.beforeWrite?.();
   const [firstWrite] = statements.length ? await env.DB.batch(statements) : [];
+  if ((options.expectedInboundVersion !== undefined || options.writeAuthorization) && !firstWrite?.meta.changes) {
+    throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
+  }
   if (messageIds.length === 1 && (input.action === 'archive' || input.action === 'unarchive') && !firstWrite?.meta.changes) {
     throw new ApiError(404, 'MAILBOX_MESSAGE_NOT_FOUND', '所选邮件不存在或不属于声明的邮件范围。');
   }
@@ -280,8 +301,6 @@ export async function mutateWorkspaceMailbox(
   return {
     summaries,
     ...(writtenIds ? { skippedCount: skippedSelected + messageIds.length - writtenRows.length } : {}),
-    metrics: await getMailboxMetrics(env.DB, workspace.userId, scope.identityFilter),
-    metricsScope: { identityFilter: scope.identityFilter },
     scope,
     movement
   };

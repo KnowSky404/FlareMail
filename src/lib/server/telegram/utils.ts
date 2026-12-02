@@ -25,18 +25,23 @@ export function normalizeTelegramId(value: unknown) {
   return null;
 }
 
-export function cleanTelegramText(value: string, fallback = '') {
+export function isTelegramCallbackDataLengthValid(value: string) {
+  const bytes = new TextEncoder().encode(value).byteLength;
+  return bytes >= 1 && bytes <= 64;
+}
+
+export function cleanTelegramText(value: string, fallback = '', linkOmitted = '[链接已省略]') {
   return value
     .replace(HTML_COMMENT, ' ')
     .replace(HTML_TAG, ' ')
-    .replace(RAW_URL, '[链接已省略]')
+    .replace(RAW_URL, linkOmitted)
     .replace(CONTROL_CHARACTERS, '')
     .replace(/\s+/gu, ' ')
     .trim() || fallback;
 }
 
-export function cleanTelegramLine(value: string, fallback = '') {
-  return cleanTelegramText(value.replace(/[\r\n]+/gu, ' '), fallback);
+export function cleanTelegramLine(value: string, fallback = '', linkOmitted?: string) {
+  return cleanTelegramText(value.replace(/[\r\n]+/gu, ' '), fallback, linkOmitted);
 }
 
 export function truncateTelegramText(value: string, maxCharacters: number) {

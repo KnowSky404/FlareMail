@@ -1,12 +1,16 @@
 import { isValidMailboxEmail, normalizeMailboxEmail } from '$lib/domain/mail/addresses';
+import type { SqlWritePredicate } from './write-predicate';
 import { ApiError } from '$lib/server/http/api';
 import { decodeListCursor, encodeListCursor } from '$lib/server/workspace/list-cursor';
 
+export async function findBlockedSender(db: D1Database, userId: string, sender: string) {
+  if (!isValidMailboxEmail(sender)) return null;
+  return db.prepare('SELECT created_at AS createdAt FROM blocked_senders WHERE owner_user_id = ? AND email = ?')
+    .bind(userId, normalizeMailboxEmail(sender)).first<{ createdAt: string }>();
+}
+
 export async function isBlockedSender(db: D1Database, userId: string, sender: string) {
-  if (!isValidMailboxEmail(sender)) return false;
-  const row = await db.prepare('SELECT 1 AS found FROM blocked_senders WHERE owner_user_id = ? AND email = ?')
-    .bind(userId, normalizeMailboxEmail(sender)).first<{ found: number }>();
-  return Boolean(row);
+  return Boolean(await findBlockedSender(db, userId, sender));
 }
 
 export async function listBlockedSenders(db: D1Database, userId: string) {
@@ -15,20 +19,64 @@ export async function listBlockedSenders(db: D1Database, userId: string) {
   return result.results ?? [];
 }
 
-export async function addBlockedSender(db: D1Database, userId: string, value: unknown) {
+interface BlockedSenderTarget {
+  inboundId: string;
+  version: string | null;
+  writeAuthorization?: SqlWritePredicate;
+  expectedBlockedAt?: string | null;
+}
+
+function currentInboundTarget(userId: string, target: BlockedSenderTarget) {
+  return {
+    sql: `SELECT 1 FROM email_messages AS e
+      JOIN workspace_users AS owner ON owner.id = e.owner_user_id
+      LEFT JOIN workspace_email_states AS state ON state.user_id = e.owner_user_id AND state.email_message_id = e.id
+      WHERE e.owner_user_id = ? AND e.id = ? AND state.deleted_at IS NULL AND state.quarantined_at IS NULL AND state.updated_at IS ?
+      ${target.writeAuthorization ? `AND (${target.writeAuthorization.sql})` : ''}`,
+    bindings: [userId, target.inboundId, target.version, ...(target.writeAuthorization?.bindings ?? [])]
+  };
+}
+
+async function requireCurrentBlockedSenderTarget(db: D1Database, target: ReturnType<typeof currentInboundTarget>) {
+  if (!(await db.prepare(target.sql).bind(...target.bindings).first())) {
+    throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
+  }
+}
+
+export async function addBlockedSender(db: D1Database, userId: string, value: unknown, target?: BlockedSenderTarget) {
   if (typeof value !== 'string' || !isValidMailboxEmail(value)) {
     throw new ApiError(400, 'INVALID_BLOCKED_SENDER', '请输入有效的发件人邮箱地址。');
   }
   const email = normalizeMailboxEmail(value);
-  await db.prepare('INSERT INTO blocked_senders (owner_user_id, email, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
-    .bind(userId, email, new Date().toISOString()).run();
+  const timestamp = new Date().toISOString();
+  if (target) {
+    const current = currentInboundTarget(userId, target);
+    const result = await db.prepare(`INSERT INTO blocked_senders (owner_user_id, email, created_at)
+      SELECT ?, ?, ? WHERE EXISTS (${current.sql}) ON CONFLICT DO NOTHING`)
+      .bind(userId, email, timestamp, ...current.bindings).run();
+    if (!result.meta.changes) await requireCurrentBlockedSenderTarget(db, current);
+  } else {
+    await db.prepare('INSERT INTO blocked_senders (owner_user_id, email, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+      .bind(userId, email, timestamp).run();
+  }
   return email;
 }
 
-export async function removeBlockedSender(db: D1Database, userId: string, email: string) {
+export async function removeBlockedSender(db: D1Database, userId: string, email: string, target?: BlockedSenderTarget) {
   if (!isValidMailboxEmail(email)) throw new ApiError(400, 'INVALID_BLOCKED_SENDER', '请输入有效的发件人邮箱地址。');
-  await db.prepare('DELETE FROM blocked_senders WHERE owner_user_id = ? AND email = ?')
-    .bind(userId, normalizeMailboxEmail(email)).run();
+  const current = target ? currentInboundTarget(userId, target) : null;
+  const expectedBlockedAt = target?.expectedBlockedAt;
+  const result = await db.prepare(`DELETE FROM blocked_senders WHERE owner_user_id = ? AND email = ?
+    ${expectedBlockedAt !== undefined ? 'AND created_at IS ?' : ''}
+    ${current ? `AND EXISTS (${current.sql})` : ''}`)
+    .bind(userId, normalizeMailboxEmail(email), ...(expectedBlockedAt === undefined ? [] : [expectedBlockedAt]),
+      ...(current?.bindings ?? [])).run();
+  if (!result.meta.changes) {
+    if (expectedBlockedAt !== undefined) {
+      throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
+    }
+    if (current) await requireCurrentBlockedSenderTarget(db, current);
+  }
 }
 
 export async function listQuarantinedMail(db: D1Database, userId: string, cursorValue: string | null, direction = 'next') {

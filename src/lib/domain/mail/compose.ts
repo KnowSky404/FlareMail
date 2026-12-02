@@ -135,8 +135,6 @@ export function createSentMessage(input: SentMessageInput): MailMessage {
   const recipients = composeAddresses(input);
   const replyToAddresses = dedupeAddresses(parseAddressList(input.replyTo ?? []));
   const toEmail = recipients.to[0]?.email ?? (input.to === undefined ? input.toEmail?.trim() ?? '' : '');
-  const signature = input.from.signature.trim();
-  const signatureBlock = signature ? `\n\n${signature}` : '';
   const cc = serializeAddressList(recipients.cc);
   const body = input.body.trim();
   const html = input.html?.trim() ?? '';
@@ -159,7 +157,7 @@ export function createSentMessage(input: SentMessageInput): MailMessage {
     bccAddresses: recipients.bcc,
     subject: input.subject.trim(),
     preview: normalizePreview(body),
-    body: `${body}${signatureBlock}`,
+    body: appendComposeSignature(body, input.from.signature),
     html,
     sentAt: input.sentAt ?? new Date().toISOString(),
     labels: ['Sent'],
@@ -177,6 +175,12 @@ export function createSentMessage(input: SentMessageInput): MailMessage {
     deliveryLastEventAt: input.deliveryLastEventAt ?? null,
     ...rfc
   };
+}
+
+/** Format the plain-text body exactly as it will be stored and sent. */
+export function appendComposeSignature(body: string, signature: string): string {
+  const footer = signature.trim();
+  return footer ? `${body.trim()}\n\n${footer}` : body.trim();
 }
 
 export function createComposeInputFromDraft(message: MailMessage): ComposeInput {

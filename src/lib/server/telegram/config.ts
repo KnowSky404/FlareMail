@@ -1,10 +1,11 @@
 import type { CloudflareEnv } from '$lib/server/cloudflare';
-import { validateEnvironment } from '$lib/server/config/env';
+import { validateEnvironment, type AppEnv } from '$lib/server/config/env';
 import { base64Url } from './utils';
 
 export interface TelegramRuntimeConfig {
   enabled: boolean;
   ready: boolean;
+  appEnv: AppEnv;
   botToken: string | null;
   webhookSecret: string | null;
   botUsername: string | null;
@@ -18,8 +19,9 @@ function timeoutMs(value: string | undefined) {
 }
 
 const TELEGRAM_WEBHOOK_SECRET_CONTEXT = 'FlareMail Telegram webhook secret v1';
+const TELEGRAM_INTERACTION_CONTEXT = 'FlareMail Telegram interactive identity v1';
 
-async function deriveTelegramWebhookSecret(botToken: string) {
+async function signTelegramContext(botToken: string, context: string) {
   const key = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(botToken),
@@ -27,8 +29,12 @@ async function deriveTelegramWebhookSecret(botToken: string) {
     false,
     ['sign']
   );
-  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(TELEGRAM_WEBHOOK_SECRET_CONTEXT));
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(context));
   return base64Url(new Uint8Array(signature));
+}
+
+function deriveTelegramWebhookSecret(botToken: string) {
+  return signTelegramContext(botToken, TELEGRAM_WEBHOOK_SECRET_CONTEXT);
 }
 
 export function resolveTelegramConfig(env?: CloudflareEnv): TelegramRuntimeConfig {
@@ -38,12 +44,29 @@ export function resolveTelegramConfig(env?: CloudflareEnv): TelegramRuntimeConfi
   return {
     enabled,
     ready: enabled && config.telegramConfigured && validation.errors.every(({ code }) => !code.startsWith('telegram_') && code !== 'missing_app_base_url' && code !== 'invalid_app_base_url'),
+    appEnv: config.appEnv,
     botToken: enabled ? env?.TELEGRAM_BOT_TOKEN?.trim() || null : null,
     webhookSecret: enabled ? env?.TELEGRAM_WEBHOOK_SECRET?.trim() || null : null,
     botUsername: enabled ? config.telegramBotUsername : null,
     appBaseUrl: enabled ? config.appBaseUrl : null,
     timeoutMs: timeoutMs(env?.TELEGRAM_TIMEOUT_MS)
   };
+}
+
+export function resolveTelegramBotId(config: TelegramRuntimeConfig) {
+  return config.botToken?.match(/^([1-9]\d{0,15}):/u)?.[1] ?? null;
+}
+
+/** An opaque, deployment-scoped identity for stored registrations and actions. */
+export async function resolveTelegramInteractionIdentity(config: TelegramRuntimeConfig) {
+  if (!config.ready || !config.botToken || !config.botUsername || !config.appBaseUrl || !resolveTelegramBotId(config)) return null;
+  return signTelegramContext(config.botToken, JSON.stringify([
+    TELEGRAM_INTERACTION_CONTEXT,
+    config.appEnv,
+    config.appBaseUrl,
+    config.botUsername.toLowerCase(),
+    config.webhookSecret
+  ]));
 }
 
 /**

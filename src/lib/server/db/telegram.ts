@@ -1,6 +1,8 @@
 import { decodeListCursor, encodeListCursor } from '$lib/server/workspace/list-cursor';
 import { nowIso } from '$lib/server/workspace/shared';
-import { isWorkspaceRuntimeSchemaVersion } from './schema-version';
+import { isSupportedWorkspaceSchemaVersion, isWorkspaceRuntimeSchemaVersion } from './schema-version';
+import type { TelegramSettingsPatch } from '$lib/domain/telegram-settings';
+import type { Locale } from '$lib/i18n/locale';
 
 export type TelegramBindingState = 'candidate' | 'active' | 'revoked';
 export type TelegramDeliveryStatus = 'pending' | 'processing' | 'retryable' | 'sent' | 'failed' | 'unknown_delivery' | 'cancelled';
@@ -20,6 +22,13 @@ export interface TelegramBindingRow {
   summary_enabled: number;
   ai_summary_enabled: number;
   authorization_version: number;
+  interaction_enabled?: number;
+  body_enabled?: number;
+  reply_enabled?: number;
+  organize_enabled?: number;
+  block_sender_enabled?: number;
+  locale?: Locale;
+  interaction_version?: number;
   bound_at: string | null;
   confirmed_at: string | null;
   revoked_at: string | null;
@@ -63,6 +72,8 @@ export interface TelegramDeliveryRow {
   external_started: number;
   external_started_at: string | null;
   telegram_message_id: string | null;
+  interaction_version?: number | null;
+  bot_identity?: string | null;
   last_error_code: string | null;
   last_error_at: string | null;
   completed_at: string | null;
@@ -169,6 +180,70 @@ export async function hasTelegramTables(db: D1Database) {
   } catch {
     return false;
   }
+}
+
+const interactiveTelegramColumns = {
+  workspace_telegram_bindings: [
+    'interaction_enabled', 'body_enabled', 'reply_enabled', 'organize_enabled',
+    'block_sender_enabled', 'interaction_version', 'locale'
+  ],
+  workspace_telegram_deliveries: ['interaction_version', 'bot_identity'],
+  workspace_telegram_webhooks: ['user_id', 'bot_identity', 'updated_at'],
+  workspace_telegram_interactions: [
+    'id', 'owner_user_id', 'email_message_id', 'binding_id', 'authorization_version',
+    'interaction_version', 'bot_identity', 'telegram_user_id', 'telegram_chat_id',
+    'telegram_message_id', 'delivery_id', 'kind', 'state', 'payload', 'selected_slot',
+    'created_at', 'expires_at', 'updated_at'
+  ]
+} as const;
+
+export async function hasInteractiveTelegramTables(db: D1Database) {
+  const groups = Object.entries(interactiveTelegramColumns);
+  const counts = groups.map(([table, columns]) =>
+    `SELECT COUNT(*) FROM pragma_table_info('${table}') WHERE name IN (${columns.map((column) => `'${column}'`).join(', ')})`);
+  try {
+    const row = await db.prepare(`
+      SELECT schema_version, (${counts.join(') + (')}) AS present_columns, (
+        SELECT COUNT(*) FROM sqlite_master
+        WHERE type = 'trigger' AND name IN (
+          'workspace_telegram_interaction_authorization', 'workspace_telegram_cancel_revoked_interactions'
+        )
+      ) AS present_triggers
+      FROM workspace_schema_metadata WHERE schema_name = 'flaremail'
+    `).first<{ schema_version: number; present_columns: number; present_triggers: number }>();
+    return isSupportedWorkspaceSchemaVersion(row?.schema_version)
+      && row?.present_columns === groups.reduce((total, [, columns]) => total + columns.length, 0)
+      && row?.present_triggers === 2;
+  } catch {
+    return false;
+  }
+}
+
+export async function readTelegramWebhookIdentity(db: D1Database, userId: string): Promise<string | null> {
+  const row = await db.prepare(`
+    SELECT bot_identity FROM workspace_telegram_webhooks WHERE user_id = ?
+  `).bind(userId).first<{ bot_identity: string }>();
+  return row?.bot_identity ?? null;
+}
+
+export async function saveTelegramWebhookIdentity(db: D1Database, userId: string, identity: string) {
+  const now = nowIso();
+  await db.batch([
+    db.prepare(`
+      UPDATE workspace_telegram_bindings
+      SET interaction_version = interaction_version + 1, updated_at = ?
+      WHERE user_id = ?
+        AND EXISTS (
+          SELECT 1 FROM workspace_telegram_webhooks
+          WHERE user_id = ? AND bot_identity <> ?
+        )
+    `).bind(now, userId, userId, identity),
+    db.prepare(`
+      INSERT INTO workspace_telegram_webhooks (user_id, bot_identity, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET bot_identity = excluded.bot_identity, updated_at = excluded.updated_at
+    `).bind(userId, identity, now)
+  ]);
 }
 
 export async function cleanupTelegramState(db: D1Database, now: string, maxRows = 500) {
@@ -486,30 +561,51 @@ export async function activateTelegramBinding(db: D1Database, userId: string, no
   return resultChanges(result) > 0;
 }
 
+const telegramSettingsColumns = {
+  enabled: 'enabled',
+  privacyMode: 'privacy_mode',
+  summaryEnabled: 'summary_enabled',
+  aiSummaryEnabled: 'ai_summary_enabled',
+  interactionEnabled: 'interaction_enabled',
+  bodyEnabled: 'body_enabled',
+  replyEnabled: 'reply_enabled',
+  organizeEnabled: 'organize_enabled',
+  blockSenderEnabled: 'block_sender_enabled',
+  locale: 'locale'
+} as const satisfies Record<keyof TelegramSettingsPatch, string>;
+
 export async function updateTelegramSettings(
   db: D1Database,
   userId: string,
-  settings: { enabled?: boolean; privacyMode?: boolean; summaryEnabled?: boolean; aiSummaryEnabled?: boolean }
+  settings: TelegramSettingsPatch & { bindingId?: string; authorizationVersion?: number }
 ) {
   const current = await findTelegramBinding(db, userId);
-  if (!current || current.state !== 'active') return null;
+  const bindingId = settings.bindingId ?? current?.binding_id;
+  const authorizationVersion = settings.authorizationVersion ?? current?.authorization_version;
+  if (current?.state !== 'active' || current.binding_id !== bindingId || current.authorization_version !== authorizationVersion) return null;
+
+  const keys = (Object.keys(telegramSettingsColumns) as (keyof TelegramSettingsPatch)[])
+    .filter((key) => settings[key] !== undefined);
+  if (!keys.length) return current;
+  const values = keys.map((key) => typeof settings[key] === 'boolean' ? Number(settings[key]) : settings[key]);
   const now = nowIso();
-  await db.batch([
+  const [updated] = await db.batch([
     db.prepare(`
       UPDATE workspace_telegram_bindings
-      SET enabled = COALESCE(?, enabled), privacy_mode = COALESCE(?, privacy_mode),
-        summary_enabled = COALESCE(?, summary_enabled), ai_summary_enabled = COALESCE(?, ai_summary_enabled), updated_at = ?
-      WHERE user_id = ? AND state = 'active'
-    `).bind(settings.enabled === undefined ? null : Number(settings.enabled), settings.privacyMode === undefined ? null : Number(settings.privacyMode),
-      settings.summaryEnabled === undefined ? null : Number(settings.summaryEnabled), settings.aiSummaryEnabled === undefined ? null : Number(settings.aiSummaryEnabled), now, userId),
+      SET ${keys.map((key) => `${telegramSettingsColumns[key]} = ?`).join(', ')}, updated_at = ?
+      WHERE user_id = ? AND state = 'active' AND binding_id = ? AND authorization_version = ?
+    `).bind(...values, now, userId, bindingId, authorizationVersion),
     ...(settings.enabled === false ? [db.prepare(`
       UPDATE workspace_telegram_deliveries
       SET status = 'cancelled', claim_token = NULL, lease_expires_at = NULL,
         completed_at = ?, updated_at = ?
-      WHERE owner_user_id = ? AND status IN ('pending', 'retryable', 'processing') AND external_started = 0
+      WHERE changes() = 1 AND owner_user_id = ? AND status IN ('pending', 'retryable', 'processing') AND external_started = 0
     `).bind(now, now, userId)] : [])
   ]);
-  return findTelegramBinding(db, userId);
+  if (resultChanges(updated) === 0) return null;
+  const binding = await findTelegramBinding(db, userId);
+  return binding?.state === 'active' && binding.binding_id === bindingId && binding.authorization_version === authorizationVersion
+    ? binding : null;
 }
 
 export async function revokeTelegramBinding(db: D1Database, userId: string) {
@@ -699,8 +795,9 @@ export async function markTelegramExternalStarted(
   db: D1Database,
   deliveryId: string,
   claimToken: string,
-  now = nowIso()
-): Promise<{ privacyMode: boolean; summaryEnabled: boolean; aiSummaryEnabled: boolean } | null> {
+  now = nowIso(),
+  interactiveSchema = false
+): Promise<{ privacyMode: boolean; summaryEnabled: boolean; aiSummaryEnabled: boolean; interactionVersion?: number } | null> {
   const row = await db.prepare(`
     UPDATE workspace_telegram_deliveries AS d
     SET external_started = 1,
@@ -768,26 +865,64 @@ export async function markTelegramExternalStarted(
           AND e.recipient_status IN ('managed', 'unregistered') AND s.deleted_at IS NULL
       )
     RETURNING privacy_mode, summary_enabled, ai_summary_enabled
-  `).bind(now, now, deliveryId, claimToken, now).first<{ privacy_mode: number; summary_enabled: number; ai_summary_enabled: number }>();
-  return row ? { privacyMode: row.privacy_mode === 1, summaryEnabled: row.summary_enabled === 1, aiSummaryEnabled: row.ai_summary_enabled === 1 } : null;
+      ${interactiveSchema ? `, (
+        SELECT b.interaction_version FROM workspace_telegram_bindings AS b
+        WHERE b.user_id = workspace_telegram_deliveries.owner_user_id
+      ) AS interaction_version` : ''}
+  `).bind(now, now, deliveryId, claimToken, now).first<{
+    privacy_mode: number; summary_enabled: number; ai_summary_enabled: number; interaction_version?: number
+  }>();
+  return row ? {
+    privacyMode: row.privacy_mode === 1,
+    summaryEnabled: row.summary_enabled === 1,
+    aiSummaryEnabled: row.ai_summary_enabled === 1,
+    ...(typeof row.interaction_version === 'number' ? { interactionVersion: row.interaction_version } : {})
+  } : null;
 }
 
-export async function markTelegramSent(db: D1Database, input: { deliveryId: string; claimToken: string; messageId: string }) {
+export async function markTelegramSent(db: D1Database, input: {
+  deliveryId: string;
+  claimToken: string;
+  messageId: string;
+  botIdentity?: string;
+  interactionVersion?: number;
+  interactionId?: string;
+}) {
   const now = nowIso();
+  const interactive = input.botIdentity !== undefined && input.interactionVersion !== undefined;
   const result = await db.batch([
     db.prepare(`
       UPDATE workspace_telegram_deliveries
       SET status = 'sent', claim_token = NULL, lease_expires_at = NULL, telegram_message_id = ?,
         completed_at = ?, last_error_code = NULL, last_error_at = NULL, updated_at = ?
+        ${interactive ? ', bot_identity = ?, interaction_version = ?' : ''}
       WHERE id = ? AND claim_token = ? AND status = 'processing'
-    `).bind(input.messageId, now, now, input.deliveryId, input.claimToken),
+    `).bind(input.messageId, now, now, ...(interactive ? [input.botIdentity, input.interactionVersion] : []), input.deliveryId, input.claimToken),
+    ...(interactive && input.interactionId ? [db.prepare(`
+      UPDATE workspace_telegram_interactions AS interaction
+      SET telegram_message_id = ?, updated_at = ?
+      WHERE changes() = 1 AND id = ? AND delivery_id = ?
+        AND bot_identity = ? AND interaction_version = ?
+        AND kind = 'menu' AND state = 'waiting_confirmation' AND telegram_message_id IS NULL
+        AND EXISTS (
+          SELECT 1 FROM workspace_telegram_deliveries AS delivery
+          WHERE delivery.id = interaction.delivery_id AND delivery.owner_user_id = interaction.owner_user_id
+            AND delivery.email_message_id = interaction.email_message_id AND delivery.binding_id = interaction.binding_id
+            AND delivery.authorization_version = interaction.authorization_version
+        )
+    `).bind(input.messageId, now, input.interactionId, input.deliveryId, input.botIdentity, input.interactionVersion)] : []),
     db.prepare(`
-      UPDATE workspace_telegram_bindings
+      UPDATE workspace_telegram_bindings AS binding
       SET last_sent_at = ?, last_error_code = NULL, last_error_at = NULL, updated_at = ?
-      WHERE binding_id = (SELECT binding_id FROM workspace_telegram_deliveries WHERE id = ?)
-    `).bind(now, now, input.deliveryId)
+      WHERE EXISTS (
+        SELECT 1 FROM workspace_telegram_deliveries AS delivery
+        WHERE delivery.id = ? AND delivery.owner_user_id = binding.user_id
+          AND delivery.binding_id = binding.binding_id AND delivery.authorization_version = binding.authorization_version
+          AND delivery.status = 'sent' AND delivery.completed_at = ?
+      )
+    `).bind(now, now, input.deliveryId, now)
   ]);
-  if (resultChanges(result[0]) === 0) throw new Error('TELEGRAM_DELIVERY_FINALIZE_FAILED');
+  if (resultChanges(result[0]) !== 1) throw new Error('TELEGRAM_DELIVERY_FINALIZE_FAILED');
 }
 
 export async function markTelegramUnknown(db: D1Database, deliveryId: string, claimToken: string, errorCode = 'unknown_delivery') {

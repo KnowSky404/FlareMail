@@ -16,6 +16,7 @@ A personal, self-hosted mail workspace on Cloudflare Workers. Manage multiple do
 - **Read and compose anywhere** — desktop and mobile layouts, an optional reading pane, focused reading, replies, forwarding, and autosaved drafts.
 - **Keep control of access and data** — local username/password or Cloudflare Access authentication, D1 for structured data, and R2 for raw mail and attachments.
 - **Stay notified** — acknowledge delivery issues in the workspace notifications menu and revisit them in history. Optional Telegram notifications support privacy settings and delivery retries.
+- **Work from Telegram** — opt in to reading plain-text mail, confirming replies, changing categories, managing blocked senders and organizing individual messages in your bound private chat. [Telegram setup and permissions](./docs/TELEGRAM.md)
 
 ## Get started
 
@@ -45,7 +46,7 @@ The Owner can enable read-only mailbox access for ChatGPT or other OAuth MCP cli
 | [Deployment](./DEPLOY.md) | First deployment, upgrades, and rollback |
 | [Maintenance and recovery](./docs/DEPLOYMENT.md) | Backups, search indexes, cleanup, and recovery |
 | [Inbound reliability](./docs/specs/inbound-delivery-reliability.md) | Ingest conflicts, plus aliases, routing scope, and delivery evidence |
-| [Telegram](./docs/TELEGRAM.md) | Bot setup and notification operations |
+| [Telegram](./docs/TELEGRAM.md) | Bot setup, notifications, mail interaction and permissions |
 | [Logo downloads](./docs/brand/README.md) | Telegram avatars, SVG/PNG/JPG/PDF, and a brand kit ZIP |
 | [All documentation](./docs/README.md) | API, architecture, previews, design, and release records |
 

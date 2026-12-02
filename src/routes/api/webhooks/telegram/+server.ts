@@ -1,11 +1,15 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
-import { hasTelegramTables, consumeTelegramChallenge, processTelegramStopUpdate, recordTelegramIgnoredUpdate } from '$lib/server/db/telegram';
-import { resolveTelegramConfig, resolveTelegramWebhookSecretFromEnvironment } from '$lib/server/telegram/config';
+import { hasTelegramTables, hasInteractiveTelegramTables, findTelegramBindingByChat, consumeTelegramChallenge, processTelegramStopUpdate, recordTelegramIgnoredUpdate } from '$lib/server/db/telegram';
+import { resolveTelegramBotId, resolveTelegramConfig, resolveTelegramInteractionIdentity, resolveTelegramWebhookSecretFromEnvironment } from '$lib/server/telegram/config';
 import { buildTelegramHelpPayload } from '$lib/server/telegram/message';
-import { sendTelegramMessage } from '$lib/server/telegram/api';
-import { normalizeTelegramId, sha256Base64Url, cleanTelegramLine } from '$lib/server/telegram/utils';
+import { answerTelegramCallbackQuery, sendTelegramMessage, type TelegramInlineKeyboardMarkup } from '$lib/server/telegram/api';
+import { sha256Base64Url } from '$lib/server/telegram/utils';
+import { parseTelegramUpdate } from '$lib/server/telegram/update';
+import { handleTelegramInteraction } from '$lib/server/telegram/interaction';
+import { recordTelegramInteractionUpdate } from '$lib/server/db/telegram-interactions';
+import { createTranslator, normalizeLocale } from '$lib/i18n';
 
 export const _maxTelegramWebhookBodyBytes = 64 * 1024;
 
@@ -48,21 +52,6 @@ function constantTimeEqual(left: string, right: string) {
   return difference === 0;
 }
 
-interface TelegramUpdate {
-  update_id?: unknown;
-  message?: {
-    text?: unknown;
-    from?: { id?: unknown; is_bot?: unknown; username?: unknown; first_name?: unknown; last_name?: unknown };
-    chat?: { id?: unknown; type?: unknown; username?: unknown; first_name?: unknown; last_name?: unknown };
-    forward_origin?: unknown;
-    forward_from?: unknown;
-    forward_from_chat?: unknown;
-    via_bot?: unknown;
-    sender_chat?: unknown;
-    is_automatic_forward?: unknown;
-  };
-}
-
 function parseCommand(text: string, botUsername: string | null) {
   const match = text.trim().match(/^\/(start|stop|help)(?:@([A-Za-z0-9_]{5,32}))?(?:\s+([^\s]{1,64}))?\s*$/iu);
   if (!match) return null;
@@ -70,16 +59,7 @@ function parseCommand(text: string, botUsername: string | null) {
   return { command: match[1].toLowerCase(), argument: match[3] ?? null };
 }
 
-function displayName(from: NonNullable<TelegramUpdate['message']>['from']) {
-  const name = [from?.first_name, from?.last_name].filter((value): value is string => typeof value === 'string').join(' ').trim();
-  return cleanTelegramLine(name || (typeof from?.username === 'string' ? `@${from.username}` : ''), 'Telegram 用户').slice(0, 160);
-}
-
-function isAbsent(value: unknown) {
-  return value === undefined || value === null;
-}
-
-async function sendBestEffort(env: CloudflareEnv, chatId: string, text: string, replyMarkup?: Record<string, unknown>) {
+async function sendBestEffort(env: CloudflareEnv, chatId: string, text: string, replyMarkup?: TelegramInlineKeyboardMarkup) {
   await sendTelegramMessage(env, {
     chatId,
     text,
@@ -122,34 +102,51 @@ export const POST: RequestHandler = async (event) => {
     return webhookJson({ ok: false, code: 'WEBHOOK_BODY_INVALID' }, { status: 400 });
   }
 
-  let update: TelegramUpdate;
+  let update: ReturnType<typeof parseTelegramUpdate>;
   try {
-    update = JSON.parse(body) as TelegramUpdate;
+    update = parseTelegramUpdate(JSON.parse(body), resolveTelegramBotId(config));
   } catch {
     return webhookJson({ ok: false, code: 'INVALID_UPDATE' }, { status: 400 });
   }
-  const updateId = normalizeTelegramId(update.update_id);
-  if (!updateId) return webhookJson({ ok: false, code: 'INVALID_UPDATE_ID' }, { status: 400 });
+  if (update.kind === 'invalid') return webhookJson({ ok: false, code: 'INVALID_UPDATE' }, { status: 400 });
+  if (update.kind === 'invalid_id') return webhookJson({ ok: false, code: 'INVALID_UPDATE_ID' }, { status: 400 });
+  const ctx = event.platform?.context ?? event.platform?.ctx;
+  const callbackId = update.kind === 'callback' || update.kind === 'ignored' ? update.callbackQueryId : undefined;
+  if (callbackId) {
+    const acknowledgment = answerTelegramCallbackQuery(env, { callbackQueryId: callbackId }).catch(() => undefined);
+    if (ctx) ctx.waitUntil(acknowledgment);
+    else await acknowledgment;
+  }
   if (!await hasTelegramTables(env.DB)) return webhookJson({ ok: false, code: 'SCHEMA_NOT_READY' }, { status: 503 });
 
-  const message = update.message;
-  const chatId = normalizeTelegramId(message?.chat?.id);
-  const userId = normalizeTelegramId(message?.from?.id);
-  const isPrivateUserMessage = Boolean(
-    message && chatId && userId && chatId === userId && message.chat?.type === 'private' && message.from?.is_bot === false &&
-    isAbsent(message.forward_origin) && isAbsent(message.forward_from) && isAbsent(message.forward_from_chat) &&
-    isAbsent(message.via_bot) && isAbsent(message.sender_chat) && message.is_automatic_forward !== true
-  );
-  if (!isPrivateUserMessage) {
+  const updateId = update.updateId;
+  if (update.kind === 'ignored') {
     try {
-      await recordTelegramIgnoredUpdate(env.DB, updateId, 'not_private_user_message');
+      await recordTelegramIgnoredUpdate(env.DB, updateId, update.reason);
     } catch {
       return webhookJson({ ok: false, code: 'TEMPORARY_DATABASE_FAILURE' }, { status: 503 });
     }
     return webhookJson({ ok: true });
   }
 
-  const command = typeof message?.text === 'string' ? parseCommand(message.text, config.botUsername) : null;
+  if (update.kind === 'callback' || update.hasReply) {
+    try {
+      const identity = await resolveTelegramInteractionIdentity(config);
+      if (identity && config.appBaseUrl && (update.kind === 'callback' || update.replyToMessageId)
+          && await hasInteractiveTelegramTables(env.DB)
+          && await recordTelegramInteractionUpdate(env.DB, identity, updateId)) {
+        const action = handleTelegramInteraction(env, update, { identity, appBaseUrl: config.appBaseUrl }).catch(() => undefined);
+        if (ctx) ctx.waitUntil(action);
+        else await action;
+      }
+    } catch {
+      return webhookJson({ ok: false, code: 'TEMPORARY_DATABASE_FAILURE' }, { status: 503 });
+    }
+    return webhookJson({ ok: true });
+  }
+
+  const { chatId, userId } = update;
+  const command = update.text ? parseCommand(update.text, config.botUsername) : null;
   if (!command) {
     try {
       await recordTelegramIgnoredUpdate(env.DB, updateId, 'ignored_message');
@@ -167,23 +164,26 @@ export const POST: RequestHandler = async (event) => {
       return webhookJson({ ok: false, code: 'TEMPORARY_DATABASE_FAILURE' }, { status: 503 });
     }
     if (recorded) {
-      const help = buildTelegramHelpPayload(config.appBaseUrl!);
-      const ctx = event.platform?.context ?? event.platform?.ctx;
-      ctx?.waitUntil(sendBestEffort(env, chatId!, help.text, help.reply_markup));
+      ctx?.waitUntil((async () => {
+        const binding = await findTelegramBindingByChat(env.DB, chatId);
+        const help = buildTelegramHelpPayload(config.appBaseUrl!, normalizeLocale(binding?.locale));
+        await sendBestEffort(env, chatId, help.text, help.reply_markup);
+      })().catch(() => undefined));
     }
     return webhookJson({ ok: true });
   }
 
   if (command.command === 'stop') {
     let stop: { duplicate: boolean; revoked: boolean };
+    let locale: ReturnType<typeof normalizeLocale>;
     try {
-      stop = await processTelegramStopUpdate(env.DB, { updateId, telegramChatId: chatId! });
+      locale = normalizeLocale((await findTelegramBindingByChat(env.DB, chatId))?.locale);
+      stop = await processTelegramStopUpdate(env.DB, { updateId, telegramChatId: chatId });
     } catch {
       return webhookJson({ ok: false, code: 'TEMPORARY_DATABASE_FAILURE' }, { status: 503 });
     }
     if (!stop.duplicate) {
-      const ctx = event.platform?.context ?? event.platform?.ctx;
-      ctx?.waitUntil(sendBestEffort(env, chatId!, stop.revoked ? 'FlareMail Telegram 通知已停用并解除绑定。' : '当前聊天没有已绑定的 FlareMail 账号。'));
+      ctx?.waitUntil(sendBestEffort(env, chatId, createTranslator(locale)(stop.revoked ? 'telegramBot.unbound' : 'telegramBot.noBinding')));
     }
     return webhookJson({ ok: true });
   }
@@ -204,22 +204,23 @@ export const POST: RequestHandler = async (event) => {
       updateId,
       processingToken,
       challengeHash: await sha256Base64Url(challengeToken),
-      telegramUserId: userId!,
-      telegramChatId: chatId!,
-      telegramUsername: typeof message?.from?.username === 'string' ? message.from.username.slice(0, 64) : null,
-      telegramDisplayName: displayName(message?.from),
+      telegramUserId: userId,
+      telegramChatId: chatId,
+      telegramUsername: update.username,
+      telegramDisplayName: update.displayName,
       now: new Date().toISOString()
     });
   } catch {
     return webhookJson({ ok: false, code: 'TEMPORARY_DATABASE_FAILURE' }, { status: 503 });
   }
   if (outcome === 'bound') {
-    const text = '此 Telegram 私聊已识别。请回到 FlareMail 设置点击“确认绑定”，确认后再单独开启通知。';
-    const ctx = event.platform?.context ?? event.platform?.ctx;
-    ctx?.waitUntil(sendBestEffort(env, chatId!, text));
+    ctx?.waitUntil((async () => {
+      const binding = await findTelegramBindingByChat(env.DB, chatId);
+      await sendBestEffort(env, chatId, createTranslator(normalizeLocale(binding?.locale))('telegramBot.candidate'));
+    })().catch(() => undefined));
   } else if (outcome === 'invalid' || outcome === 'conflict') {
-    const ctx = event.platform?.context ?? event.platform?.ctx;
-    ctx?.waitUntil(sendBestEffort(env, chatId!, outcome === 'invalid' ? '绑定链接已过期或无效，请回到 FlareMail 设置重新生成。' : '此 Telegram 聊天已被其他工作区绑定。'));
+    const text = createTranslator('zh-CN')(outcome === 'invalid' ? 'telegramBot.invalidBinding' : 'telegramBot.conflictingBinding');
+    ctx?.waitUntil(sendBestEffort(env, chatId, text));
   }
   return webhookJson({ ok: true });
 };

@@ -412,11 +412,11 @@ do not turn a storage or schema failure into the login page.
 `GET /api/health` is a minimal public liveness endpoint and returns only
 `{ "ok": true }`; it does not read bindings or disclose deployment state.
 `GET /api/readiness` is private and requires a valid workspace session. It
-checks runtime configuration, the exact required schema version/tables, and
-reports safe cleanup-queue counts and mail-domain health metadata. It never
-returns provider credentials, zone IDs, message or address records. Failures
-return a typed safe error and correlation ID without configuration values or
-schema internals.
+checks runtime configuration and compatibility with the active schema and
+reports safe cleanup-queue counts and mail-domain health metadata. `version`
+identifies the Worker build. Use the integration-specific settings status for
+Telegram interaction availability. Failures return a typed safe error and
+correlation ID without configuration values or schema internals.
 
 ## Telegram notification API
 
@@ -426,8 +426,18 @@ They never return the Bot token or Telegram chat ID and cannot select another
 user's binding or delivery rows.
 
 - `GET /api/workspace/notifications/telegram/settings` returns global enabled
-  state, configuration/schema readiness, the current user's candidate/active
-  binding state, privacy/summary/AI-summary switches, and a small recent-delivery list.
+  state, configuration/schema readiness, `interactionSchemaReady`,
+  `webhookStatus`, the current user's candidate/active binding state and
+  switches, and a small recent-delivery list. The binding includes
+  `interactionEnabled`, `bodyEnabled`, `replyEnabled`, `organizeEnabled`,
+  `blockSenderEnabled`, and Bot `locale`.
+- `POST /api/workspace/notifications/telegram/setup` verifies the configured Bot
+  username and registers the exact Webhook with `message` and `callback_query`
+  updates when the interaction schema is ready. A compatible pre-upgrade
+  schema uses the existing `message`-only subscription. `webhookStatus`
+  records `registered` after a successful registration for the current
+  configuration, `update_required` when there is no such record, or `null`
+  when configuration or the interaction schema is unavailable.
 - `POST /api/workspace/notifications/telegram/bind` creates a 10-minute,
   one-time deep link. The token is returned only in that authenticated response
   and is stored only as a hash. An active binding must be explicitly unbound
@@ -435,15 +445,23 @@ user's binding or delivery rows.
 - `POST /api/workspace/notifications/telegram/confirm` promotes the current
   candidate to an active but disabled binding.
 - `PATCH /api/workspace/notifications/telegram/settings` accepts boolean
-  `enabled`, `privacyMode`, `summaryEnabled`, and/or `aiSummaryEnabled`. The AI
-  switch defaults off and has queue-time/current consent intersection; it also
-  requires summaries and non-private delivery. Enabling notifications requires an
-  active binding; `forwardingEnabled` and `INBOUND_NOTIFICATION_ENABLED` are
-  separate legacy controls.
+  `enabled`, `privacyMode`, `summaryEnabled`, `aiSummaryEnabled`,
+  `interactionEnabled`, `bodyEnabled`, `replyEnabled`, `organizeEnabled`, and
+  `blockSenderEnabled`. It also accepts Bot `locale` as `zh-CN` (default) or
+  `en`. All five interaction switches default to `false`. The new fields
+  require the interaction schema. Existing notification settings remain
+  available on a compatible pre-upgrade schema.
+  Effective access requires the master switch and the corresponding child
+  switch. Privacy mode suppresses mail interactions even with both switches
+  on. The AI switch defaults off and requires queue-time and current consent,
+  summaries and non-private delivery. Enabling notifications requires an
+  active binding. `forwardingEnabled` and `INBOUND_NOTIFICATION_ENABLED`
+  control the separate legacy email notification path.
 - `POST /api/workspace/notifications/telegram/test` sends only a fixed safe
   test line to the current active/enabled chat.
 - `POST /api/workspace/notifications/telegram/unbind` revokes the binding,
-  increments its authorization version, and cancels pending/not-started rows.
+  increments its authorization version and invalidates pending interactions
+  and pending notification rows that have yet to start an external request.
 - `GET /api/workspace/notifications/telegram/deliveries?limit=...&cursor=...` returns
   owner-scoped status metadata without body or attachment content. The response
   contains `deliveries`, `hasMore`, and `nextCursor` (null at the end). Limit
@@ -454,11 +472,14 @@ user's binding or delivery rows.
   manual owner-scoped retry for failed/retryable/unknown rows. The response
   carries a manual-duplicate warning for `unknown_delivery`.
 
-`POST /api/webhooks/telegram` is not a browser API. It validates
-`X-Telegram-Bot-Api-Secret-Token` before parsing or D1 access, accepts only
-private non-bot chats, and deduplicates by Telegram `update_id`. See
-[docs/TELEGRAM.md](./TELEGRAM.md) for setup, Cron and production evidence
-limits.
+`POST /api/webhooks/telegram` receives provider updates. It validates
+`X-Telegram-Bot-Api-Secret-Token` before parsing or D1 access, bounds the
+request body, checks private-chat context and deduplicates by Telegram
+`update_id`. Interactive callbacks additionally require the original Bot
+message context and a matching live binding and action. Side effects use
+separate operation guards. A callback acknowledgement only clears the
+Telegram loading state. Browser sessions and MCP keep their existing scopes.
+[Telegram setup, Cron and acceptance](./TELEGRAM.md)
 
 ## `/api/send` compatibility contract
 

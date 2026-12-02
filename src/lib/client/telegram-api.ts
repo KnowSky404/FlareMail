@@ -1,4 +1,5 @@
 import { requestJson } from './api';
+import type { TelegramSettings, TelegramSettingsPatch, TelegramWebhookStatus } from '$lib/domain/telegram-settings';
 
 export type TelegramDeliveryStatus = 'pending' | 'processing' | 'retryable' | 'sent' | 'failed' | 'unknown_delivery' | 'cancelled';
 
@@ -19,16 +20,14 @@ export interface TelegramSettingsStatus {
   globalEnabled: boolean;
   configReady: boolean;
   schemaReady: boolean;
+  interactionSchemaReady: boolean;
   botUsername: string | null;
+  webhookStatus: TelegramWebhookStatus;
   timezone: string;
   userBound: boolean;
   userEnabled: boolean;
-  binding: {
+  binding: (TelegramSettings & {
     state: 'candidate' | 'active' | 'revoked';
-    enabled: boolean;
-    privacyMode: boolean;
-    summaryEnabled: boolean;
-    aiSummaryEnabled: boolean;
     telegramUsername: string | null;
     telegramDisplayName: string;
     candidateExpiresAt: string | null;
@@ -37,7 +36,7 @@ export interface TelegramSettingsStatus {
     lastSentAt: string | null;
     lastErrorCode: string | null;
     lastErrorAt: string | null;
-  } | null;
+  }) | null;
   recentDeliveries: TelegramDeliverySummary[];
 }
 
@@ -65,8 +64,8 @@ export function setupTelegram() {
   return requestJson<TelegramSetupResult>(`${settingsPath}/setup`, { method: 'POST' });
 }
 
-export function updateTelegramSettings(input: { enabled?: boolean; privacyMode?: boolean; summaryEnabled?: boolean; aiSummaryEnabled?: boolean }) {
-  return requestJson<{ settings: { enabled: boolean; privacyMode: boolean; summaryEnabled: boolean; aiSummaryEnabled: boolean } | null }>(`${settingsPath}/settings`, {
+export function updateTelegramSettings(input: TelegramSettingsPatch) {
+  return requestJson<{ settings: TelegramSettings }>(`${settingsPath}/settings`, {
     method: 'PATCH',
     body: JSON.stringify(input)
   });

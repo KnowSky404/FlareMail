@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { resolveTelegramConfig, resolveTelegramWebhookSecret } from './config';
+import { resolveTelegramBotId, resolveTelegramConfig, resolveTelegramInteractionIdentity, resolveTelegramWebhookSecret } from './config';
 import { validateEnvironment } from '$lib/server/config/env';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 
@@ -41,6 +41,25 @@ describe('Telegram runtime configuration', () => {
   test('rejects an explicit webhook override outside Telegram token characters', () => {
     expect(validateEnvironment({ ...valid, TELEGRAM_WEBHOOK_SECRET: 'invalid webhook secret' }).errors.map(({ code }) => code))
       .toContain('invalid_telegram_webhook_secret');
+  });
+
+  test('scopes the stored interaction identity to the bot and deployment without revealing credentials', async () => {
+    const resolve = (overrides: Record<string, string> = {}) => resolveTelegramConfig({ ...valid, ...overrides } as unknown as CloudflareEnv);
+    const config = resolve();
+    const identity = await resolveTelegramInteractionIdentity(config);
+    expect(resolveTelegramBotId(config)).toBe('123456');
+    expect(identity).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(identity).not.toBe(await resolveTelegramWebhookSecret(valid as unknown as CloudflareEnv, config));
+    expect(await resolveTelegramInteractionIdentity(resolve({ APP_BASE_URL: 'http://127.0.0.1:8787/' }))).toBe(identity);
+    expect(await resolveTelegramInteractionIdentity(resolve({ APP_ENV: 'development' }))).not.toBe(identity);
+    expect(await resolveTelegramInteractionIdentity(resolve({ APP_BASE_URL: 'https://new.example.test' }))).not.toBe(identity);
+    expect(await resolveTelegramInteractionIdentity(resolve({ TELEGRAM_BOT_TOKEN: '123456:zyxwvutsrqponmlkjihgfedcba' }))).not.toBe(identity);
+    expect(await resolveTelegramInteractionIdentity(resolve({ TELEGRAM_WEBHOOK_SECRET: 'rotated-telegram-webhook-secret' }))).not.toBe(identity);
+    expect(await resolveTelegramInteractionIdentity(resolve({ TELEGRAM_ENABLED: 'false' }))).toBeNull();
+  });
+
+  test('requires a numeric bot ID before constructing a provider URL', () => {
+    expect(resolveTelegramConfig({ ...valid, TELEGRAM_BOT_TOKEN: 'unexpected:abcdefghijklmnopqrstuvwxyz' } as unknown as CloudflareEnv).ready).toBe(false);
   });
 
   test('rejects credentials, query strings, and insecure production origins', () => {

@@ -1,3 +1,4 @@
+import type { SqlWritePredicate } from './write-predicate';
 import { inboxCategorySql } from './inbox-categories';
 import type { DeliveryStatus, InboxCategoryFilter, MailboxFilter, MailboxIdentityFilter, MailboxMutationAction, MailboxMutationSection, MailSearchQuery } from '$lib/domain/mail';
 import { fromInboundMessageId, getMailThreadGroups, isInboundMessageId, parseAddressJson, parseAddressList } from '$lib/domain/mail';
@@ -214,8 +215,10 @@ function inboundMutationStatement(
   inboundId: string,
   action: MailboxMutationAction,
   timestamp: string,
-  scope: MailboxMutationSqlScope | null
+  scope: MailboxMutationSqlScope | null,
+  options: { expectedInboundVersion?: string | null; writeAuthorization?: SqlWritePredicate } = {}
 ) {
+  const { expectedInboundVersion, writeAuthorization } = options;
   const readExpression = action === 'read' ? '1' : action === 'unread' ? '0' : 'COALESCE(s.is_read, 0)';
   const starredExpression = action === 'star' ? '1' : action === 'unstar' ? '0' : 'COALESCE(s.is_starred, 0)';
   const archiveExpression = action === 'archive'
@@ -228,6 +231,15 @@ function inboundMutationStatement(
   bindings.push(timestamp, timestamp, userId, userId, inboundId);
   const scopeClause = inboundScopeSql('e', 's', scope);
   bindings.push(...scopeClause.bindings);
+  if (expectedInboundVersion !== undefined) bindings.push(expectedInboundVersion);
+  if (writeAuthorization) bindings.push(...writeAuthorization.bindings);
+  const priorFlag = {
+    read: 'AND COALESCE(s.is_read, 0) = 0',
+    unread: 'AND COALESCE(s.is_read, 0) = 1',
+    star: 'AND COALESCE(s.is_starred, 0) = 0',
+    unstar: 'AND COALESCE(s.is_starred, 0) = 1'
+  } as const;
+  const flagClause = action in priorFlag ? priorFlag[action as keyof typeof priorFlag] : '';
   return db.prepare(`
     INSERT INTO workspace_email_states (
       id, user_id, email_message_id, is_read, is_starred, archived_at, deleted_at, created_at, updated_at
@@ -237,6 +249,8 @@ function inboundMutationStatement(
     LEFT JOIN workspace_email_states AS s
       ON s.user_id = ? AND s.email_message_id = e.id
     WHERE e.owner_user_id = ? AND e.id = ? AND s.deleted_at IS NULL AND s.quarantined_at IS NULL${scopeClause.sql}
+      ${expectedInboundVersion === undefined ? '' : `AND s.updated_at IS ? ${flagClause}`}
+      ${writeAuthorization ? `AND (${writeAuthorization.sql})` : ''}
     ON CONFLICT(user_id, email_message_id) DO UPDATE SET
       is_read = excluded.is_read,
       is_starred = excluded.is_starred,
@@ -252,7 +266,8 @@ export function buildMailboxMutationStatements(
   messageIds: string[],
   action: MailboxMutationAction,
   timestamp: string,
-  scope: MailboxMutationSqlScope | null
+  scope: MailboxMutationSqlScope | null,
+  options: { expectedInboundVersion?: string | null; writeAuthorization?: SqlWritePredicate } = {}
 ): D1PreparedStatement[] {
   const { workspaceIds, inboundIds } = splitMailboxIds(messageIds);
   const statements: D1PreparedStatement[] = [];
@@ -279,7 +294,7 @@ export function buildMailboxMutationStatements(
       ${scope?.section === 'sent' && (scope.filter === 'attention' || scope.deliveryStatuses) ? 'RETURNING id' : ''}
     `).bind(...bindings));
   }
-  statements.push(...inboundIds.map((inboundId) => inboundMutationStatement(db, userId, inboundId, action, timestamp, scope)));
+  statements.push(...inboundIds.map((inboundId) => inboundMutationStatement(db, userId, inboundId, action, timestamp, scope, options)));
   return statements;
 }
 
@@ -321,11 +336,9 @@ export function insertMessage(db: D1Database, payload: ReturnType<typeof import(
 
 export async function findMessageByIdempotencyKey(db: D1Database, userId: string, idempotencyKey: string) {
   return db.prepare(`
-    SELECT id, folder, from_name, from_email, to_name, to_email, subject, preview, body, sent_at,
-      labels_json, is_read, is_starred, message_id, in_reply_to, "references", thread_key, cc, to_json, cc_json, bcc_json, idempotency_key, archived_at, body_object_id, deleted_at,
-      sender_address_id, recipient_address_id, reply_to_json, inbox_category_v2, ai_inbox_category
+    SELECT id
     FROM workspace_messages WHERE user_id = ? AND idempotency_key = ?
-  `).bind(userId, idempotencyKey).first<WorkspaceMessageRow>();
+  `).bind(userId, idempotencyKey).first<{ id: string }>();
 }
 
 export async function findOwnedWorkspaceMessage(db: D1Database, userId: string, messageId: string, options: { includeBody?: boolean; includeHtml?: boolean } = {}) {

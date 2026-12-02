@@ -9,6 +9,13 @@ import { applyResendDeliveryWebhook, getWorkspaceMessageDeliveryDetail, reconcil
 import { saveWorkspaceDraft, DraftBodyReloadRequiredError, DraftConflictError } from './draft';
 import type { WorkspaceSession } from './shared';
 import { createMailLabel, setMailMessageLabel } from '$lib/server/db/labels';
+import { toInboundMessageId } from '$lib/domain/mail';
+import { getTelegramReplyMetadata, getTelegramReplySubmission, prepareTelegramReply, sendTelegramReply, TelegramReplyError } from '$lib/server/telegram/reply';
+
+import { POST as telegramWebhook } from '../../../routes/api/webhooks/telegram/+server';
+import { saveTelegramWebhookIdentity } from '$lib/server/db/telegram';
+import { resolveTelegramConfig, resolveTelegramInteractionIdentity } from '$lib/server/telegram/config';
+import { dispatchTelegramOutbox } from '$lib/server/telegram/dispatcher';
 
 class TestStatement {
   private values: SQLQueryBindings[] = [];
@@ -28,6 +35,7 @@ class TestStatement {
 class TestD1 {
   beforePrepare?: (sql: string) => void;
   beforeBatch?: () => Promise<void>;
+  afterBatch?: () => void;
   constructor(readonly database: Database) {}
   prepare(sql: string) {
     this.beforePrepare?.(sql);
@@ -35,8 +43,10 @@ class TestD1 {
   }
   async batch(statements: D1PreparedStatement[]) {
     if (this.beforeBatch) await this.beforeBatch();
-    return this.database.transaction(() =>
+    const results = this.database.transaction(() =>
       statements.map((statement) => (statement as unknown as TestStatement).execute()))();
+    this.afterBatch?.();
+    return results;
   }
 }
 
@@ -94,6 +104,180 @@ const setup = () => {
   };
   return { database, env, session };
 };
+
+function setupTelegramReply() {
+  const fixture = setup();
+  const { database } = fixture;
+  const now = new Date().toISOString();
+  database.query(`INSERT INTO mail_domains (id, owner_user_id, domain_name, cloudflare_zone_id, worker_name, enabled,
+    resend_status, resend_sending_status, resend_checked_at)
+    VALUES ('second-domain', 'user-1', 'second.test', 'second-zone', 'flaremail', 1, 'verified', 'enabled', ?)`)
+    .run(now);
+  database.query(`INSERT INTO mail_addresses (id, owner_user_id, domain_id, email, local_part, display_name, signature,
+    receive_enabled, send_enabled, lifecycle_status, routing_state, routing_owner, is_default_sender)
+    VALUES ('alias', 'user-1', 'second-domain', 'alias@second.test', 'alias', 'Alias', '-- Alias', 1, 1, 'active', 'active', 'flaremail', 0)`)
+    .run();
+  database.query(`INSERT INTO email_messages (id, owner_user_id, "from", "to", subject, "timestamp", raw_key,
+    message_id, in_reply_to, "references", mail_domain_id, mail_address_id, recipient_status, reply_to_json, to_json, cc_json)
+    VALUES ('telegram-inbound', 'user-1', 'Display Name <sender@example.test>', 'alias@second.test', 'Re: Schedule', ?, 'synthetic.eml',
+      '<latest@example.test>', '<root@example.test>', '<root@example.test>', 'second-domain', 'alias', 'managed',
+      '[{"name":"Reply contact","email":"reply-to@example.test"}]', '[{"name":"Visible","email":"visible@example.test"}]',
+      '[{"name":"Other","email":"other@example.test"}]')`).run(now);
+  return { ...fixture, messageId: toInboundMessageId('telegram-inbound') };
+}
+
+const allowTelegramReply = async () => {};
+
+describe('Telegram reply submission', () => {
+  test('previews and submits the exact body, envelope identity and RFC reply fields once', async () => {
+    const { env, session, database, messageId } = setupTelegramReply();
+    const snapshot = await prepareTelegramReply(env, session, messageId, '  Synthetic reply.  ');
+    expect(await getTelegramReplyMetadata(env, session, messageId)).toEqual({
+      senderEmail: 'alias@second.test', recipientEmail: 'reply-to@example.test', subject: 'Re: Schedule'
+    });
+    expect(snapshot).toMatchObject({
+      body: '  Synthetic reply.  ', previewBody: 'Synthetic reply.\n\n-- Alias'
+    });
+    const gateway = new FakeOutboundGateway({ providerMessageId: 're_telegram_reply' });
+    const results = await Promise.all([
+      sendTelegramReply(env, session, messageId, snapshot, 'confirmation-1', allowTelegramReply, gateway),
+      sendTelegramReply(env, session, messageId, snapshot, 'confirmation-1', allowTelegramReply, gateway)
+    ]);
+    expect(results[0].messageId).toBe(results[1].messageId);
+    expect(gateway.sent).toHaveLength(1);
+    expect(gateway.sent[0]).toMatchObject({
+      from: 'Alias <alias@second.test>', to: ['Reply contact <reply-to@example.test>'], subject: 'Re: Schedule',
+      text: snapshot.previewBody, idempotencyKey: 'flaremail:send:user-1:telegram:confirmation-1',
+      headers: { 'In-Reply-To': '<latest@example.test>', References: '<root@example.test> <latest@example.test>' }
+    });
+    expect(gateway.sent[0].cc).toBeUndefined();
+    expect(gateway.sent[0].bcc).toBeUndefined();
+    expect(database.query('SELECT folder, thread_key FROM workspace_messages').get()).toEqual({ folder: 'sent', thread_key: 'rfc:root@example.test' });
+    expect(await getTelegramReplySubmission(env, session, 'confirmation-1')).toEqual({ state: 'submitted', messageId: results[0].messageId });
+    await applyResendDeliveryWebhook(env, 'telegram-delivered', {
+      type: 'email.delivered', created_at: new Date().toISOString(), data: { email_id: 're_telegram_reply' }
+    });
+    expect(await getTelegramReplySubmission(env, session, 'confirmation-1')).toEqual({ state: 'delivered', messageId: results[0].messageId });
+  });
+
+  test('rejects an unavailable target, a changed signature, and a disabled historical sender', async () => {
+    const { env, session, database, messageId } = setupTelegramReply();
+    const gateway = new FakeOutboundGateway();
+    const snapshot = await prepareTelegramReply(env, session, messageId, 'Synthetic reply.');
+    await expect(prepareTelegramReply(env, { ...session, userId: 'another-owner' }, messageId, 'Synthetic reply.'))
+      .rejects.toMatchObject({ code: 'message_unavailable' });
+    database.query("UPDATE mail_addresses SET signature = '-- Changed signature' WHERE id = 'alias'").run();
+    await expect(sendTelegramReply(env, session, messageId, snapshot, 'signature-change', allowTelegramReply, gateway))
+      .rejects.toMatchObject({ code: 'snapshot_changed' });
+    database.query("UPDATE mail_addresses SET send_enabled = 0 WHERE id = 'alias'").run();
+    await expect(sendTelegramReply(env, session, messageId, snapshot, 'disabled-sender', allowTelegramReply, gateway))
+      .rejects.toMatchObject({ code: 'sender_unavailable' });
+    database.query("INSERT INTO workspace_email_states (id, user_id, email_message_id, quarantined_at) VALUES ('state', 'user-1', 'telegram-inbound', ?)")
+      .run(new Date().toISOString());
+    await expect(getTelegramReplyMetadata(env, session, messageId)).rejects.toMatchObject({ code: 'message_unavailable' });
+    expect(gateway.sent).toHaveLength(0);
+    expect(database.query('SELECT COUNT(*) AS count FROM workspace_messages').get()).toEqual({ count: 0 });
+  });
+
+  test('uses the stored managed identity for plus-tag mail and rejects an unrelated envelope address', async () => {
+    const { env, session, database, messageId } = setupTelegramReply();
+    database.query('UPDATE email_messages SET "to" = ? WHERE id = ?').run('alias+notes@second.test', 'telegram-inbound');
+    expect(await getTelegramReplyMetadata(env, session, messageId)).toMatchObject({ senderEmail: 'alias@second.test' });
+    database.query('UPDATE email_messages SET "to" = ? WHERE id = ?').run('alias+notes@example.test', 'telegram-inbound');
+    await expect(getTelegramReplyMetadata(env, session, messageId)).rejects.toMatchObject({ code: 'sender_unavailable' });
+  });
+
+  test('checks revocation after the exact attempt is persisted and before entering the transport', async () => {
+    const { env, session, messageId } = setupTelegramReply();
+    const gateway = new FakeOutboundGateway();
+    const snapshot = await prepareTelegramReply(env, session, messageId, 'Synthetic reply.');
+    const assertAuthorized = async () => {
+      if (await getTelegramReplySubmission(env, session, 'revoked')) throw new TelegramReplyError('snapshot_changed');
+    };
+    await expect(sendTelegramReply(env, session, messageId, snapshot, 'revoked', assertAuthorized, gateway))
+      .rejects.toMatchObject({ code: 'snapshot_changed' });
+    expect(gateway.sent).toHaveLength(0);
+    expect(await getTelegramReplySubmission(env, session, 'revoked')).toMatchObject({ state: 'failed' });
+  });
+
+  test('reports the unavailable provider before any persisted submission exists', async () => {
+    const { env, session, messageId } = setupTelegramReply();
+    const snapshot = await prepareTelegramReply(env, session, messageId, 'Synthetic reply.');
+    const unconfigured = { ...env, OUTBOUND_PROVIDER: undefined };
+    await expect(sendTelegramReply(unconfigured, session, messageId, snapshot, 'no-provider', allowTelegramReply))
+      .rejects.toMatchObject({ code: 'submission_unavailable' });
+    expect(await getTelegramReplySubmission(env, session, 'no-provider')).toBeNull();
+  });
+
+  test('keeps the provider receipt when permission is revoked during the request', async () => {
+    const { env, session, messageId } = setupTelegramReply();
+    const gateway = new FakeOutboundGateway();
+    const snapshot = await prepareTelegramReply(env, session, messageId, 'Synthetic reply.');
+    let allowed = true;
+    const assertAuthorized = async () => {
+      if (!allowed) throw new TelegramReplyError('snapshot_changed');
+    };
+    const result = await sendTelegramReply(env, session, messageId, snapshot, 'revoked-in-flight', assertAuthorized, {
+      async send(input) {
+        expect(await getTelegramReplySubmission(env, session, 'revoked-in-flight')).toMatchObject({ state: 'submitting' });
+        allowed = false;
+        return gateway.send(input);
+      }
+    });
+    expect(result.state).toBe('submitted');
+    await expect(sendTelegramReply(env, session, messageId, snapshot, 'revoked-in-flight', assertAuthorized, gateway))
+      .rejects.toMatchObject({ code: 'snapshot_changed' });
+    expect(gateway.sent).toHaveLength(1);
+    expect(await getTelegramReplySubmission(env, session, 'revoked-in-flight')).toEqual(result);
+  });
+
+  test.each(['timeout', 'acceptance_write'] as const)('keeps the same request after %s', async (failure) => {
+    const { env, session, messageId } = setupTelegramReply();
+    const d1 = env.DB as unknown as TestD1;
+    const snapshot = await prepareTelegramReply(env, session, messageId, 'Synthetic reply.');
+    const first = new FakeOutboundGateway(failure === 'timeout'
+      ? { error: new OutboundGatewayError('timeout', 'Synthetic timeout.') }
+      : { providerMessageId: 're_accepted_before_write_failure' });
+    const result = await sendTelegramReply(env, session, messageId, snapshot, 'uncertain', allowTelegramReply, {
+      async send(input) {
+        const response = await first.send(input);
+        d1.beforePrepare = (sql) => {
+          if (!sql.includes('ON CONFLICT(message_id) DO UPDATE SET status')) return;
+          d1.beforePrepare = undefined;
+          throw new Error('Synthetic acceptance write failure.');
+        };
+        return response;
+      }
+    });
+    expect(result.state).toBe('unknown');
+    const replay = new FakeOutboundGateway({ providerMessageId: 're_accepted_before_write_failure' });
+    expect(await sendTelegramReply(env, session, messageId, snapshot, 'uncertain', allowTelegramReply, replay)).toEqual(result);
+    expect(replay.sent).toHaveLength(0);
+    await retryWorkspaceMessageDelivery(env, session, result.messageId, { gateway: replay });
+    expect(replay.sent).toEqual(first.sent);
+    expect(await getTelegramReplySubmission(env, session, 'uncertain')).toEqual({ ...result, state: 'submitted' });
+  });
+
+  test('preserves acceptance when D1 commits but the acceptance transaction acknowledgement is lost', async () => {
+    const { env, session, messageId } = setupTelegramReply();
+    const d1 = env.DB as unknown as TestD1;
+    const gateway = new FakeOutboundGateway();
+    const snapshot = await prepareTelegramReply(env, session, messageId, 'Synthetic reply.');
+    const result = await sendTelegramReply(env, session, messageId, snapshot, 'missing-d1-ack', allowTelegramReply, {
+      async send(input) {
+        const response = await gateway.send(input);
+        d1.afterBatch = () => {
+          d1.afterBatch = undefined;
+          throw new Error('Synthetic acknowledgement loss.');
+        };
+        return response;
+      }
+    });
+    expect(result.state).toBe('submitted');
+    expect(await getTelegramReplySubmission(env, session, 'missing-d1-ack')).toEqual(result);
+    expect(gateway.sent).toHaveLength(1);
+  });
+});
 
 describe('outbound workspace persistence', () => {
   test('queues early events in the acceptance transaction when inline replay fails', async () => {
@@ -1011,4 +1195,130 @@ describe('outbound workspace persistence', () => {
     expect(database.query(`SELECT state, r2_key FROM workspace_attachments WHERE id = ?`).get(attachmentId))
       .toEqual({ state: 'delete_pending', r2_key: key });
   });
+});
+
+test('verified Telegram notification, ForceReply and native Reply keep simultaneous confirmation snapshots independent', async () => {
+  const { database, env: baseEnv } = setupTelegramReply();
+  const now = new Date().toISOString();
+  database.exec(`
+    INSERT INTO workspace_owner (singleton, user_id) VALUES (1, 'user-1');
+    INSERT INTO workspace_telegram_bindings (user_id, binding_id, state, telegram_user_id, telegram_chat_id,
+      enabled, interaction_enabled, reply_enabled, locale, created_at, updated_at)
+    VALUES ('user-1', 'binding', 'active', '42', '42', 1, 1, 1, 'en', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+  `);
+  database.query(`INSERT INTO email_messages (id, owner_user_id, "from", "to", subject, "timestamp", raw_key, message_id,
+    mail_domain_id, mail_address_id, recipient_status)
+    VALUES ('other-inbound', 'user-1', 'Other <other@example.test>', 'mail@example.test', 'Other subject', ?,
+    'other-synthetic.eml', '<other@example.test>', 'domain-1', 'address-1', 'managed')`).run(now);
+  const queue = database.query(`INSERT INTO workspace_telegram_deliveries (id, owner_user_id, email_message_id, binding_id,
+    authorization_version, status, next_attempt_at, created_at, updated_at)
+    VALUES (?, 'user-1', ?, 'binding', 1, 'pending', ?, ?, ?)`);
+  queue.run('d1', 'telegram-inbound', now, now, now);
+  queue.run('d2', 'other-inbound', now, now, now);
+  const secret = 'synthetic-telegram-secret';
+  const env = {
+    ...baseEnv, TELEGRAM_ENABLED: 'true', TELEGRAM_BOT_TOKEN: '123456:abcdefghijklmnopqrstuvwxyz',
+    TELEGRAM_WEBHOOK_SECRET: secret, TELEGRAM_BOT_USERNAME: 'flaremail_bot', APP_BASE_URL: 'http://127.0.0.1:8787',
+    OUTBOUND_PROVIDER: 'resend', RESEND_API_KEY: 're_synthetic_key'
+  };
+  const identity = await resolveTelegramInteractionIdentity(resolveTelegramConfig(env));
+  expect(identity).not.toBeNull();
+  await saveTelegramWebhookIdentity(env.DB, 'user-1', identity!);
+
+  type Payload = { text?: string; message_id?: number; reply_markup?: {
+    force_reply?: boolean; inline_keyboard?: Array<Array<{ text: string; callback_data?: string }>>;
+  } };
+  type Shown = { id: number; payload: Payload };
+  const shown: Shown[] = [];
+  const submissions: { body: Record<string, unknown>; key: string | null }[] = [];
+  let nextMessageId = 500;
+  let failForceReply = false;
+  const originalFetch = globalThis.fetch;
+  const mock = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'api.resend.com' && url.pathname === '/emails') {
+      submissions.push({ body: JSON.parse(String(init?.body)), key: new Headers(init?.headers).get('idempotency-key') });
+      return Response.json({ id: `re_mock_${submissions.length}` });
+    }
+    if (url.hostname !== 'api.telegram.org') throw new Error('Unexpected transport');
+    const method = url.pathname.split('/').at(-1);
+    const payload = JSON.parse(String(init?.body)) as Payload;
+    if (method === 'sendMessage' && payload.reply_markup?.force_reply && failForceReply) {
+      failForceReply = false;
+      return Response.json({ ok: false, error_code: 500 }, { status: 500 });
+    }
+    if (method === 'answerCallbackQuery') return Response.json({ ok: true, result: true });
+    const id = method === 'sendMessage' ? nextMessageId++ : Number(payload.message_id);
+    if (method === 'sendMessage' || method === 'editMessageText') shown.push({ id, payload });
+    return Response.json({ ok: true, result: { message_id: id } });
+  };
+  globalThis.fetch = mock as typeof fetch;
+  const privateChat = { id: 42, type: 'private' };
+  const user = { id: 42, is_bot: false };
+  const botMessage = (messageId: number) => ({
+    message_id: messageId, date: 1_700_000_000, chat: privateChat, from: { id: 123456, is_bot: true }
+  });
+  async function receive(update: Record<string, unknown>) {
+    const response = await telegramWebhook({
+      request: new Request('http://127.0.0.1:8787/api/webhooks/telegram', {
+        method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret }, body: JSON.stringify(update)
+      }),
+      platform: { env }
+    } as unknown as Parameters<typeof telegramWebhook>[0]);
+    expect(response.status).toBe(200);
+  }
+  const click = (updateId: number, message: Shown, label: string) => {
+    const data = message.payload.reply_markup?.inline_keyboard?.flat().find((button) => button.text === label)?.callback_data;
+    expect(data).toBeString();
+    return receive({ update_id: updateId, callback_query: { id: `cb${updateId}`, from: user, data, message: botMessage(message.id) } });
+  };
+  const reply = (updateId: number, target: Shown, text: string) => receive({ update_id: updateId,
+    message: { message_id: updateId, from: user, chat: privateChat, reply_to_message: botMessage(target.id), text }
+  });
+
+  try {
+    expect((await dispatchTelegramOutbox(env, { fetchImpl: mock, limit: 1 })).sent).toBe(1);
+    expect((await dispatchTelegramOutbox(env, { fetchImpl: mock, limit: 1, now: () => Date.now() + 2000 })).sent).toBe(1);
+    const [first, second] = shown;
+    await click(601, first, 'Quick reply');
+    const firstPrompt = shown.at(-1)!;
+    expect(firstPrompt.payload.reply_markup?.force_reply).toBe(true);
+    expect(firstPrompt.payload.text).toContain('alias@second.test');
+    await reply(602, second, 'Second synthetic reply.');
+    const secondPreview = shown.at(-1)!;
+    expect(secondPreview.payload.text).toContain('mail@example.test');
+    await reply(603, firstPrompt, '/start is literal reply text.');
+    const oldPreview = shown.at(-1)!;
+    expect(oldPreview.payload.text).toContain('reply-to@example.test');
+    expect(oldPreview.payload.text).toContain('/start is literal reply text.');
+    expect(submissions).toHaveLength(0);
+
+    failForceReply = true;
+    await click(604, oldPreview, 'Continue editing');
+    await click(605, oldPreview, 'Confirm send');
+    expect(submissions).toHaveLength(0);
+    await click(610, oldPreview, 'Continue editing');
+    const editPrompt = shown.findLast(({ payload }) => payload.reply_markup?.force_reply)!;
+    expect(editPrompt.id).not.toBe(firstPrompt.id);
+    expect(editPrompt.payload.text).toContain('/start is literal reply text.');
+    await reply(606, editPrompt, 'Edited synthetic reply.');
+    const newPreview = shown.at(-1)!;
+    await Promise.all([click(607, newPreview, 'Confirm send'), click(608, newPreview, 'Confirm send'), click(607, newPreview, 'Confirm send')]);
+    await click(609, secondPreview, 'Confirm send');
+
+    expect(submissions).toHaveLength(2);
+    expect(submissions[0]).toMatchObject({ body: {
+      from: 'Alias <alias@second.test>', to: ['Reply contact <reply-to@example.test>'], subject: 'Re: Schedule',
+      text: 'Edited synthetic reply.\n\n-- Alias',
+      headers: { 'In-Reply-To': '<latest@example.test>', References: '<root@example.test> <latest@example.test>' }
+    } });
+    expect(submissions[0]?.key).toStartWith('flaremail:send:user-1:telegram:');
+    expect(submissions[1]?.body).toMatchObject({ to: ['Other <other@example.test>'], text: 'Second synthetic reply.\n\n-- Owner' });
+    expect(database.query("SELECT folder FROM workspace_messages ORDER BY id").all()).toEqual([{ folder: 'sent' }, { folder: 'sent' }]);
+    expect(shown.some(({ payload }) => payload.text?.includes('Resend accepted the submission'))).toBe(true);
+    expect(shown.some(({ payload }) => payload.text === 'Delivered.')).toBe(false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    database.close();
+  }
 });

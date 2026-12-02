@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import type { TelegramSettings, TelegramSettingsPatch, TelegramWebhookStatus } from '../../src/lib/domain/telegram-settings';
 import { test, expect, login, openFolder, selectSettings, assertNoConsoleErrors, assertNoHorizontalOverflow, E2E_USERNAME, E2E_PASSWORD } from './fixtures';
 
 async function expandQuarantine(page: Page) {
@@ -317,7 +318,9 @@ test('Telegram history pages independently and keeps binding links while the hid
     let data: unknown;
     if (url.pathname.endsWith('/settings')) {
       settingsReads++;
-      data = { globalEnabled: true, configReady: true, schemaReady: true, botUsername: 'synthetic_bot', timezone: 'UTC', userBound: false, userEnabled: false, binding: null, recentDeliveries: [] };
+      data = { globalEnabled: true, configReady: true, schemaReady: true, interactionSchemaReady: true,
+        webhookStatus: 'update_required', botUsername: 'synthetic_bot', timezone: 'UTC', userBound: false,
+        userEnabled: false, binding: null, recentDeliveries: [] };
     } else if (url.pathname.endsWith('/deliveries')) {
       const second = url.searchParams.has('cursor');
       data = { deliveries: second ? deliveries.slice(20) : deliveries.slice(0, 20), hasMore: !second, nextCursor: second ? null : 'synthetic-next' };
@@ -331,6 +334,8 @@ test('Telegram history pages independently and keeps binding links while the hid
   expect(settingsReads).toBe(0);
   await tabs.getByRole('tab', { name: 'Telegram 通知', exact: true }).click();
   const panel = page.getByRole('tabpanel');
+  await panel.getByRole('button', { name: '邮件交互', exact: true }).click();
+  await expect(panel.getByText('绑定 Telegram 账户后可配置邮件交互。')).toBeVisible();
   const history = panel.getByRole('button', { name: '最近通知', exact: true });
   await expect(history).toHaveAttribute('aria-expanded', 'false');
   await history.click();
@@ -354,6 +359,120 @@ test('Telegram history pages independently and keeps binding links while the hid
   await assertNoHorizontalOverflow(page);
   await page.screenshot({ path: join(tmpdir(), `flaremail-telegram-pages-${testInfo.project.name}.png`), fullPage: false });
   await assertNoConsoleErrors(consoleErrors);
+});
+
+test('Telegram interaction permissions opt in independently and survive reload', async ({ page, consoleErrors }, testInfo) => {
+  await login(page);
+  await page.evaluate(() => localStorage.setItem('flaremail-theme', 'light'));
+  const settings: TelegramSettings = {
+    enabled: true, privacyMode: false, summaryEnabled: true, aiSummaryEnabled: false,
+    interactionEnabled: false, bodyEnabled: false, replyEnabled: false, organizeEnabled: false,
+    blockSenderEnabled: false, locale: 'zh-CN'
+  };
+  let webhookStatus: TelegramWebhookStatus = 'update_required';
+  const patches: TelegramSettingsPatch[] = [];
+  let failReply = true;
+  let firstRead = true;
+  let releaseFirstRead = () => {};
+  const pendingRead = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+  await page.route('**/api/workspace/notifications/telegram/**', async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith('/settings') && route.request().method() === 'PATCH') {
+      const patch = route.request().postDataJSON() as TelegramSettingsPatch;
+      patches.push(patch);
+      if (patch.replyEnabled && failReply) {
+        failReply = false;
+        return route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_OFFLINE', message: 'Synthetic failure' } } });
+      }
+      Object.assign(settings, patch);
+      return route.fulfill({ json: { ok: true, data: { settings } } });
+    }
+    if (pathname.endsWith('/settings')) {
+      if (firstRead) {
+        firstRead = false;
+        await pendingRead;
+        return route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_OFFLINE', message: 'Synthetic failure' } } });
+      }
+      return route.fulfill({ json: { ok: true, data: {
+        globalEnabled: true, configReady: true, schemaReady: true, interactionSchemaReady: true,
+        botUsername: 'synthetic_bot', timezone: 'UTC', userBound: true, userEnabled: settings.enabled,
+        webhookStatus, recentDeliveries: [], binding: {
+          ...settings, state: 'active', telegramUsername: 'synthetic_user', telegramDisplayName: 'Synthetic Telegram user',
+          candidateExpiresAt: null, boundAt: null, confirmedAt: null, lastSentAt: null, lastErrorCode: null, lastErrorAt: null
+        }
+      } } });
+    }
+    if (pathname.endsWith('/setup')) {
+      webhookStatus = 'registered';
+      return route.fulfill({ json: { ok: true, data: { connected: true, botUsername: 'synthetic_bot', webhookPath: '/api/webhooks/telegram' } } });
+    }
+    expect(pathname).toMatch(/\/deliveries$/u);
+    return route.fulfill({ json: { ok: true, data: { deliveries: [], hasMore: false, nextCursor: null } } });
+  });
+
+  await page.goto('/?folder=settings&tab=telegram', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  const panel = page.getByRole('tabpanel');
+  try {
+    await expect(panel.getByRole('status')).toContainText('正在读取 Telegram 通知状态');
+  } finally {
+    releaseFirstRead();
+  }
+  await expect(panel.getByRole('alert')).toContainText('操作失败（TEST_OFFLINE）');
+  await panel.getByRole('button', { name: '刷新状态', exact: true }).press('Enter');
+  await expect(panel).toContainText('更新 Webhook 以接收邮件按钮回调');
+  await panel.getByRole('button', { name: '连接 / 更新 Webhook' }).press('Enter');
+  await expect(panel).toContainText('本部署已注册');
+  await panel.getByRole('button', { name: '邮件交互', exact: true }).press('Enter');
+  await expect(panel).toContainText('端到端加密');
+  const master = panel.getByRole('switch', { name: '启用邮件交互' });
+  const fullBody = panel.getByRole('switch', { name: '允许查看全文' });
+  const reply = panel.getByRole('switch', { name: '允许快捷回复' });
+  await expect(master).toHaveAttribute('aria-checked', 'false');
+  await expect(fullBody).toBeDisabled();
+  await master.press('Space');
+  await expect(master).toHaveAttribute('aria-checked', 'true');
+  await expect(fullBody).toBeEnabled();
+  await fullBody.press('Space');
+  await expect(fullBody).toHaveAttribute('aria-checked', 'true');
+  await expect(reply).toHaveAttribute('aria-checked', 'false');
+  await reply.press('Space');
+  await expect(panel.getByRole('alert')).toContainText('操作失败（TEST_OFFLINE）');
+  await expect(reply).toHaveAttribute('aria-checked', 'false');
+  await panel.getByRole('combobox', { name: '机器人语言' }).selectOption('en');
+  await expect(panel.getByRole('combobox', { name: '机器人语言' })).toHaveValue('en');
+  await panel.getByRole('button', { name: '通知选项' }).click();
+  await panel.getByRole('switch', { name: '隐私模式' }).click();
+  await expect(panel).toContainText('邮件交互暂停');
+  await expect(fullBody).toBeDisabled();
+  await expect(master).toHaveAttribute('aria-checked', 'true');
+  expect(patches).toEqual([{ interactionEnabled: true }, { bodyEnabled: true }, { replyEnabled: true }, { locale: 'en' }, { privacyMode: true }]);
+  await assertNoHorizontalOverflow(page);
+  expect((await new AxeBuilder({ page }).include('#settings-panel-telegram').analyze()).violations).toEqual([]);
+
+  await page.evaluate(() => {
+    localStorage.setItem('flaremail-locale', 'en');
+    localStorage.setItem('flaremail-theme', 'dark');
+    document.cookie = 'flaremail-locale=en; Path=/';
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await panel.getByRole('button', { name: 'Mail interaction', exact: true }).press('Enter');
+  await expect(panel.getByRole('switch', { name: 'Enable mail interaction' })).toHaveAttribute('aria-checked', 'true');
+  const persistedBody = panel.getByRole('switch', { name: 'Allow viewing full messages' });
+  await expect(persistedBody).toHaveAttribute('aria-checked', 'true');
+  await expect(persistedBody).toBeDisabled();
+  await expect(panel.getByRole('combobox', { name: 'Bot language' })).toHaveValue('en');
+  await expect(panel).toContainText('Mail interaction is paused.');
+  await assertNoHorizontalOverflow(page);
+  expect((await new AxeBuilder({ page }).include('#settings-panel-telegram').analyze()).violations).toEqual([]);
+  const closeNotice = page.getByRole('button', { name: 'Close notification', exact: true }).last();
+  if (await closeNotice.isVisible()) await closeNotice.click();
+  await panel.locator('section').filter({ has: page.getByRole('switch', { name: 'Allow viewing full messages' }) }).screenshot({
+    path: join(tmpdir(), `flaremail-telegram-interaction-${testInfo.project.name}.png`)
+  });
+  await assertNoConsoleErrors(consoleErrors.filter((entry) => !/^Failed to load resource: the server responded with a status of 503/u.test(entry)));
 });
 
 test('domain and address tables paginate complete collections and reset pagination when filtered', async ({ page, consoleErrors }, testInfo) => {

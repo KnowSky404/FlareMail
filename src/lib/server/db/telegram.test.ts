@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import {
   listTelegramDeliveryPage,
@@ -13,6 +13,10 @@ import {
   createTelegramChallenge,
   findTelegramBinding,
   hasTelegramTables,
+  hasInteractiveTelegramTables,
+  readTelegramWebhookIdentity,
+  saveTelegramWebhookIdentity,
+  revokeTelegramBinding,
   insertTelegramDeliveryIfEligible,
   markTelegramExternalStarted,
   markTelegramSent,
@@ -20,6 +24,11 @@ import {
   updateTelegramSettings
 } from './telegram';
 import { FLAREMAIL_SCHEMA_VERSION } from './schema-version';
+import {
+  attachTelegramInteractionMessage, claimTelegramInteraction, cleanupTelegramInteractions,
+  createTelegramInteraction, finishTelegramInteraction, getTelegramInteraction, getTelegramReplyDelivery,
+  getTelegramReplyPrompt, isTelegramInteractionAuthorized, telegramInteractionScope
+} from './telegram-interactions';
 
 class SqliteStatement {
   private values: unknown[] = [];
@@ -42,11 +51,19 @@ class SqliteD1 {
   }
 }
 
-function database() {
+function database(legacy = false) {
   const db = new Database(':memory:');
-  db.exec(readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8'));
-  db.query(`INSERT INTO workspace_schema_metadata (schema_name, schema_version, updated_at)
-    VALUES ('flaremail', ?, '2026-09-09T00:00:00.000Z')`).run(FLAREMAIL_SCHEMA_VERSION);
+  if (legacy) {
+    const directory = new URL('../../../../migrations/', import.meta.url);
+    for (const file of readdirSync(directory).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort()) {
+      if (file === '0044_telegram_interactive_mail.sql') break;
+      db.exec(readFileSync(new URL(file, directory), 'utf8'));
+    }
+  } else {
+    db.exec(readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8'));
+    db.query(`INSERT INTO workspace_schema_metadata (schema_name, schema_version, updated_at)
+      VALUES ('flaremail', ?, '2026-09-09T00:00:00.000Z')`).run(FLAREMAIL_SCHEMA_VERSION);
+  }
   db.query(`INSERT INTO workspace_users (id, login_email, name, role, email, company, location, timezone, forwarding_enabled, signature, incoming_sequence)
     VALUES ('user-1', 'owner@example.test', 'Owner', 'Owner', 'profile@example.test', '', '', 'UTC', 0, '', 0)`).run();
   return { db, d1: new SqliteD1(db) };
@@ -56,6 +73,10 @@ describe('Telegram D1 state', () => {
   test('fails closed until the exact Telegram schema and current migration metadata are present', async () => {
     const { db, d1 } = database();
     expect(await hasTelegramTables(d1 as unknown as D1Database)).toBe(true);
+    expect(await hasInteractiveTelegramTables(d1 as unknown as D1Database)).toBe(true);
+    db.query(`UPDATE workspace_schema_metadata SET schema_version = 43 WHERE schema_name = 'flaremail'`).run();
+    expect(await hasTelegramTables(d1 as unknown as D1Database)).toBe(true);
+    expect(await hasInteractiveTelegramTables(d1 as unknown as D1Database)).toBe(false);
     db.query(`UPDATE workspace_schema_metadata SET schema_version = 28 WHERE schema_name = 'flaremail'`).run();
     expect(await hasTelegramTables(d1 as unknown as D1Database)).toBe(false);
     db.query(`UPDATE workspace_schema_metadata SET schema_version = ? WHERE schema_name = 'flaremail'`).run(FLAREMAIL_SCHEMA_VERSION + 1);
@@ -392,4 +413,236 @@ test('concurrent partial settings preserve notification disablement and cancel o
     .toEqual({ enabled: 0, privacy_mode: 1, ai_summary_enabled: 1 });
   expect(db.query('SELECT id, status FROM workspace_telegram_deliveries ORDER BY id').all())
     .toEqual([{ id: 'pending', status: 'cancelled' }, { id: 'started', status: 'processing' }]);
+});
+
+function interactiveDatabase() {
+  const { db, d1 } = database();
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    INSERT INTO workspace_telegram_bindings
+      (user_id, binding_id, state, telegram_user_id, telegram_chat_id, enabled, interaction_enabled, reply_enabled, created_at, updated_at)
+    VALUES ('user-1', 'binding', 'active', '42', '42', 1, 1, 1, 'now', 'now');
+    INSERT INTO email_messages (id, owner_user_id, "from", "to", timestamp, raw_key, recipient_status)
+    VALUES ('mail', 'user-1', 'sender@example.test', 'owner@example.test', 'now', '', 'managed');
+    INSERT INTO workspace_telegram_deliveries
+      (id, owner_user_id, email_message_id, binding_id, authorization_version, status, claim_token, next_attempt_at, created_at, updated_at)
+    VALUES ('delivery', 'user-1', 'mail', 'binding', 1, 'processing', 'claim', 'now', 'now', 'now');
+    INSERT INTO workspace_telegram_interactions
+      (id, owner_user_id, email_message_id, binding_id, authorization_version, interaction_version, bot_identity,
+        telegram_user_id, telegram_chat_id, delivery_id, kind, state, payload, selected_slot, created_at, expires_at, updated_at)
+    VALUES ('menu', 'user-1', 'mail', 'binding', 1, 1, 'bot', '42', '42', 'delivery', 'menu',
+        'waiting_confirmation', '{}', NULL, 'now', 'later', 'now'),
+      ('reply', 'user-1', 'mail', 'binding', 1, 1, 'bot', '42', '42', NULL, 'reply_confirm',
+        'executing', '{"body":"Synthetic reply"}', 0, 'now', 'later', 'now');
+  `);
+  return { db, d1: d1 as unknown as D1Database };
+}
+
+test('finalizes an interactive notification and message link together under the claimed delivery', async () => {
+  const { db, d1 } = interactiveDatabase();
+  const input = {
+    deliveryId: 'delivery', claimToken: 'claim', messageId: '100', botIdentity: 'bot', interactionVersion: 1, interactionId: 'menu'
+  };
+  await expect(markTelegramSent(d1, { ...input, claimToken: 'wrong' })).rejects.toThrow('TELEGRAM_DELIVERY_FINALIZE_FAILED');
+  expect(db.query(`SELECT telegram_message_id FROM workspace_telegram_interactions WHERE id = 'menu'`).get())
+    .toEqual({ telegram_message_id: null });
+  await markTelegramSent(d1, input);
+  expect(db.query(`SELECT status, telegram_message_id, bot_identity, interaction_version FROM workspace_telegram_deliveries`).get())
+    .toEqual({ status: 'sent', telegram_message_id: '100', bot_identity: 'bot', interaction_version: 1 });
+  expect(db.query(`SELECT telegram_message_id FROM workspace_telegram_interactions WHERE id = 'menu'`).get())
+    .toEqual({ telegram_message_id: '100' });
+});
+
+test('revokes and clears pending actions atomically while preserving an executing submission for reconciliation', async () => {
+  const { db, d1 } = interactiveDatabase();
+  expect(await updateTelegramSettings(d1, 'user-1', { bindingId: 'binding', authorizationVersion: 1, privacyMode: true }))
+    .toMatchObject({ interaction_version: 2, privacy_mode: 1, authorization_version: 1 });
+  expect(db.query(`SELECT state, payload FROM workspace_telegram_interactions ORDER BY id`).all())
+    .toEqual([{ state: 'cancelled', payload: null }, { state: 'executing', payload: '{"body":"Synthetic reply"}' }]);
+  expect(await revokeTelegramBinding(d1, 'user-1')).toBe(true);
+  expect(await findTelegramBinding(d1, 'user-1'))
+    .toMatchObject({ interaction_enabled: 0, reply_enabled: 0, interaction_version: 3, authorization_version: 2 });
+  db.query(`UPDATE workspace_telegram_bindings SET state = 'active', telegram_user_id = '44', telegram_chat_id = '44'`).run();
+  expect(await updateTelegramSettings(d1, 'user-1', { bindingId: 'binding', authorizationVersion: 1, replyEnabled: true }))
+    .toBeNull();
+  expect(await findTelegramBinding(d1, 'user-1')).toMatchObject({ reply_enabled: 0, telegram_chat_id: '44' });
+});
+
+test('webhook setup persists an installation marker and changing it invalidates older authorization', async () => {
+  const { db, d1 } = interactiveDatabase();
+  expect(await readTelegramWebhookIdentity(d1, 'user-1')).toBeNull();
+  await saveTelegramWebhookIdentity(d1, 'user-1', 'bot');
+  await saveTelegramWebhookIdentity(d1, 'user-1', 'bot');
+  expect(await findTelegramBinding(d1, 'user-1')).toMatchObject({ interaction_version: 1 });
+  await saveTelegramWebhookIdentity(d1, 'user-1', 'new-bot');
+  expect(await readTelegramWebhookIdentity(d1, 'user-1')).toBe('new-bot');
+  expect(await findTelegramBinding(d1, 'user-1')).toMatchObject({ interaction_version: 2, reply_enabled: 1 });
+  expect(db.query(`SELECT state, payload FROM workspace_telegram_interactions WHERE id = 'menu'`).get())
+    .toEqual({ state: 'cancelled', payload: null });
+  db.query(`DELETE FROM workspace_users WHERE id = 'user-1'`).run();
+  expect(await readTelegramWebhookIdentity(d1, 'user-1')).toBeNull();
+  expect(db.query('SELECT id FROM workspace_telegram_interactions').all()).toEqual([]);
+});
+
+test('interactive readiness rejects a missing revocation trigger without disabling legacy notifications', async () => {
+  const { db, d1 } = interactiveDatabase();
+  db.exec('DROP TRIGGER workspace_telegram_cancel_revoked_interactions');
+  expect(await hasInteractiveTelegramTables(d1)).toBe(false);
+  expect(await hasTelegramTables(d1)).toBe(true);
+});
+
+test('cascades state on message deletion and rejects ambiguous prompt reply targets', () => {
+  const { db } = interactiveDatabase();
+  const insertPrompt = db.query(`INSERT INTO workspace_telegram_interactions
+    (id, owner_user_id, email_message_id, binding_id, authorization_version, interaction_version, bot_identity,
+      telegram_user_id, telegram_chat_id, telegram_message_id, kind, state, created_at, expires_at, updated_at)
+    VALUES (?, 'user-1', 'mail', 'binding', 1, 1, ?, '42', '42', '77', 'reply_input', 'waiting_input', 'now', 'later', 'now')`);
+  insertPrompt.run('first', 'bot');
+  expect(() => insertPrompt.run('duplicate', 'bot')).toThrow();
+  insertPrompt.run('other-bot', 'bot-2');
+  db.query('DELETE FROM email_messages WHERE id = ?').run('mail');
+  expect(db.query('SELECT id FROM workspace_telegram_interactions').all()).toEqual([]);
+});
+
+test('schema 43 supports notification settings and the existing queue before applying 0044', async () => {
+  const { db, d1: fixture } = database(true);
+  const d1 = fixture as unknown as D1Database;
+  db.exec(`
+    INSERT INTO workspace_telegram_bindings
+      (user_id, binding_id, state, telegram_user_id, telegram_chat_id, enabled, created_at, updated_at)
+    VALUES ('user-1', 'binding', 'active', '42', '42', 1, 'now', 'now');
+    INSERT INTO email_messages (id, owner_user_id, "from", "to", timestamp, raw_key, recipient_status)
+    VALUES ('mail', 'user-1', 'sender@example.test', 'owner@example.test', 'now', '', 'managed');
+  `);
+  expect(await hasTelegramTables(d1)).toBe(true);
+  expect(await hasInteractiveTelegramTables(d1)).toBe(false);
+  expect(await updateTelegramSettings(d1, 'user-1', { summaryEnabled: true })).toMatchObject({ summary_enabled: 1 });
+  await fixture.batch([insertTelegramDeliveryIfEligible(d1, {
+    deliveryId: 'delivery', ownerUserId: 'user-1', emailMessageId: 'mail', nextAttemptAt: '2026-12-01', now: '2026-12-01'
+  })]);
+  const claim = await claimTelegramDelivery(d1, '2026-12-01', '2026-12-02');
+  expect(claim).toMatchObject({ id: 'delivery', summary_enabled: 1 });
+  if (!claim) throw new Error('Expected a legacy notification claim');
+  await markTelegramSent(d1, { deliveryId: claim.id, claimToken: claim.claim_token, messageId: '100' });
+  expect(db.query('SELECT status, telegram_message_id FROM workspace_telegram_deliveries').get())
+    .toEqual({ status: 'sent', telegram_message_id: '100' });
+});
+
+test('a scoped prompt matches its exact message and only one claimant can consume it', async () => {
+  const { db, d1 } = interactiveDatabase();
+  db.exec(`
+    INSERT INTO workspace_owner (singleton, user_id) VALUES (1, 'user-1');
+    INSERT INTO email_messages (id, owner_user_id, "from", "to", timestamp, raw_key, recipient_status)
+    VALUES ('other-mail', 'other-owner', 'sender@example.test', 'other@example.test', 'now', '', 'managed');
+  `);
+  await saveTelegramWebhookIdentity(d1, 'user-1', 'bot');
+  const binding = await findTelegramBinding(d1, 'user-1');
+  if (!binding) throw new Error('Expected test binding');
+  const scope = telegramInteractionScope(binding, 'bot');
+  if (!scope) throw new Error('Expected interaction scope');
+  expect(await isTelegramInteractionAuthorized(d1, scope, 'reply')).toBe(true);
+  expect(await isTelegramInteractionAuthorized(d1, { ...scope, botIdentity: 'another' }, 'reply')).toBe(false);
+  expect(await isTelegramInteractionAuthorized(d1, { ...scope, chatId: '44' }, 'reply')).toBe(false);
+  expect(await isTelegramInteractionAuthorized(d1, scope, 'body')).toBe(false);
+  expect(await createTelegramInteraction(d1, scope, { emailId: 'other-mail', kind: 'reply_input' })).toBeNull();
+
+  const id = await createTelegramInteraction(d1, scope, { emailId: 'mail', kind: 'reply_input', payload: { draft: 'Synthetic' } });
+  if (!id) throw new Error('Expected persisted input');
+  await attachTelegramInteractionMessage(d1, id, '61');
+  expect(await getTelegramReplyPrompt(d1, scope, '60')).toBeNull();
+  expect(await getTelegramInteraction(d1, { ...scope, userId: '44' }, id, '61')).toBeNull();
+  const prompt = await getTelegramReplyPrompt(d1, scope, '61');
+  if (!prompt) throw new Error('Expected the exact scoped input');
+  expect(prompt).toMatchObject({ id, state: 'waiting_input', email_message_id: 'mail' });
+  expect(await Promise.all([
+    claimTelegramInteraction(d1, scope, prompt, null, 'reply'),
+    claimTelegramInteraction(d1, scope, prompt, null, 'reply')
+  ])).toEqual([true, false]);
+  await finishTelegramInteraction(d1, id, 'completed');
+  expect(await getTelegramInteraction(d1, scope, id, '61')).toMatchObject({ state: 'completed', payload: null });
+});
+
+test('stale executions retain an unknown snapshot briefly, while expiry removes awaiting input', async () => {
+  const { db, d1 } = interactiveDatabase();
+  db.exec(`
+    INSERT INTO workspace_telegram_interactions
+      (id, owner_user_id, email_message_id, binding_id, authorization_version, interaction_version, bot_identity,
+        telegram_user_id, telegram_chat_id, kind, state, payload, selected_slot, created_at, expires_at, updated_at)
+    SELECT 'edit', owner_user_id, email_message_id, binding_id, authorization_version, interaction_version, bot_identity,
+      telegram_user_id, telegram_chat_id, kind, state, payload, 1, created_at, expires_at, updated_at
+    FROM workspace_telegram_interactions WHERE id = 'reply';
+    UPDATE workspace_telegram_interactions
+    SET updated_at = '2026-12-01T00:00:00.000Z', expires_at = '2026-12-01T00:30:00.000Z';
+  `);
+  await cleanupTelegramInteractions(d1, '2026-12-01T01:00:00.000Z');
+  expect(db.query('SELECT id, state, payload FROM workspace_telegram_interactions ORDER BY id').all()).toEqual([
+    { id: 'edit', state: 'unknown', payload: null },
+    { id: 'menu', state: 'expired', payload: null },
+    { id: 'reply', state: 'unknown', payload: '{"body":"Synthetic reply"}' }
+  ]);
+  await cleanupTelegramInteractions(d1, '2026-12-02T02:00:00.000Z');
+  expect(db.query('SELECT id FROM workspace_telegram_interactions').all()).toEqual([]);
+});
+
+test('an interrupted edit can reopen or cancel until expiry but cannot send the old snapshot', async () => {
+  const { db, d1 } = interactiveDatabase();
+  db.exec("INSERT INTO workspace_owner (singleton, user_id) VALUES (1, 'user-1')");
+  await saveTelegramWebhookIdentity(d1, 'user-1', 'bot');
+  const now = Date.now();
+  const expiresAt = new Date(now + 60_000).toISOString();
+  db.query(`UPDATE workspace_telegram_interactions
+    SET selected_slot = 1, telegram_message_id = '303', updated_at = ?, expires_at = ? WHERE id = 'reply'`)
+    .run(new Date(now - 180_000).toISOString(), expiresAt);
+  const binding = await findTelegramBinding(d1, 'user-1');
+  const scope = binding && telegramInteractionScope(binding, 'bot');
+  if (!scope) throw new Error('Expected interaction scope');
+  await cleanupTelegramInteractions(d1, new Date(now).toISOString());
+  const row = await getTelegramInteraction(d1, scope, 'reply', '303');
+  expect(row).toMatchObject({ state: 'failed', expires_at: expiresAt, payload: '{"body":"Synthetic reply"}' });
+  expect(await claimTelegramInteraction(d1, scope, row!, 0, 'reply')).toBe(false);
+  expect(await claimTelegramInteraction(d1, scope, row!, 2, 'reply')).toBe(true);
+});
+
+test('notification replies reject stale telegram message links across authorization revisions', async () => {
+  const { db, d1 } = interactiveDatabase();
+  db.exec("INSERT INTO workspace_owner (singleton, user_id) VALUES (1, 'user-1')");
+  await saveTelegramWebhookIdentity(d1, 'user-1', 'bot');
+  await markTelegramSent(d1, { deliveryId: 'delivery', claimToken: 'claim', messageId: '101', botIdentity: 'bot', interactionVersion: 1 });
+  const binding = await findTelegramBinding(d1, 'user-1');
+  if (!binding) throw new Error('Expected the receipt binding');
+  const scope = telegramInteractionScope(binding, 'bot');
+  if (!scope) throw new Error('Expected the receipt scope');
+  expect(await getTelegramReplyDelivery(d1, scope, '101')).toBe('mail');
+  expect(await getTelegramReplyDelivery(d1, { ...scope, interactionVersion: 2 }, '101')).toBeNull();
+  expect(await getTelegramReplyDelivery(d1, { ...scope, botIdentity: 'another' }, '101')).toBeNull();
+  expect(await getTelegramReplyDelivery(d1, { ...scope, ownerId: 'other-owner' }, '101')).toBeNull();
+  const updated = await updateTelegramSettings(d1, 'user-1', { replyEnabled: false });
+  expect(updated).toMatchObject({ interaction_version: 2 });
+  expect(await isTelegramInteractionAuthorized(d1, scope, 'reply')).toBe(false);
+});
+
+test('the final external-start gate reads the current interaction revision with the delivery claim', async () => {
+  const { db, d1 } = interactiveDatabase();
+  db.exec("UPDATE workspace_telegram_deliveries SET lease_expires_at = '2026-12-02T00:00:00.000Z'");
+  await updateTelegramSettings(d1, 'user-1', { replyEnabled: false });
+  expect(await markTelegramExternalStarted(d1, 'delivery', 'claim', '2026-12-01T00:00:00.000Z', true))
+    .toEqual({ privacyMode: false, summaryEnabled: false, aiSummaryEnabled: false, interactionVersion: 2 });
+});
+
+test('the same authorization probe rejects active-binding disclosure of deleted or quarantined mail', async () => {
+  const { db, d1 } = interactiveDatabase();
+  db.exec("INSERT INTO workspace_owner (singleton, user_id) VALUES (1, 'user-1')");
+  await saveTelegramWebhookIdentity(d1, 'user-1', 'bot');
+  const binding = await findTelegramBinding(d1, 'user-1');
+  const scope = binding && telegramInteractionScope(binding, 'bot');
+  if (!scope) throw new Error('Expected interaction scope');
+  expect(await isTelegramInteractionAuthorized(d1, scope, 'reply', 'mail')).toBe(true);
+  db.exec(`
+    INSERT INTO workspace_email_states (id, user_id, email_message_id, deleted_at)
+    VALUES ('state', 'user-1', 'mail', 'deleted');
+  `);
+  expect(await isTelegramInteractionAuthorized(d1, scope, 'reply', 'mail')).toBe(false);
+  db.exec("UPDATE workspace_email_states SET deleted_at = NULL, quarantined_at = 'quarantined'");
+  expect(await isTelegramInteractionAuthorized(d1, scope, 'reply', 'mail')).toBe(false);
+  expect(await isTelegramInteractionAuthorized(d1, scope, 'reply')).toBe(true);
 });

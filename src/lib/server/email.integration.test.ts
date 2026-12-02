@@ -8,7 +8,9 @@ import { updateMailDomain } from './mail-identities/domains';
 import { refreshPreviewCatchAllHealth } from './mail-identities/health-refresh';
 import { createManagedMailAddress, deleteManagedMailAddress, type MailIdentityRoutingDependencies } from './mail-identities/routing';
 import { syncCloudflareMailIdentities } from './mail-identities/sync';
-import { parseAddress } from './workspace/shared';
+import { parseAddress, type WorkspaceContext } from './workspace/shared';
+import { toInboundMessageId } from '$lib/domain/mail';
+import { getTelegramSenderStatus, mutateTelegramMail } from './telegram/mail-actions';
 import { FLAREMAIL_SCHEMA_VERSION } from './db/schema-version';
 import { addBlockedSender, listBlockedSenders, listQuarantinedMail, releaseQuarantinedMail, removeBlockedSender } from './db/blocked-senders';
 
@@ -700,6 +702,37 @@ describe('blocked senders', () => {
     await addBlockedSender(test.env.DB, 'user-1', 'files@example.com');
     await captureTelegram(() => handleInboundEmail(message().value, test.env));
     expect(test.database.query('SELECT COUNT(*) AS n FROM workspace_telegram_deliveries').get()).toEqual({ n: 0 });
+    expect((await listQuarantinedMail(test.env.DB, 'user-1', null)).items).toHaveLength(1);
+  });
+
+  test('pipes Telegram block and unblock into future inbound routing across addresses', async () => {
+    const test = telegramEnvironment();
+    addManagedAddress(test.database, 'address-2', 'secondary@example.test');
+    const workspace: WorkspaceContext = {
+      id: 'telegram-test', userId: 'user-1', storage: 'd1', incomingSequence: 0, createdAt: '', updatedAt: '',
+      profile: { name: 'Owner', role: 'Owner', email: 'profile@example.test', company: '', location: '', timezone: 'UTC',
+        forwardingEnabled: false, signature: '' }
+    };
+    const deliver = (index: number, to: string) => captureTelegram(() => {
+      const bytes = new TextEncoder().encode([
+        'From: Research <Research@example.com>', 'Reply-To: elsewhere@example.test', `To: ${to}`,
+        `Message-ID: <telegram-block-${index}@example.com>`, 'Subject: Synthetic block test', '', 'Synthetic mail'
+      ].join('\r\n'));
+      return handleInboundEmail(message(bytes, to).value, test.env);
+    });
+    const deliveries = () => test.database.query('SELECT COUNT(*) AS n FROM workspace_telegram_deliveries').get();
+    await deliver(1, 'owner@example.test');
+    const first = test.database.query('SELECT id FROM email_messages').get() as { id: string };
+    const id = toInboundMessageId(first.id);
+    expect(await getTelegramSenderStatus(test.env, workspace, id)).toEqual({ address: 'research@example.com', blocked: false, blockedAt: null });
+    await mutateTelegramMail(test.env, workspace, id, { kind: 'block', address: 'research@example.com', enabled: true });
+    await deliver(2, 'secondary@example.test');
+    expect(deliveries()).toEqual({ n: 1 });
+    expect((await listQuarantinedMail(test.env.DB, 'user-1', null)).items).toHaveLength(1);
+
+    await mutateTelegramMail(test.env, workspace, id, { kind: 'block', address: 'research@example.com', enabled: false });
+    await deliver(3, 'secondary@example.test');
+    expect(deliveries()).toEqual({ n: 2 });
     expect((await listQuarantinedMail(test.env.DB, 'user-1', null)).items).toHaveLength(1);
   });
 

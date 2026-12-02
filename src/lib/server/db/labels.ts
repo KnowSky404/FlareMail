@@ -1,5 +1,6 @@
 import type { MailLabelMessageKind, MailMessage, MailUserLabel } from '$lib/domain/mail';
 import { fromInboundMessageId } from '$lib/domain/mail';
+import type { SqlWritePredicate } from './write-predicate';
 import { ApiError } from '$lib/server/http/api';
 
 const maxLabels = 100;
@@ -70,6 +71,15 @@ export async function deleteMailLabel(db: D1Database, ownerId: string, labelId: 
 }
 
 export interface LabelTarget { kind: MailLabelMessageKind; id: string; }
+
+export async function listMailLabelsForTarget(db: D1Database, ownerId: string, target: LabelTarget) {
+  const labels = await db.prepare(`SELECT l.id, l.name, link.created_at AS linkedAt
+    FROM mail_labels AS l LEFT JOIN mail_message_labels AS link
+      ON link.owner_user_id = l.owner_user_id AND link.label_id = l.id AND link.message_kind = ? AND link.message_id = ?
+    WHERE l.owner_user_id = ? ORDER BY l.name_key, l.id`)
+    .bind(target.kind, target.id, ownerId).all<MailUserLabel & { linkedAt: string | null }>();
+  return labels.results ?? [];
+}
 
 function validLabelTarget(value: unknown): value is LabelTarget {
   return typeof value === 'object' && value !== null && !Array.isArray(value) &&
@@ -159,7 +169,13 @@ export async function attachMailLabels(db: D1Database, ownerId: string, messages
 }
 
 export async function setMailMessageLabel(
-  db: D1Database, ownerId: string, labelId: string, target: LabelTarget, enabled: boolean
+  db: D1Database, ownerId: string, labelId: string, target: LabelTarget, enabled: boolean,
+  options: {
+    beforeWrite?: () => Promise<void>;
+    expectedInboundVersion?: string | null;
+    expectedLinkedAt?: string | null;
+    writeAuthorization?: SqlWritePredicate;
+  } = {}
 ): Promise<MailUserLabel[]> {
   if (!validLabelTarget(target)) {
     throw new ApiError(400, 'INVALID_LABEL_TARGET', '邮件标识无效。');
@@ -167,21 +183,41 @@ export async function setMailMessageLabel(
   await requireMailLabel(db, ownerId, labelId);
   const table = target.kind === 'inbound' ? 'email_messages' : target.kind === 'draft' ? 'workspace_drafts' : 'workspace_messages';
   const ownerColumn = target.kind === 'inbound' ? 'owner_user_id' : 'user_id';
+  const { expectedInboundVersion, expectedLinkedAt, writeAuthorization } = options;
+  if (writeAuthorization && target.kind !== 'inbound') {
+    throw new ApiError(400, 'INVALID_LABEL_TARGET', 'This operation requires one inbound email.');
+  }
+  const guardInbound = target.kind === 'inbound' && expectedInboundVersion !== undefined;
   const available = target.kind === 'inbound'
     ? `NOT EXISTS (SELECT 1 FROM workspace_email_states AS state
-        WHERE state.user_id = ? AND state.email_message_id = ${table}.id AND state.deleted_at IS NOT NULL)`
+        WHERE state.user_id = ? AND state.email_message_id = ${table}.id
+          AND (${guardInbound ? 'state.deleted_at IS NOT NULL OR state.quarantined_at IS NOT NULL' : 'state.deleted_at IS NOT NULL'}))`
     : 'deleted_at IS NULL';
-  const owned = await db.prepare(`SELECT id FROM ${table} WHERE ${ownerColumn} = ? AND id = ? AND ${available}`)
-    .bind(ownerId, target.id, ...(target.kind === 'inbound' ? [ownerId] : [])).first<{ id: string }>();
-  if (!owned) throw new ApiError(404, 'MAILBOX_MESSAGE_NOT_FOUND', '邮件不存在。');
-  if (enabled) {
-    await db.prepare(`INSERT INTO mail_message_labels (owner_user_id, label_id, message_kind, message_id, created_at)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-      .bind(ownerId, labelId, target.kind, target.id, new Date().toISOString()).run();
-  } else {
-    await db.prepare(`DELETE FROM mail_message_labels WHERE owner_user_id = ? AND label_id = ? AND message_kind = ? AND message_id = ?`)
-      .bind(ownerId, labelId, target.kind, target.id).run();
+  const targetSql = `SELECT id FROM ${table} WHERE ${ownerColumn} = ? AND id = ? AND ${available}
+    ${guardInbound ? `AND (SELECT updated_at FROM workspace_email_states
+        WHERE user_id = ? AND email_message_id = ${table}.id) IS ?` : ''}
+    ${writeAuthorization ? `AND (${writeAuthorization.sql})` : ''}`;
+  const targetBindings = [ownerId, target.id, ...(target.kind === 'inbound' ? [ownerId] : []),
+    ...(guardInbound ? [ownerId, expectedInboundVersion] : []), ...(writeAuthorization?.bindings ?? [])];
+  const findTarget = () => db.prepare(targetSql).bind(...targetBindings).first<{ id: string }>();
+  if (!(await findTarget())) throw new ApiError(404, 'MAILBOX_MESSAGE_NOT_FOUND', '邮件不存在。');
+
+  await options.beforeWrite?.();
+  const result = enabled
+    ? await db.prepare(`INSERT INTO mail_message_labels (owner_user_id, label_id, message_kind, message_id, created_at)
+        SELECT ?, ?, ?, message.id, ? FROM (${targetSql}) AS message
+        WHERE EXISTS (SELECT 1 FROM mail_labels WHERE owner_user_id = ? AND id = ?) ON CONFLICT DO NOTHING`)
+      .bind(ownerId, labelId, target.kind, new Date().toISOString(), ...targetBindings, ownerId, labelId).run()
+    : await db.prepare(`DELETE FROM mail_message_labels WHERE owner_user_id = ? AND label_id = ? AND message_kind = ? AND message_id = ?
+        ${expectedLinkedAt !== undefined ? 'AND created_at IS ?' : ''} AND EXISTS (${targetSql})`)
+      .bind(ownerId, labelId, target.kind, target.id, ...(expectedLinkedAt === undefined ? [] : [expectedLinkedAt]), ...targetBindings).run();
+  if (!enabled && expectedLinkedAt !== undefined && !result.meta.changes) {
+    throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
   }
+  if ((guardInbound || writeAuthorization) && !result.meta.changes && !(await findTarget())) {
+    throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
+  }
+  if (guardInbound && enabled && !result.meta.changes) await requireMailLabel(db, ownerId, labelId);
   const rows = await db.prepare(`SELECT l.id, l.name FROM mail_message_labels AS ml
     JOIN mail_labels AS l ON l.owner_user_id = ml.owner_user_id AND l.id = ml.label_id
     WHERE ml.owner_user_id = ? AND ml.message_kind = ? AND ml.message_id = ? ORDER BY l.name_key, l.id`)

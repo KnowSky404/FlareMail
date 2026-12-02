@@ -21,7 +21,9 @@ describe('Telegram notification formatting', () => {
     expect(payload.text).toContain('发件人：Sender <sender@example.test>');
     expect(payload.text).toContain('摘要：A short summary.');
     expect(payload.text).not.toContain('raw/');
-    const url = new URL(payload.reply_markup.inline_keyboard[0]![0]!.url);
+    const link = payload.reply_markup.inline_keyboard[0]?.[0]?.url;
+    expect(link).toBeString();
+    const url = new URL(link!);
     expect(url.origin).toBe('https://mail.example.test');
     expect(url.searchParams.get('folder')).toBe('inbox');
     expect(url.searchParams.get('message')).toBe('email:message-1');
@@ -59,6 +61,13 @@ describe('Telegram notification formatting', () => {
     expect(payload.text).not.toContain('mailto:private@example.test');
     expect(payload.text).not.toContain('\nline');
     expect(payload.text).toContain('[链接已省略]');
+  });
+
+  test('localizes notification and redacted-link text using the saved Bot language', () => {
+    const payload = buildTelegramNotification({ ...input, locale: 'en', snippet: 'See https://example.test/demo' });
+    expect(payload.text).toContain('FlareMail · New email');
+    expect(payload.text).toContain('Summary: See [Link omitted]');
+    expect(payload.reply_markup.inline_keyboard[0]?.[0]?.text).toBe('View in FlareMail');
   });
 
   test('formats the persisted server receipt time in the workspace timezone and falls back safely', () => {

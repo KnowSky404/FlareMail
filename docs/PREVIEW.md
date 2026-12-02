@@ -1,6 +1,6 @@
 # 使用全局 cf 验收 PRE
 
-使用全局 `cf` 和原生 `cloudflare.config.ts`。本地构建与类型生成使用 `cf 1.0.0-rc.6` 和锁定的 Vite 插件 `2.0.0-rc.0`，要求 Node.js ≥ 22.18。旧配置和命令见[历史记录](archive/wrangler-preview.md)。
+使用全局 `cf` 和原生 `cloudflare.config.ts`。本地类型生成和发布预检使用 CI 锁定的 `cf` 版本；本文的 PRE 控制面操作按 `cf 1.0.0-rc.6` 核对。Vite 插件保持锁定的 `2.0.0-rc.0`，要求 Node.js ≥ 22.18。旧配置和命令见[历史记录](archive/wrangler-preview.md)。
 
 当前 `mail-ai` 使用独立 D1 和 R2。独立 PRE 收信 Worker 已撤下，Cloudflare 禁用了关联的精确规则。旧测试地址仍可能命中生产 catch-all。首次切换的前置检查、规则恢复、停收探测和入箱验收按 [单 Worker 的 PRE 真实收信 SPEC](specs/single-worker-pre-inbound.md) 的完整顺序执行。
 
@@ -157,6 +157,12 @@ OAuth KV 时会核对该 Worker 的所有原生 Preview 部署历史，包括仍
 协议入口、Origin、Owner 同意、三种权限、邮件读取和撤销。保留同一提交的 PRE
 URL、部署 ID、版本和脱敏记录。生产流量指向仍按本指南核对。ChatGPT 的真实
 连接与过期刷新必须取得独立证据。
+
+## Telegram 交互验收
+
+默认 PRE 保持 Telegram 关闭。需要验收按钮与真实回调时，先取得本次所需的远端迁移、测试写入、Webhook 切换和供应商操作授权。使用独立测试 Bot、Owner、D1 和 R2。核对实际 Worker 关闭 traces，Webhook 只指向该候选。先按发布门禁核对迁移 0044、认证后的就绪状态、旧绑定默认权限和原有通知，再更新 Webhook 的 `message` 与 `callback_query` 订阅。[Telegram 升级](TELEGRAM.md#upgrade-an-existing-webhook)
+
+使用合成邮件与受管测试地址验证全文分页、使用正确身份的已确认回复、分类、标签、黑名单、垃圾箱恢复及撤销权限后的旧按钮。记录候选 SHA、版本、隔离绑定、所测 Telegram Desktop/iOS/Android 客户端及限制。真实 Resend 测试另行核对其授权与邮件投递事件。隔离或权限不足时，保留本地 Mock 证据并标记对应 PRE 和客户端用例待验收。
 
 ## Optional AI acceptance
 

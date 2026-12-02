@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { emptyWorkspaceTrash, listWorkspaceTrash, moveWorkspaceMessageToTrash, permanentlyDeleteWorkspaceTrash, restoreWorkspaceTrash } from './trash';
 import type { WorkspaceContext } from './shared';
+import { mutateTelegramMail, readTelegramMail } from '../telegram/mail-actions';
 
 class Statement {
   private values: SQLQueryBindings[] = [];
@@ -14,9 +15,24 @@ class Statement {
   async run() { const result = this.db.query(this.sql).run(...this.values); return { meta: { changes: Number(result.changes) } }; }
 }
 class D1 {
+  beforeBatch?: () => Promise<void>;
   constructor(readonly db: Database) {}
   prepare(sql: string) { return new Statement(this.db, sql) as unknown as D1PreparedStatement; }
-  async batch(statements: D1PreparedStatement[]) { this.db.exec('BEGIN'); try { for (const statement of statements) await (statement as unknown as Statement).run(); this.db.exec('COMMIT'); return []; } catch (error) { this.db.exec('ROLLBACK'); throw error; } }
+  async batch(statements: D1PreparedStatement[]) {
+    const beforeBatch = this.beforeBatch;
+    this.beforeBatch = undefined;
+    await beforeBatch?.();
+    this.db.exec('BEGIN');
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await (statement as unknown as Statement).run());
+      this.db.exec('COMMIT');
+      return results;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
 }
 class Bucket {
   readonly objects = new Set<string>();
@@ -125,6 +141,36 @@ describe('workspace trash', () => {
     expect(bucket.objects.has(attachmentKey)).toBe(false);
     expect(db.query(`SELECT COUNT(*) AS count FROM workspace_r2_cleanup_queue WHERE entity_id = 'sent-1' AND status = 'completed'`).get())
       .toEqual({ count: 2 });
+  });
+
+  test('an inbound purge preserves restored mail and all D1 and R2 resources if Telegram restores before commit', async () => {
+    const { db, DB, bucket } = fixture();
+    const env = { DB, BUCKET: bucket } as never;
+    const rawKey = 'inbound/2026-08-19/in-1/message.eml';
+    const attachmentId = '11111111-1111-4111-8111-111111111112';
+    const inboundAttachmentKey = `inbound/2026-08-19/in-1/attachments/${attachmentId}/a.txt`;
+    const bodyId = '33333333-3333-4333-8333-333333333334';
+    const inboundBodyKey = `body/v1/email_message/in-1/${bodyId}-${'b'.repeat(64)}.json`;
+    [rawKey, inboundAttachmentKey, inboundBodyKey].forEach((key) => bucket.objects.add(key));
+    db.query(`INSERT INTO workspace_attachments (id, user_id, message_id, filename, r2_key)
+      VALUES (?, 'owner-1', 'in-1', 'a.txt', ?)`).run(attachmentId, inboundAttachmentKey);
+    db.query(`INSERT INTO mail_body_objects (id, owner_user_id, entity_type, entity_id, r2_key, size_bytes, sha256, created_at, updated_at)
+      VALUES (?, 'owner-1', 'email_message', 'in-1', ?, 1, 'hash', '2026-08-19T00:00:00Z', '2026-08-19T00:00:00Z')`).run(bodyId, inboundBodyKey);
+    const id = 'email:in-1';
+    await moveWorkspaceMessageToTrash(env, session, id);
+    const trashed = await readTelegramMail(env, session, id);
+    if (!trashed?.trashed) throw new Error('Expected a trashed inbound record');
+    DB.beforeBatch = async () => {
+      await mutateTelegramMail(env, session, id, { kind: 'restore', deletedAt: trashed.deletedAt }, undefined, trashed.version);
+    };
+
+    await expect(permanentlyDeleteWorkspaceTrash(env, session, id)).rejects
+      .toMatchObject({ status: 409, code: 'TRASH_ITEM_NOT_TRASHED' });
+    expect(await readTelegramMail(env, session, id)).toMatchObject({ trashed: false });
+    expect(db.query("SELECT id FROM workspace_attachments WHERE message_id = 'in-1'").get()).toEqual({ id: attachmentId });
+    expect(db.query("SELECT id FROM mail_body_objects WHERE entity_id = 'in-1'").get()).toEqual({ id: bodyId });
+    expect(db.query("SELECT id FROM workspace_r2_cleanup_queue WHERE entity_id = 'in-1'").get()).toBeNull();
+    expect(bucket.objects).toEqual(new Set([rawKey, inboundAttachmentKey, inboundBodyKey]));
   });
 
   test('permanently deletes inbound raw objects through the canonical queue scope', async () => {
