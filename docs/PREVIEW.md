@@ -4,6 +4,12 @@
 
 当前 `mail-ai` 使用独立 D1 和 R2。独立 PRE 收信 Worker 已撤下，Cloudflare 禁用了关联的精确规则。旧测试地址仍可能命中生产 catch-all。首次切换的前置检查、规则恢复、停收探测和入箱验收按 [单 Worker 的 PRE 真实收信 SPEC](specs/single-worker-pre-inbound.md) 的完整顺序执行。
 
+## PRE 发布产物
+
+正式 PRE 与生产执行同一轻量打包约束。只上传编译后的 Worker 模块、运行所需的静态资产和部署元数据。上传前核对实际产物的文件清单，排除未编译仓库源码、源码归档、独立 `.map` 文件和内联 source map。发现超出范围的文件时，先修正打包流程并重新检查产物。遇到 HTTP `401` 时，记录失败阶段及脱敏错误，按现有发布授权和预检流程排查。[生产发布流程](../DEPLOY.md#pre-pr-and-production)
+
+Worker 的 `preview` 和 `production` 构建模式关闭 source map。核对 PRE 目标在 `worker/.cloudflare/output` 生成的 Worker 包和静态资产。原生 PRE 使用 `bun run deploy:pre -- --preview-name mail-ai`，由全局 `cf` 按 PRE 预检生成并上传当次产物。
+
 ## 默认验收顺序
 
 按 [研发工作流](./WORKFLOW.md) 在当前候选通过 CI 和必要审查、且阻断项已处理后做正式验收。提前的远程调试需有理由及授权，单独记录。共享 `mail-ai` 发布和验收串行进行，确认当前无其他候选占用。操作者记录占用起止，在业务测试前后重新核对运行中的部署 ID、SHA、代码树和构建输入。

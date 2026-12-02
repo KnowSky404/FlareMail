@@ -57,6 +57,13 @@ required CI and reviews. Native PRE uses dedicated storage and Owner mapping.
 Default acceptance is read-only. Writes, migrations and real provider actions
 require their own authorization.
 
+Formal PRE and production uploads contain only compiled Worker modules,
+required runtime assets and deployment metadata. Both release modes disable
+Worker source maps. Inspect the target's Worker bundle and assets before
+uploading and exclude uncompiled repository source, source archives and
+external or inline source maps. Use the authorized project release command and
+preflight for each environment. [PRE package requirements](docs/PREVIEW.md#pre-发布产物)
+
 ```bash
 # Authorized PRE only; uses private cloudflare.preview.json
 bun run deploy:pre -- --preview-name mail-ai
