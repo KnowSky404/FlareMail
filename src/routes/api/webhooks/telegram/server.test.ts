@@ -6,7 +6,7 @@ import { FLAREMAIL_SCHEMA_VERSION } from '$lib/server/db/schema-version';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { resolveTelegramWebhookSecretFromEnvironment } from '$lib/server/telegram/config';
 import { sha256Base64Url } from '$lib/server/telegram/utils';
-import { POST } from './+server';
+import { _maxTelegramWebhookBodyBytes, POST } from './+server';
 
 class Statement {
   private values: unknown[] = [];
@@ -81,6 +81,17 @@ describe('Telegram webhook', () => {
 
     expect(secret).not.toBeNull();
     expect((await POST(event(env, { invalid: true }, secret!))).status).toBe(400);
+  });
+
+  test('validates JSON structure and bounds a signed body without a Content-Length header', async () => {
+    const { db, env } = fixture();
+    const malformed = await POST(event(env, null));
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({ code: 'INVALID_UPDATE' });
+    const oversized = await POST(event(env, { update_id: 100, message: { text: 'x'.repeat(_maxTelegramWebhookBodyBytes) } }));
+    expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toMatchObject({ code: 'WEBHOOK_BODY_TOO_LARGE' });
+    expect(db.query(`SELECT COUNT(*) AS count FROM workspace_telegram_updates`).get()).toEqual({ count: 0 });
   });
 
   test('binds only a private non-bot chat and deduplicates Telegram retries', async () => {

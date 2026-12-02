@@ -131,7 +131,7 @@ export function parseTrustedAppBaseUrl(value: unknown, appEnv: AppEnv): string |
 }
 
 export function isValidTelegramBotToken(value: unknown): value is string {
-  return typeof value === 'string' && /^[^\s:]{3,64}:[A-Za-z0-9_-]{16,256}$/u.test(value.trim());
+  return typeof value === 'string' && /^[1-9]\d{0,15}:[A-Za-z0-9_-]{16,256}$/u.test(value.trim());
 }
 
 export function isValidTelegramWebhookSecret(value: unknown): value is string {

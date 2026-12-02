@@ -1,3 +1,4 @@
+import type { SqlWritePredicate } from '$lib/server/db/write-predicate';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { decodeListCursor, encodeListCursor } from './list-cursor';
 import { ApiError } from '$lib/server/http/api';
@@ -28,7 +29,7 @@ async function findTrashRow(db: D1Database, userId: string, id: string, includeA
   if (emailId !== null) {
     const row = await db.prepare(`
       SELECT e.id AS email_id, e."from", e."to", e.subject, e."timestamp", e.snippet,
-        e.inbox_category_v2, e.ai_inbox_category, e.message_id, e.in_reply_to, e."references", e.thread_key, e.text_body, s.archived_at,
+        e.inbox_category_v2, e.ai_inbox_category, e.message_id, e.in_reply_to, e."references", e.thread_key, '' AS text_body, s.archived_at,
         s.deleted_at, COALESCE(s.is_read, 0) AS is_read, COALESCE(s.is_starred, 0) AS is_starred,
         e.raw_key, e.body_object_id
       FROM email_messages AS e
@@ -75,11 +76,13 @@ async function resourceKeys(db: D1Database, userId: string, row: TrashRow) {
   return [...new Map(keys.filter((item) => item.key).map((item) => [item.key, item])).values()];
 }
 
-function enqueueR2Cleanup(db: D1Database, userId: string, entityId: string, resource: { key: string; sourceId: string }) {
+function enqueueR2Cleanup(
+  db: D1Database, userId: string, entityId: string, resource: { key: string; sourceId: string }, condition?: SqlWritePredicate
+) {
   return createCleanupEnqueueStatement(db, {
     id: crypto.randomUUID(), ownerUserId: userId, entityId, sourceId: resource.sourceId,
     sourceOwnerUserId: userId, sourceEntityId: entityId, r2Key: resource.key
-  });
+  }, condition);
 }
 
 async function pendingR2CleanupKeys(db: D1Database, userId: string, entityId: string) {
@@ -109,14 +112,19 @@ async function cleanQueuedR2Keys(
   return result.completed !== keys.length;
 }
 
-async function optionalOwnedCleanupStatements(db: D1Database, userId: string, entityId: string) {
+function prepareTrashDelete(db: D1Database, sql: string, userId: string, entityId: string, condition?: SqlWritePredicate) {
+  return db.prepare(`${sql}${condition ? ` AND (${condition.sql})` : ''}`).bind(userId, entityId, ...(condition?.bindings ?? []));
+}
+
+async function optionalOwnedCleanupStatements(db: D1Database, userId: string, entityId: string, condition?: SqlWritePredicate) {
   const names = await db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('workspace_fts', 'workspace_labels', 'workspace_outbox')`).all<{ name: string }>();
   const statements: D1PreparedStatement[] = [];
   for (const { name } of names.results ?? []) {
     const columns = await db.prepare(`PRAGMA table_info("${name.replaceAll('"', '""')}")`).all<{ name: string }>();
     const columnNames = new Set((columns.results ?? []).map((column) => column.name));
     if (columnNames.has('user_id') && columnNames.has('message_id')) {
-      statements.push(db.prepare(`DELETE FROM "${name.replaceAll('"', '""')}" WHERE user_id = ? AND message_id = ?`).bind(userId, entityId));
+      statements.push(prepareTrashDelete(db, `DELETE FROM "${name.replaceAll('"', '""')}" WHERE user_id = ? AND message_id = ?`,
+        userId, entityId, condition));
     }
   }
   return statements;
@@ -170,24 +178,53 @@ export async function moveWorkspaceMessageToTrash(env: CloudflareEnv | undefined
 }
 
 export async function restoreWorkspaceTrash(env: CloudflareEnv | undefined, session: WorkspaceContext, id: string) {
+  const result = await applyWorkspaceTrashRestore(env, session, id);
+  if (!result) return null;
+  return { ...result, metrics: await getMailboxMetrics(requireD1(env, session), session.userId) };
+}
+
+export async function applyWorkspaceTrashRestore(
+  env: CloudflareEnv | undefined, session: WorkspaceContext, id: string,
+  options: {
+    beforeWrite?: () => Promise<void>;
+    expectedInboundDeletion?: { deletedAt: string; version: string | null };
+    writeAuthorization?: SqlWritePredicate;
+  } = {}
+) {
   const db = requireD1(env, session);
   const current = await findTrashRow(db, session.userId, id);
+  const { expectedInboundDeletion: expected, writeAuthorization } = options;
   if (!current) {
+    if (expected || writeAuthorization) throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
     const active = await findTrashRow(db, session.userId, id, true);
     if (!active) return null;
     return {
       restoredId: id,
       originalFolder: active.message.archivedAt ? 'archive' : active.message.folder,
-      idempotent: true,
-      metrics: await getMailboxMetrics(db, session.userId)
+      idempotent: true
     };
   }
-  if (current.kind === 'inbound') await db.prepare('UPDATE workspace_email_states SET deleted_at = NULL, quarantined_at = NULL, updated_at = ? WHERE user_id = ? AND email_message_id = ? AND deleted_at IS NOT NULL').bind(new Date().toISOString(), session.userId, id.slice(6)).run();
-  else {
+  if (writeAuthorization && current.kind !== 'inbound') {
+    throw new ApiError(400, 'MAILBOX_ACTION_INVALID', 'This operation requires one inbound email.');
+  }
+  await options.beforeWrite?.();
+  if (current.kind === 'inbound') {
+    const result = await db.prepare(`UPDATE workspace_email_states
+      SET deleted_at = NULL, quarantined_at = NULL, updated_at = ?
+      WHERE user_id = ? AND email_message_id = ? AND deleted_at IS NOT NULL
+      ${expected ? 'AND deleted_at = ? AND updated_at IS ? AND quarantined_at IS NULL' : ''}
+      ${writeAuthorization ? `AND (${writeAuthorization.sql})` : ''}`)
+      .bind(new Date().toISOString(), session.userId, id.slice(6),
+        ...(expected ? [expected.deletedAt, expected.version] : []), ...(writeAuthorization?.bindings ?? []))
+      .run();
+    if ((expected || writeAuthorization) && !result.meta.changes) {
+      throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
+    }
+  } else {
     const table = current.kind === 'draft' ? 'workspace_drafts' : 'workspace_messages';
     await db.prepare(`UPDATE ${table} SET deleted_at = NULL, updated_at = ? WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL`).bind(new Date().toISOString(), session.userId, id).run();
   }
-  return { restoredId: id, originalFolder: current.message.archivedAt ? 'archive' : current.message.folder, idempotent: false, metrics: await getMailboxMetrics(db, session.userId) };
+  return { restoredId: id, originalFolder: current.message.archivedAt ? 'archive' : current.message.folder, idempotent: false };
 }
 
 type PermanentDeleteResult = { deletedId: string; idempotent: boolean; cleanupPending?: boolean; metrics: Awaited<ReturnType<typeof getMailboxMetrics>> };
@@ -201,34 +238,58 @@ export async function permanentlyDeleteWorkspaceTrash(env: CloudflareEnv | undef
   const result = async (value: PermanentDeleteResultWithoutMetrics) => includeMetrics
     ? { ...value, metrics: await getMailboxMetrics(db, session.userId) }
     : value;
+  const resumeCleanup = async () => {
+    const cleanupKeys = await pendingR2CleanupKeys(db, session.userId, entityId);
+    const cleanupPending = await cleanQueuedR2Keys(env, db, session.userId, entityId, cleanupKeys);
+    return result({ deletedId: id, idempotent: true, ...(cleanupPending ? { cleanupPending: true } : {}) });
+  };
   const current = await findTrashRow(db, session.userId, id);
   if (!current) {
     const active = await findTrashRow(db, session.userId, id, true);
     if (active) throw new ApiError(409, 'TRASH_ITEM_NOT_TRASHED', '只能永久删除已移入回收站的项目。', undefined, undefined, false);
-    const cleanupKeys = await pendingR2CleanupKeys(db, session.userId, entityId);
-    const cleanupPending = await cleanQueuedR2Keys(env, db, session.userId, entityId, cleanupKeys);
-    return result({ deletedId: id, idempotent: true, ...(cleanupPending ? { cleanupPending: true } : {}) });
+    return resumeCleanup();
   }
   const resources = await resourceKeys(db, session.userId, current);
   const keys = resources.map((resource) => resource.key);
   if (keys.length && !env?.BUCKET) throw new ApiError(503, 'R2_UNAVAILABLE', '文件存储服务暂不可用。');
+  // A restore may commit after this purge discovers its resources. In that case
+  // the same D1 batch must skip every delete and cleanup enqueue for the item.
+  const inboundCondition: SqlWritePredicate | undefined = current.kind === 'inbound' ? {
+    sql: `EXISTS (
+      SELECT 1 FROM email_messages AS message JOIN workspace_email_states AS state
+        ON state.user_id = message.owner_user_id AND state.email_message_id = message.id
+      WHERE message.owner_user_id = ? AND message.id = ? AND state.deleted_at = ?
+    )`,
+    bindings: [session.userId, entityId, current.deletedAt]
+  } : undefined;
+  const deleteRelated = (sql: string) => prepareTrashDelete(db, sql, session.userId, entityId, inboundCondition);
   const statements = [
-    ...resources.map((resource) => enqueueR2Cleanup(db, session.userId, entityId, resource)),
-    db.prepare('DELETE FROM workspace_attachments WHERE user_id = ? AND message_id = ?').bind(session.userId, entityId),
-    db.prepare('DELETE FROM mail_body_objects WHERE owner_user_id = ? AND entity_id = ?').bind(session.userId, entityId),
-    db.prepare('DELETE FROM workspace_delivery_attempts WHERE user_id = ? AND message_id = ?').bind(session.userId, entityId),
-    db.prepare('DELETE FROM workspace_delivery_statuses WHERE user_id = ? AND message_id = ?').bind(session.userId, entityId),
-    db.prepare('DELETE FROM workspace_outbound_statuses WHERE user_id = ? AND message_id = ?').bind(session.userId, entityId),
-    db.prepare('DELETE FROM workspace_outbound_receipts WHERE user_id = ? AND message_id = ?').bind(session.userId, entityId),
-    db.prepare('DELETE FROM workspace_outbound_events WHERE user_id = ? AND message_id = ?').bind(session.userId, entityId)
+    ...resources.map((resource) => enqueueR2Cleanup(db, session.userId, entityId, resource, inboundCondition)),
+    deleteRelated('DELETE FROM workspace_attachments WHERE user_id = ? AND message_id = ?'),
+    deleteRelated('DELETE FROM mail_body_objects WHERE owner_user_id = ? AND entity_id = ?'),
+    deleteRelated('DELETE FROM workspace_delivery_attempts WHERE user_id = ? AND message_id = ?'),
+    deleteRelated('DELETE FROM workspace_delivery_statuses WHERE user_id = ? AND message_id = ?'),
+    deleteRelated('DELETE FROM workspace_outbound_statuses WHERE user_id = ? AND message_id = ?'),
+    deleteRelated('DELETE FROM workspace_outbound_receipts WHERE user_id = ? AND message_id = ?'),
+    deleteRelated('DELETE FROM workspace_outbound_events WHERE user_id = ? AND message_id = ?')
   ];
-  statements.push(...await optionalOwnedCleanupStatements(db, session.userId, entityId));
+  statements.push(...await optionalOwnedCleanupStatements(db, session.userId, entityId, inboundCondition));
+  const deleteIndex = statements.length;
   if (current.kind === 'inbound') {
-    statements.push(db.prepare('DELETE FROM workspace_email_states WHERE user_id = ? AND email_message_id = ?').bind(session.userId, entityId));
-    statements.push(db.prepare('DELETE FROM email_messages WHERE owner_user_id = ? AND id = ?').bind(session.userId, entityId));
+    statements.push(deleteRelated('DELETE FROM email_messages WHERE owner_user_id = ? AND id = ?'));
+    statements.push(db.prepare(`DELETE FROM workspace_email_states
+      WHERE user_id = ? AND email_message_id = ? AND deleted_at = ?
+        AND NOT EXISTS (SELECT 1 FROM email_messages WHERE id = ?)`)
+      .bind(session.userId, entityId, current.deletedAt, entityId));
   } else if (current.kind === 'draft') statements.push(db.prepare('DELETE FROM workspace_drafts WHERE user_id = ? AND id = ?').bind(session.userId, id));
   else statements.push(db.prepare('DELETE FROM workspace_messages WHERE user_id = ? AND id = ?').bind(session.userId, id));
-  await db.batch(statements);
+  const writes = await db.batch(statements);
+  if (inboundCondition && !writes[deleteIndex]?.meta.changes) {
+    if (await findTrashRow(db, session.userId, id, true)) {
+      throw new ApiError(409, 'TRASH_ITEM_NOT_TRASHED', '邮件已移出本次确认的回收站状态。', undefined, undefined, false);
+    }
+    return resumeCleanup();
+  }
   const cleanupPending = await cleanQueuedR2Keys(env, db, session.userId, entityId, keys);
   return result({
     deletedId: id,

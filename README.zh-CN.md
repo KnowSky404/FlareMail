@@ -16,6 +16,7 @@
 - **随处阅读与写信**：适配桌面和手机，支持分栏预览、专注阅读、回复、转发和草稿自动保存。侧栏数字显示未读收件和草稿。
 - **访问与数据管理**：支持本地用户名/密码或 Cloudflare Access 认证，D1 保存结构化数据，R2 保存邮件原文与附件。
 - **消息通知**：在工作区顶部查看、确认投递异常并查阅历史。可选 Telegram 通知支持隐私设置与投递重试。
+- **在 Telegram 中处理邮件**：按需授权后，可在绑定的私聊中阅读纯文本、确认回复、修改分类、管理黑名单及整理单封邮件。[Telegram 配置与权限](./docs/TELEGRAM.md)
 
 ## 开始使用
 
@@ -42,7 +43,7 @@ Owner 可在 **设置 → 集成** 启用只读邮箱访问，并通过 OAuth �
 | [部署指南](./DEPLOY.md) | 首次部署、升级与回滚 |
 | [维护与恢复](./docs/DEPLOYMENT.md) | 备份、搜索索引、清理与故障恢复 |
 | [收信可靠性](./docs/specs/inbound-delivery-reliability.md) | 收信锁冲突、子地址、路由范围与验证边界 |
-| [Telegram](./docs/TELEGRAM.md) | Bot 配置与通知运维 |
+| [Telegram](./docs/TELEGRAM.md) | Bot 配置、通知、邮件操作与权限 |
 | [Logo 下载](./docs/brand/README.md) | Telegram 头像、SVG/PNG/JPG/PDF 与品牌资源 ZIP |
 | [全部文档](./docs/README.md) | API、架构、预览、设计与发布记录 |
 

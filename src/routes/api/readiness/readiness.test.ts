@@ -32,9 +32,10 @@ const event = (env: unknown, requestId = 'readiness-test', authenticated = true,
 const repositoryRoot = resolve(import.meta.dir, '../../../..');
 const migrationsDirectory = join(repositoryRoot, 'migrations');
 
-function applyMigrations(database: Database) {
+function applyMigrations(database: Database, lastFile?: string) {
   for (const file of readdirSync(migrationsDirectory).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort()) {
     database.exec(readFileSync(join(migrationsDirectory, file), 'utf8'));
+    if (file === lastFile) break;
   }
 }
 
@@ -122,6 +123,16 @@ describe('/api/readiness', () => {
     expect(await response.json()).toEqual(expect.objectContaining({ ok: true, version: 'development' }));
     expect((database.query(`SELECT schema_version FROM workspace_schema_metadata WHERE schema_name = 'flaremail'`).get() as { schema_version: number }).schema_version)
       .toBe(FLAREMAIL_SCHEMA_VERSION);
+  });
+
+  test('keeps the core ready before 0044 and rejects a current marker without interaction tables', async () => {
+    using database = new Database(':memory:');
+    applyMigrations(database, '0043_mcp_integration.sql');
+    expect((await health(database)).status).toBe(200);
+    database.query('UPDATE workspace_schema_metadata SET schema_version = ?').run(FLAREMAIL_SCHEMA_VERSION);
+    const incomplete = await health(database);
+    expect(incomplete.status).toBe(503);
+    expect(await incomplete.json()).toMatchObject({ error: { code: 'SCHEMA_NOT_READY' } });
   });
 
   test('checks the configured shared registry and reports the read-only preview scope', async () => {

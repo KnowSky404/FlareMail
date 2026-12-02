@@ -1,3 +1,4 @@
+import type { SqlWritePredicate } from '$lib/server/db/write-predicate';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 
 export const CLEANUP_STATUSES = ['pending', 'processing', 'retryable', 'completed', 'manual_review'] as const;
@@ -148,7 +149,8 @@ export function createCleanupEnqueueStatement(
     r2Key: string;
     now?: string;
     maxAttempts?: number;
-  }
+  },
+  condition?: SqlWritePredicate
 ) {
   const now = input.now ?? asIso();
   const maxAttempts = Number.isSafeInteger(input.maxAttempts) && (input.maxAttempts ?? 0) > 0
@@ -158,13 +160,14 @@ export function createCleanupEnqueueStatement(
   const objectKind = relationValid && cleanupKeyHasEntityScope(input.r2Key, input.entityId, input.sourceId) ? classifyCleanupKey(input.r2Key) : 'legacy';
   const initialStatus = objectKind === 'legacy' ? 'manual_review' : 'pending';
   const initialError = objectKind === 'legacy' ? 'invalid_key_scope' : null;
+  const values = "?, ?, ?, ?, 'trash_delete', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?";
   return db.prepare(`
     INSERT INTO workspace_r2_cleanup_queue
       (id, owner_user_id, entity_id, r2_key, reason, status, attempt_count, max_attempts,
        next_attempt_at, object_kind, source_id, source_owner_user_id, source_entity_id, last_error, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 'trash_delete', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ${condition ? `SELECT ${values} WHERE (${condition.sql})` : `VALUES (${values})`}
     ON CONFLICT(r2_key) DO NOTHING
-  `).bind(input.id, input.ownerUserId, input.entityId, input.r2Key, initialStatus, maxAttempts, now, objectKind, input.sourceId, input.sourceOwnerUserId, input.sourceEntityId, initialError, now, now);
+  `).bind(input.id, input.ownerUserId, input.entityId, input.r2Key, initialStatus, maxAttempts, now, objectKind, input.sourceId, input.sourceOwnerUserId, input.sourceEntityId, initialError, now, now, ...(condition?.bindings ?? []));
 }
 
 function boundedLimit(value: number | undefined) {

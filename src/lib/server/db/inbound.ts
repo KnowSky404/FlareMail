@@ -184,22 +184,36 @@ export async function findOwnedInboundState(
   db: D1Database,
   userId: string,
   messageId: string,
-  options: { includeBody?: boolean } = {}
+  options: { includeBody?: boolean; includeTrash?: boolean; includeReplyTo?: boolean } = {}
 ) {
   const bodyColumn = options.includeBody === false ? "''" : 'e.text_body';
+  const replyToColumn = options.includeReplyTo ? 'e.reply_to_json' : "'[]'";
   return db.prepare(`
     SELECT e.id AS email_id, e."from", e."to", e.subject, e."timestamp", e.snippet, e.mail_address_id, e.mail_domain_id,
-      e.inbox_category_v2, e.ai_inbox_category, e.message_id, e.in_reply_to, e."references", e.thread_key, ${bodyColumn} AS text_body, s.archived_at, s.quarantined_at,
+      ${replyToColumn} AS reply_to_json,
+      e.inbox_category_v2, e.ai_inbox_category, e.message_id, e.in_reply_to, e."references", e.thread_key, ${bodyColumn} AS text_body, s.archived_at, s.quarantined_at, s.deleted_at, s.updated_at AS state_version,
       COALESCE(s.is_read, 0) AS is_read, COALESCE(s.is_starred, 0) AS is_starred
     FROM email_messages AS e LEFT JOIN workspace_email_states AS s
       ON s.user_id = ? AND s.email_message_id = e.id
-    WHERE e.id = ? AND e.owner_user_id = ? AND s.deleted_at IS NULL
+    WHERE e.id = ? AND e.owner_user_id = ? ${options.includeTrash ? '' : 'AND s.deleted_at IS NULL'}
   `).bind(userId, messageId, userId).first<{
     inbox_category_v2: import('$lib/domain/mail').MailInboxCategory | null;
     ai_inbox_category: import('$lib/domain/mail').MailInboxCategory | null;
-    email_id: string; from: string; to: string; subject: string; timestamp: string; snippet: string;
+    email_id: string; from: string; to: string; subject: string; timestamp: string; snippet: string; reply_to_json: string;
     mail_address_id: string | null; mail_domain_id: string | null;
     message_id: string | null; in_reply_to: string | null; references: string | null; thread_key: string | null;
-    text_body: string; archived_at: string | null; quarantined_at: string | null; is_read: number; is_starred: number;
+    text_body: string; archived_at: string | null; quarantined_at: string | null; deleted_at: string | null; state_version: string | null;
+    is_read: number; is_starred: number;
   }>();
+}
+
+/** Read a bounded projection only while the inbound mail is accessible. */
+export async function findAccessibleInboundBody(db: D1Database, ownerId: string, id: string, maxProjectionCharacters: number) {
+  return db.prepare(`
+    SELECT substr(e.text_body, 1, ?) AS text_body, substr(e.html_body, 1, ?) AS html_body, e.body_object_id
+    FROM email_messages AS e LEFT JOIN workspace_email_states AS state
+      ON state.user_id = e.owner_user_id AND state.email_message_id = e.id
+    WHERE e.owner_user_id = ? AND e.id = ? AND state.deleted_at IS NULL AND state.quarantined_at IS NULL
+  `).bind(maxProjectionCharacters + 1, maxProjectionCharacters + 1, ownerId, id)
+    .first<{ text_body: string; html_body: string; body_object_id: string | null }>();
 }

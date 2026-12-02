@@ -18,7 +18,7 @@ The project overview is available in both languages. Detailed guides currently u
 | [Maintenance and recovery](./DEPLOYMENT.md) | English | Read-only audits, identity backfill, retention, R2 cleanup, FTS export, and incident recovery |
 | [Production checklist](./PRODUCTION_CHECKLIST.md) | English | Release gates, migration review, provider checks, and rollback readiness |
 | [AI setup and privacy](./AI.md) | English / 中文 | Provider settings, summary language, explicit consent, limits and troubleshooting |
-| [Telegram](./TELEGRAM.md) | English | Bot setup, binding, webhooks, outbox, Cron, privacy, and troubleshooting |
+| [Telegram](./TELEGRAM.md) | English | Bot setup, binding, notifications, mail interaction, privacy, and troubleshooting |
 
 Use [DEPLOY.md](../DEPLOY.md) for deployment order and the current checkout's `migrations/` for schema changes. Historical acceptance records describe their original release and verification scope.
 
@@ -37,6 +37,7 @@ Use [DEPLOY.md](../DEPLOY.md) for deployment order and the current checkout's `m
 | [Domain refresh and settings spec](./specs/domain-refresh-and-settings.md) | 中文 | Batch checks, automatic health observations, quieter settings, and localized errors |
 | [Workspace API](./API.md) | English | Authentication, identity management, mailbox pagination, search, drafts, mutations, and delivery contracts |
 | [Owner, identities, and Access ADR](./adr/0014-owner-managed-mail-identities-and-access.md) | English | Authentication and mail ownership architecture |
+| [Telegram interactive mail ADR](./adr/0016-telegram-interactive-mail.md) | English | Binding authorization, durable operations, and send recovery |
 | [Body storage ADR](./adr/0011-body-storage.md) | English | Mail body storage decisions |
 | [FTS5 search ADR](./adr/0012-fts5-search.md) | English | Search projection and index decisions |
 | [Outbound attachments ADR](./adr/0013-outbound-attachments.md) | English | Attachment sending decisions |

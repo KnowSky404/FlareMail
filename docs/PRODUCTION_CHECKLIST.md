@@ -325,6 +325,10 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
 - [ ] If Telegram is enabled, a private-chat bind/confirm/enable test was
   separately approved and observed; local fake fetch, Cron invocation, and
   health 200 were not recorded as real Telegram delivery proof.
+- [ ] If Telegram interactions are enabled, separately authorized synthetic
+  use verified the current callback subscription, permission revocation, live
+  mailbox state and identity-safe confirmed reply. Record actual test clients
+  and distinguish provider acceptance from webhook-confirmed delivery.
 - [ ] Evidence contains no secrets, message body, raw MIME or complete R2 key.
 
 ## Rollback readiness and incident recovery
@@ -381,3 +385,27 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
   credentials fail. If needed, roll back the Worker to a schema-compatible
   version with separate authorization. Keep the additive migration and revoked
   grant history. Review the [operation guide](MCP.md).
+
+## Schema 44 Telegram interactive mail upgrade
+
+- [ ] Confirm independent PRE evidence, exact accepted SHA, target D1, a
+  recovery bookmark and every active Worker that can access that D1. Use a
+  schema-compatible release order or a reviewed pause and drain. Shell and
+  browser operations keep the existing target and approval boundaries.
+- [ ] Verify legacy and empty-database migration checks, default-off settings
+  on an existing binding, persistence of outstanding notification work and
+  Owner removal and Cron cleanup. After the authorized migration, check the
+  actual D1 schema metadata, authenticated readiness and `interactionSchemaReady`
+  in Telegram settings.
+- [ ] With separate authorization, update the intended Bot's Webhook to
+  `message` and `callback_query`; verify the exact URL and existing update
+  delivery. Keep production and test Bots separate. Enable interaction only
+  through Owner settings after feature acceptance.
+- [ ] Before using a real Telegram Bot, verify `observability.traces.enabled`
+  is `false` on the effective Worker version. Use only redacted identifiers
+  and outcomes as evidence. [Telegram configuration](TELEGRAM.md#configuration)
+- [ ] Confirm rollback can stop interactions while keeping notifications and
+  new schema data. Use a schema-44-compatible notification build for a code
+  rollback. Preserve the outbound snapshots and provider delivery evidence.
+  D1 restore requires separate approval and post-bookmark write review.
+  [Telegram rollout and rollback](TELEGRAM.md#schema-44-rollout-and-rollback)

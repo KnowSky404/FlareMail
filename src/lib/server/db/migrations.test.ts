@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { hasReliableThreadContext } from '$lib/server/workspace/shared';
-import { isWorkspaceRuntimeSchemaVersion } from './schema-version';
+import { FLAREMAIL_SCHEMA_VERSION, isWorkspaceRuntimeSchemaVersion } from './schema-version';
 
 const repositoryRoot = resolve(import.meta.dir, '../../../..');
 const migrationsDirectory = join(repositoryRoot, 'migrations');
@@ -82,12 +82,48 @@ describe('versioned D1 migrations', () => {
     `);
     expect(isWorkspaceRuntimeSchemaVersion(42)).toBe(true);
     expect(isWorkspaceRuntimeSchemaVersion(41)).toBe(false);
-    applyMigrations(database);
+    database.exec(readFileSync(join(migrationsDirectory, '0043_mcp_integration.sql'), 'utf8'));
     expect(database.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 43 });
     expect(database.query('SELECT id, owner_user_id, text_body FROM email_messages').all())
       .toEqual([{ id: 'message', owner_user_id: 'owner', text_body: 'Existing body' }]);
     expect(tableCount(database, 'mcp_policies')).toBe(0);
     expect(tableCount(database, 'mcp_grants')).toBe(0);
+  });
+
+  test('adds default-off Telegram interaction state to schema 43 without replacing existing bindings or notifications', () => {
+    using database = createDatabase();
+    database.exec('PRAGMA foreign_keys = ON');
+    applyMigrationsThrough(database, '0043_mcp_integration.sql');
+    database.exec(`
+      INSERT INTO workspace_users (id, name, role) VALUES ('owner', 'Owner', 'Owner');
+      INSERT INTO workspace_telegram_bindings (
+        user_id, binding_id, state, telegram_user_id, telegram_chat_id, enabled, summary_enabled, authorization_version, created_at, updated_at
+      ) VALUES ('owner', 'binding', 'active', '42', '42', 1, 1, 8, 'created', 'updated');
+      INSERT INTO email_messages (id, owner_user_id, "from", "to", "timestamp", raw_key)
+      VALUES ('mail', 'owner', 'sender@example.test', 'owner@example.test', 'created', '');
+      INSERT INTO workspace_telegram_deliveries (
+        id, owner_user_id, email_message_id, binding_id, authorization_version, status,
+        telegram_message_id, next_attempt_at, created_at, updated_at
+      ) VALUES ('delivery', 'owner', 'mail', 'binding', 8, 'sent', '99', 'created', 'created', 'updated');
+    `);
+    applyMigrations(database);
+    expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
+    expect(database.query('SELECT schema_version FROM workspace_schema_metadata').get())
+      .toEqual({ schema_version: FLAREMAIL_SCHEMA_VERSION });
+    expect(database.query(`SELECT enabled, summary_enabled, authorization_version, interaction_enabled,
+      body_enabled, reply_enabled, organize_enabled, block_sender_enabled, locale, interaction_version
+      FROM workspace_telegram_bindings`).get()).toEqual({
+      enabled: 1, summary_enabled: 1, authorization_version: 8, interaction_enabled: 0,
+      body_enabled: 0, reply_enabled: 0, organize_enabled: 0, block_sender_enabled: 0,
+      locale: 'zh-CN', interaction_version: 1
+    });
+    expect(database.query(`SELECT status, telegram_message_id, bot_identity, interaction_version
+      FROM workspace_telegram_deliveries`).get()).toEqual({
+      status: 'sent', telegram_message_id: '99', bot_identity: null, interaction_version: null
+    });
+    expect(tableCount(database, 'workspace_telegram_webhooks')).toBe(0);
+    expect(tableCount(database, 'workspace_telegram_interactions')).toBe(0);
+    expect(database.query('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
   test('keeps schema.sql aligned with the versioned migration result', () => {
@@ -622,7 +658,8 @@ describe('versioned D1 migrations', () => {
       '0040_recover_masked_resend_terminal_events.sql',
       '0041_recover_terminal_outcomes_across_retries.sql',
       '0042_correct_stale_legacy_failure_receipts.sql',
-      '0043_mcp_integration.sql'
+      '0043_mcp_integration.sql',
+      '0044_telegram_interactive_mail.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -728,7 +765,8 @@ describe('versioned D1 migrations', () => {
       'telegram_username', 'telegram_display_name', 'candidate_challenge_id',
       'candidate_expires_at', 'enabled', 'privacy_mode', 'summary_enabled', 'ai_summary_enabled',
       'authorization_version', 'bound_at', 'confirmed_at', 'revoked_at',
-      'last_sent_at', 'last_error_code', 'last_error_at', 'created_at', 'updated_at'
+      'last_sent_at', 'last_error_code', 'last_error_at', 'created_at', 'updated_at',
+      'interaction_enabled', 'body_enabled', 'reply_enabled', 'organize_enabled', 'block_sender_enabled', 'locale', 'interaction_version'
     ]));
     expect(tableColumns(db, 'workspace_telegram_bind_challenges')).toEqual(new Set([
       'id', 'owner_user_id', 'token_hash', 'status', 'expires_at', 'consumed_at', 'consumed_update_id',
@@ -742,7 +780,7 @@ describe('versioned D1 migrations', () => {
       'authorization_version', 'privacy_mode', 'summary_enabled', 'ai_summary_enabled', 'ai_attempted', 'status', 'attempts', 'max_attempts', 'next_attempt_at',
       'claim_token', 'lease_expires_at', 'external_started', 'external_started_at',
       'telegram_message_id', 'last_error_code', 'last_error_at', 'completed_at',
-      'created_at', 'updated_at'
+      'created_at', 'updated_at', 'interaction_version', 'bot_identity'
     ]));
     expect(tableColumns(db, 'workspace_telegram_rate_limits')).toEqual(new Set([
       'user_id', 'action', 'attempt_count', 'window_started_at', 'reset_at', 'updated_at'
@@ -757,7 +795,7 @@ describe('versioned D1 migrations', () => {
       new Set(['id', 'user_id', 'email_message_id', 'is_read', 'is_starred', 'deleted_at', 'archived_at', 'quarantined_at', 'created_at', 'updated_at'])
     );
     expect(db.query('SELECT schema_name, schema_version FROM workspace_schema_metadata').all()).toEqual([
-      { schema_name: 'flaremail', schema_version: 43 }
+      { schema_name: 'flaremail', schema_version: FLAREMAIL_SCHEMA_VERSION }
     ]);
 
     expect(db.query(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'workspace_users_telegram_delete_cleanup'`).get())
@@ -808,7 +846,8 @@ describe('versioned D1 migrations', () => {
         'idx_workspace_telegram_deliveries_claim',
         'idx_workspace_telegram_deliveries_lease',
         'idx_workspace_telegram_deliveries_owner_history',
-        'idx_workspace_telegram_deliveries_email'
+        'idx_workspace_telegram_deliveries_email',
+        'idx_workspace_telegram_deliveries_interactive_target'
       ])
     );
 

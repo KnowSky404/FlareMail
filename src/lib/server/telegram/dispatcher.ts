@@ -7,6 +7,8 @@ import {
   isReservedTelegramAiAuthorized,
   cleanupTelegramState,
   hasTelegramTables,
+  hasInteractiveTelegramTables,
+  findTelegramBinding,
   markTelegramCancelled,
   markTelegramExternalStarted,
   markTelegramFailure,
@@ -18,7 +20,10 @@ import {
 } from '$lib/server/db/telegram';
 import { buildTelegramNotification } from './message';
 import { TelegramApiError, sendTelegramMessage, type TelegramFetch } from './api';
-import { resolveTelegramConfig } from './config';
+import { resolveTelegramConfig, resolveTelegramInteractionIdentity } from './config';
+import { buildTelegramNotificationActions } from './interaction';
+import { cleanupTelegramInteractions } from '$lib/server/db/telegram-interactions';
+import { normalizeLocale } from '$lib/i18n/locale';
 import { workspaceMailAi } from '$lib/server/workspace/ai';
 import { findUserById } from '$lib/server/db/users';
 import { mapUserRowToProfile, type WorkspaceContext } from '$lib/server/workspace/shared';
@@ -72,12 +77,16 @@ async function markUnknownAfterFinalizationFailure(db: D1Database, deliveryId: s
 
 export async function dispatchTelegramOutbox(env: CloudflareEnv, options: TelegramDispatchOptions = {}) {
   const config = resolveTelegramConfig(env);
-  if (!config.ready || !env.DB || !await hasTelegramTables(env.DB)) return { processed: 0, sent: 0, failed: 0, retryable: 0, unknown: 0 };
   const started = (options.now ?? Date.now)();
   const limit = Math.max(1, Math.min(20, Math.trunc(options.limit ?? 5)));
   const budget = Math.max(250, Math.min(25_000, Math.trunc(options.timeBudgetMs ?? 20_000)));
   const result = { processed: 0, sent: 0, failed: 0, retryable: 0, unknown: 0 };
   const now = new Date(started).toISOString();
+  if (!env.DB) return result;
+  const interactiveReady = (config.ready || options.cleanup) && await hasInteractiveTelegramTables(env.DB);
+  if (interactiveReady && options.cleanup) await cleanupTelegramInteractions(env.DB, now).catch(() => undefined);
+  if (!config.ready || !await hasTelegramTables(env.DB)) return result;
+  const botIdentity = interactiveReady ? await resolveTelegramInteractionIdentity(config) : null;
   if (options.cleanup) await cleanupTelegramState(env.DB, now).catch(() => undefined);
   await markTelegramStaleUnknown(env.DB, now);
 
@@ -148,13 +157,32 @@ export async function dispatchTelegramOutbox(env: CloudflareEnv, options: Telegr
       continue;
     }
 
-    const sendSettings = await markTelegramExternalStarted(env.DB, claimed.id, claimed.claim_token, new Date((options.now ?? Date.now)()).toISOString());
+    let locale: ReturnType<typeof normalizeLocale> | undefined;
+    let actions: Awaited<ReturnType<typeof buildTelegramNotificationActions>> = null;
+    if (botIdentity) {
+      try {
+        const binding = await findTelegramBinding(env.DB, claimed.owner_user_id);
+        if (binding?.binding_id === claimed.binding_id && binding.authorization_version === claimed.authorization_version) {
+          locale = normalizeLocale(binding.locale);
+          if (claimed.privacy_mode !== 1 && binding.interaction_enabled === 1) {
+            actions = await buildTelegramNotificationActions(env, {
+              binding, botIdentity, appBaseUrl: config.appBaseUrl!, emailId: claimed.email_message_id, deliveryId: claimed.id
+            });
+          }
+        }
+      } catch {
+        // An interaction setup failure must leave the ordinary notification usable.
+      }
+    }
+
+    const sendSettings = await markTelegramExternalStarted(env.DB, claimed.id, claimed.claim_token, new Date((options.now ?? Date.now)()).toISOString(), interactiveReady);
     if (!sendSettings) {
       if ((options.now ?? Date.now)() < leaseUntil) {
         await markTelegramCancelled(env.DB, claimed.id, claimed.claim_token, 'binding_or_message_changed').catch(() => undefined);
       }
       continue;
     }
+    if (sendSettings.privacyMode || sendSettings.interactionVersion !== actions?.interactionVersion) actions = null;
     const payload = buildTelegramNotification({
       appBaseUrl: config.appBaseUrl!,
       emailMessageId: claimed.email_message_id,
@@ -167,7 +195,7 @@ export async function dispatchTelegramOutbox(env: CloudflareEnv, options: Telegr
       privacyMode: sendSettings.privacyMode,
       summaryEnabled: sendSettings.summaryEnabled,
       aiSummary: sendSettings.aiSummaryEnabled ? aiSummary : undefined,
-      timezone: claimed.timezone
+      timezone: claimed.timezone, locale, actions: actions?.markup
     });
 
     const controller = new AbortController();
@@ -177,11 +205,15 @@ export async function dispatchTelegramOutbox(env: CloudflareEnv, options: Telegr
         chatId: claimed.telegram_chat_id,
         text: payload.text,
         disableWebPagePreview: payload.disable_web_page_preview,
-        replyMarkup: payload.reply_markup
+        replyMarkup: payload.reply_markup,
+        protectContent: Boolean(actions)
       }, { fetchImpl: options.fetchImpl, signal: controller.signal });
       clearTimeout(timeout);
       try {
-        await markTelegramSent(env.DB, { deliveryId: claimed.id, claimToken: claimed.claim_token, messageId: sent.messageId });
+        await markTelegramSent(env.DB, {
+          deliveryId: claimed.id, claimToken: claimed.claim_token, messageId: sent.messageId,
+          ...(actions ? { botIdentity: actions.botIdentity, interactionVersion: actions.interactionVersion, interactionId: actions.id } : {})
+        });
         result.sent += 1;
       } catch {
         await markUnknownAfterFinalizationFailure(env.DB, claimed.id, claimed.claim_token, 'unknown_finalize_after_send');

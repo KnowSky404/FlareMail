@@ -39,3 +39,5 @@ SSH 可用 `cf auth login --no-browser`。核对仓库部署文档中的兼容�
 5. 检查 `/api/health` 和登录后的 `/api/readiness`，再验收登录、邮箱、附件、权限及适用的邮件事件、定时任务和供应商链路。
 
 Worker 回滚与 D1 恢复分别评估。选择兼容当前 schema 的 Worker，数据恢复前核对恢复点之后的写入并取得独立授权。启用单 Worker PRE 收信的环境要保留保留地址拒收保护，回滚时暂停 PRE 投递。进一步操作见 [运维与恢复](Maintenance-zh-CN)。
+
+Telegram 交互升级先确认所有 D1 消费者兼容迁移 0044，并准备可在 schema 44 上运行的通知回退版本。迁移后在设置更新 Webhook，再按需开启权限。仅使用独立测试 Bot 验收新的回调。[Telegram 升级](Integrations-zh-CN#已有部署升级)

@@ -13,12 +13,11 @@ Remote maintenance uses global cf's OAuth profile or `CLOUDFLARE_API_TOKEN`. Aut
 
 The local template enables Workers Observability logs and traces for isolated
 debugging. The deployment template keeps application logs but disables Worker
-traces by default because Telegram's Bot API requires the bot token in the
-provider URL and this repository cannot verify URL-path redaction in every
-Observability surface. If traces are enabled after an account-level redaction
-review, do not export or persist unredacted request URLs. Application logs
-contain correlation IDs and stable internal IDs only. Do not add credentials,
-email bodies, raw headers, R2 object contents, or access tokens to logs.
+traces by default. Telegram's Bot API requires the token in the provider URL,
+and interactive requests can contain mail text. Confirm traces are disabled
+in the effective Worker configuration before enabling a real Telegram Bot.
+Application logs contain correlation IDs and stable internal IDs only. Keep
+credentials, mail bodies, raw headers and R2 object contents out of logs.
 
 ## Telegram operational checks
 
@@ -30,7 +29,7 @@ checks from the existing Resend and Email Routing checks:
   enabling the global switch;
 - inspect only safe Bot API metadata with `getMe` and `getWebhookInfo`;
 - confirm the exact HTTPS webhook has no Access/WAF authentication challenge
-  and no redirect;
+  and no redirect, and subscribes to `message` and `callback_query`;
 - inspect outbox counts/statuses and Cron execution without selecting message
   bodies or raw MIME;
 - distinguish local fake-fetch/isolated D1 evidence from authenticated
@@ -38,10 +37,13 @@ checks from the existing Resend and Email Routing checks:
 - treat `unknown_delivery` as an operator review state, never as proof that a
   Telegram message was absent.
 
-Disabling the global var or deploying a previous Worker is additive. Do not
-drop Telegram tables, delete outbox history, or reuse a production Bot for a
-local `getUpdates` session during rollback. A token rotation requires a
-reviewed secret update, `getMe`, `setWebhook`, and `getWebhookInfo` sequence.
+To retain notifications during an interaction incident, disable the master
+interaction switch. Reconcile existing reply attempts in the Sent delivery
+timeline. Use the existing outbound snapshot and provider idempotency window
+for any retry. For code rollback after migration 0044, a reviewed Worker must
+serve against schema 44. Preserve the new tables and delivery history. A token
+rotation requires a reviewed secret update, `getMe`, `setWebhook`, and
+`getWebhookInfo` sequence. [Telegram rollout and rollback](./TELEGRAM.md#schema-44-rollout-and-rollback)
 
 ## Historical mail identity backfill
 
@@ -323,9 +325,9 @@ switching production. See the [schema 42 cutover checklist](PRODUCTION_CHECKLIST
 
 ## Schema 43 and Remote MCP
 
-The current Worker accepts schema 42 during the rollout and uses schema 43 after
-migration 0043. This migration advances the schema even with MCP disabled. After
-migration, a code rollback requires a build verified against schema 43. Follow
+The MCP rollout used a Worker compatible with schema 42 before migration
+0043 advanced the schema to 43, even with MCP disabled. D1 code rollback uses
+a build verified against the schema actually present. Follow
 the [schema 43 checklist](PRODUCTION_CHECKLIST.md#schema-43-mcp-upgrade) for
 migration and recovery, and the [MCP guide](MCP.md) for the optional KV, URL and
 Access settings and PRE acceptance.

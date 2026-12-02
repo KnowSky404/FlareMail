@@ -62,6 +62,8 @@ import { ApiError } from '$lib/server/http/api';
 export interface OutboundSubmissionOptions {
   requestId?: string | null;
   gateway?: OutboundMailGateway;
+  /** Revalidate a channel-specific grant after persistence, immediately before the provider call. */
+  beforeProviderSubmit?: (message: Readonly<MailMessage>) => Promise<void>;
 }
 
 export class OutboundRateLimitError extends Error {
@@ -72,6 +74,7 @@ export class OutboundRateLimitError extends Error {
 }
 
 const safeRequestId = (value: string | null | undefined) => value?.trim().match(/^[A-Za-z0-9._:-]{1,128}$/u)?.[0];
+const sendRequestKey = (userId: string, requestId: string) => `flaremail:send:${userId}:${requestId}`;
 const headerValue = (value: string | null | undefined) => value?.replace(/[\r\n]+/g, ' ').trim() || undefined;
 const isUniqueConstraintError = (error: unknown) => error instanceof Error && /unique constraint|constraint failed/iu.test(error.message);
 
@@ -226,35 +229,51 @@ async function refreshedResult(env: CloudflareEnv, session: WorkspaceContext, me
   return { message, metrics: await getMailboxMetrics(env.DB, session.userId), metricsScope: { identityFilter: null } };
 }
 
+export async function findWorkspaceOutboundSubmission(env: CloudflareEnv, session: WorkspaceContext, requestId: string) {
+  const normalized = safeRequestId(requestId);
+  if (session.storage !== 'd1' || !env.DB || !normalized) return null;
+  const message = await findMessageByIdempotencyKey(env.DB, session.userId, sendRequestKey(session.userId, normalized));
+  if (!message) return null;
+  return { messageId: message.id, delivery: await findDeliveryStatus(env.DB, session.userId, message.id) };
+}
+
+interface OutboundAttempt {
+  number: number;
+  startedAt: string;
+}
+
+function startAttemptStatements(db: D1Database, session: WorkspaceContext, messageId: string, idempotencyKey: string, provider: string, attempt: OutboundAttempt) {
+  const starting = statusPayload({ session, messageId, idempotencyKey, provider,
+    status: 'submitting', attempts: attempt.number, remoteTimestamp: attempt.startedAt });
+  return [
+    attempt.number === 1 ? insertOutboundStatus(db, starting) : claimOutboundRetry(db, starting),
+    insertDeliveryAttempt(db, { id: crypto.randomUUID(), messageId, userId: session.userId,
+      attemptNumber: attempt.number, idempotencyKey, provider, providerMessageId: null, status: 'submitting', error: null,
+      startedAt: attempt.startedAt, completedAt: null, createdAt: attempt.startedAt })
+  ];
+}
+
 async function submitPersistedMessage(
   env: CloudflareEnv,
   session: WorkspaceContext,
   message: MailMessage,
   idempotencyKey: string,
-  attempts: number,
+  attempt: OutboundAttempt,
   gateway: OutboundMailGateway,
   provider: string,
   body?: CanonicalBody,
-  attachments?: OutboundMailAttachment[]
+  attachments?: OutboundMailAttachment[],
+  beforeProviderSubmit?: OutboundSubmissionOptions['beforeProviderSubmit']
 ) {
-  const startedAt = nowIso();
-  const attemptNumber = attempts + 1;
-  const d1StartedAt = Date.now();
-  const starting = statusPayload({ session, messageId: message.id, idempotencyKey, provider,
-    status: 'submitting', attempts: attemptNumber, remoteTimestamp: startedAt });
-  const [claimed] = await env.DB.batch([
-    attempts === 0 ? insertOutboundStatus(env.DB, starting) : claimOutboundRetry(env.DB, starting),
-    insertDeliveryAttempt(env.DB, { id: crypto.randomUUID(), messageId: message.id, userId: session.userId,
-      attemptNumber, idempotencyKey, provider, providerMessageId: null, status: 'submitting', error: null,
-      startedAt, completedAt: null, createdAt: startedAt })
-  ]);
-  if (attempts > 0 && !claimed?.meta?.changes) {
-    throw new DeliveryNotRetryableError('status_not_retryable', 'The pending delivery changed before the retry could start.');
-  }
-  console.log(JSON.stringify({ event: 'outbound_phase', phase: 'd1_attempt_persist', durationMs: Date.now() - d1StartedAt }));
-
+  const { number: attemptNumber, startedAt } = attempt;
+  let providerStarted = false;
+  let acceptedProviderId: string | undefined;
   try {
-    const result = await gateway.send(gatewayInput(message, idempotencyKey, body, attachments));
+    const request = gatewayInput(message, idempotencyKey, body, attachments);
+    if (beforeProviderSubmit) await beforeProviderSubmit(message);
+    providerStarted = true;
+    const result = await gateway.send(request);
+    acceptedProviderId = result.providerMessageId;
     const completedAt = nowIso();
     const state = statusPayload({ session, messageId: message.id, idempotencyKey, provider, status: 'submitted',
       attempts: attemptNumber, providerMessageId: result.providerMessageId, remoteTimestamp: completedAt });
@@ -263,7 +282,7 @@ async function submitPersistedMessage(
       rememberAcceptedProviderId(env.DB, state),
       finishDeliveryAttempt(env.DB, { messageId: message.id, attemptNumber, providerMessageId: result.providerMessageId,
         status: 'submitted', error: null, completedAt }),
-      ...(attempts > 0 ? [recoverAcceptedProviderAfterRejection(env.DB, message.id, session.userId)] : []),
+      ...(attemptNumber > 1 ? [recoverAcceptedProviderAfterRejection(env.DB, message.id, session.userId)] : []),
       clearSupersededReplayMarkers(env.DB, message.id),
       attachMatchedOutboundEvents(env.DB, result.providerMessageId),
       upsertOutboundReceipt(env.DB, { messageId: message.id, userId: session.userId, provider, attemptNumber,
@@ -277,9 +296,19 @@ async function submitPersistedMessage(
     ]);
     await reconcilePendingResendEvents(env, result.providerMessageId).catch(() => undefined);
   } catch (cause) {
-    const error = isOutboundGatewayError(cause)
-      ? cause
-      : new OutboundGatewayError('network_unknown', 'Outbound request outcome is unknown.', { retryable: true });
+    if (acceptedProviderId) {
+      // D1 may commit the acceptance batch even when its acknowledgement is lost.
+      const persisted = await findDeliveryStatus(env.DB, session.userId, message.id);
+      if (persisted?.provider_message_id === acceptedProviderId) {
+        await reconcilePendingResendEvents(env, acceptedProviderId).catch(() => undefined);
+        return;
+      }
+    }
+    const error = !providerStarted
+      ? new OutboundGatewayError('client_error', 'Outbound submission stopped before contacting the provider.', { retryable: false })
+      : isOutboundGatewayError(cause)
+        ? cause
+        : new OutboundGatewayError('network_unknown', 'Outbound request outcome is unknown.', { retryable: true });
     const completedAt = nowIso();
     const status = failedStatus(error);
     const completed = status === 'submitting' ? null : completedAt;
@@ -291,7 +320,7 @@ async function submitPersistedMessage(
       }),
       finishDeliveryAttempt(env.DB, { messageId: message.id, attemptNumber, providerMessageId: null,
         status, error: error.message, completedAt: completed }),
-      ...(status === 'failed' && attempts > 0 ? [
+      ...(status === 'failed' && attemptNumber > 1 ? [
         recoverAcceptedProviderAfterRejection(env.DB, message.id, session.userId),
         attachRecoveredOutboundEvents(env.DB, message.id, session.userId)
       ] : []),
@@ -302,10 +331,11 @@ async function submitPersistedMessage(
         messageId: message.id, userId: session.userId, provider, eventType: 'submission', eventCreatedAt: completedAt,
         summary: error.message, payloadJson: JSON.stringify({ status, kind: error.kind, remoteStatus: error.remoteStatus }) }))
     ]);
-    if (attempts > 0) {
+    if (attemptNumber > 1) {
       const current = await findDeliveryStatus(env.DB, session.userId, message.id);
       if (current?.provider_message_id) await reconcilePendingResendEvents(env, current.provider_message_id).catch(() => undefined);
     }
+    if (!providerStarted) throw cause;
     if (error.kind === 'configuration' || error.kind === 'idempotency_conflict') throw error;
   }
 }
@@ -328,7 +358,7 @@ export async function sendWorkspaceMessage(
   if (!draftId && !requestId) {
     throw new OutboundGatewayError('client_error', 'A valid Idempotency-Key is required for a new outbound message.', { retryable: false });
   }
-  const idempotencyKey = requestId ? `flaremail:send:${session.userId}:${requestId}` : `flaremail:send:${messageId}`;
+  const idempotencyKey = requestId ? sendRequestKey(session.userId, requestId) : `flaremail:send:${messageId}`;
   const existing = await findMessageByIdempotencyKey(env.DB, session.userId, idempotencyKey);
   if (existing) {
     const delivery = await findDeliveryStatus(env.DB, session.userId, existing.id);
@@ -437,6 +467,10 @@ export async function sendWorkspaceMessage(
       .bind(message.id, session.userId, draftId));
     statements.push(deleteDraft(env.DB, session.userId, draftId));
   }
+  // The initial attempt and its exact payload must survive together if the Worker stops before sending.
+  const attempt = { number: 1, startedAt: nowIso() };
+  statements.push(...startAttemptStatements(env.DB, session, message.id, idempotencyKey, provider, attempt));
+  const d1StartedAt = Date.now();
   try {
     await env.DB.batch(statements);
   } catch (error) {
@@ -462,17 +496,19 @@ export async function sendWorkspaceMessage(
     }
     throw error;
   }
+  console.log(JSON.stringify({ event: 'outbound_phase', phase: 'd1_attempt_persist', durationMs: Date.now() - d1StartedAt }));
 
   await submitPersistedMessage(
     env,
     session,
     message,
     idempotencyKey,
-    0,
+    attempt,
     gateway,
     provider,
     bodyObject?.body,
-    draftAttachments.provider
+    draftAttachments.provider,
+    options.beforeProviderSubmit
   );
   return refreshedResult(env, session, message.id);
 }
@@ -523,12 +559,19 @@ export async function retryWorkspaceMessageDelivery(
     body = await readBodyObject(env.BUCKET, object.r2_key, object.size_bytes, object.sha256);
   }
   const attachments = await loadOutboundAttachments(env, session.userId, 'message', messageId);
+  const attempt = { number: delivery.attempts + 1, startedAt: nowIso() };
+  const d1StartedAt = Date.now();
+  const [claimed] = await env.DB.batch(startAttemptStatements(env.DB, session, message.id, delivery.idempotency_key, provider, attempt));
+  if (!claimed?.meta?.changes) {
+    throw new DeliveryNotRetryableError('status_not_retryable', 'The pending delivery changed before the retry could start.');
+  }
+  console.log(JSON.stringify({ event: 'outbound_phase', phase: 'd1_attempt_persist', durationMs: Date.now() - d1StartedAt }));
   await submitPersistedMessage(
     env,
     session,
     message,
     delivery.idempotency_key,
-    delivery.attempts,
+    attempt,
     gateway,
     provider,
     body,

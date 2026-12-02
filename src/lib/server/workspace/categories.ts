@@ -5,6 +5,7 @@ import {
   normalizeInboxCategory,
   isMailInboxCategory,
   resolveInboxCategory,
+  type MailInboxCategory,
   type MailboxCategoryMutationRequest,
   type MailboxCategoryMutationResult,
   type MailboxCategoryMutationScope
@@ -12,13 +13,19 @@ import {
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { inboundScopeSql, listOwnedMailboxMutationRows, workspaceScopeSql } from '$lib/server/db/messages';
 import { mailboxIdentityFilterExists } from '$lib/server/db/mail-identities';
+import type { SqlWritePredicate } from '$lib/server/db/write-predicate';
 import { ApiError } from '$lib/server/http/api';
 import type { WorkspaceContext } from './shared';
 
 export async function changeMailboxCategories(
   env: CloudflareEnv,
   workspace: WorkspaceContext,
-  input: MailboxCategoryMutationRequest
+  input: MailboxCategoryMutationRequest,
+  options: {
+    beforeWrite?: () => Promise<void>;
+    expectedInboundState?: { version: string | null; override: MailInboxCategory | null };
+    writeAuthorization?: SqlWritePredicate;
+  } = {}
 ): Promise<MailboxCategoryMutationResult> {
   if (input && typeof input === 'object') {
     input = { ...input, category: normalizeInboxCategory(input.category) as typeof input.category,
@@ -50,6 +57,10 @@ export async function changeMailboxCategories(
     throw new ApiError(404, 'MAIL_IDENTITY_NOT_FOUND', '所选邮件身份不存在或不属于当前工作区。');
   }
   const ids = [...new Set(input.ids)];
+  const { expectedInboundState, writeAuthorization } = options;
+  if (writeAuthorization && (ids.length !== 1 || !isInboundMessageId(ids[0]))) {
+    throw new ApiError(400, 'MAILBOX_ACTION_INVALID', 'This operation requires one inbound email.');
+  }
   // Leave room for owner and scope bindings within D1's statement parameter limit.
   const selected = [];
   for (let index = 0; index < ids.length; index += 80) {
@@ -78,12 +89,21 @@ export async function changeMailboxCategories(
           WHERE owner_user_id = ?${input.onlyIfAutomatic ? ' AND inbox_category_v2 IS NULL' : ''} AND id IN (
             SELECT e.id FROM email_messages AS e
             LEFT JOIN workspace_email_states AS state ON state.user_id = e.owner_user_id AND state.email_message_id = e.id
-            WHERE e.owner_user_id = ? AND state.deleted_at IS NULL AND e.id IN (${placeholders})${clause.sql}
-          )`).bind(input.category, workspace.userId, workspace.userId, ...chunk, ...clause.bindings));
+            WHERE e.owner_user_id = ? AND state.deleted_at IS NULL AND state.quarantined_at IS NULL
+              AND e.id IN (${placeholders})${clause.sql}
+              ${expectedInboundState ? 'AND state.updated_at IS ? AND e.inbox_category_v2 IS ?' : ''}
+              ${writeAuthorization ? `AND (${writeAuthorization.sql})` : ''}
+          )`).bind(input.category, workspace.userId, workspace.userId, ...chunk, ...clause.bindings,
+            ...(expectedInboundState ? [expectedInboundState.version, expectedInboundState.override] : []),
+            ...(writeAuthorization?.bindings ?? [])));
       }
     }
   }
-  await env.DB.batch(statements);
+  await options.beforeWrite?.();
+  const writes = await env.DB.batch(statements);
+  if ((expectedInboundState || writeAuthorization) && !writes.some(({ meta }) => meta.changes)) {
+    throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
+  }
 
   const summaries: MailboxCategoryMutationResult['summaries'] = [];
   // Bounded metadata reads: never load message bodies or alter sender identities.

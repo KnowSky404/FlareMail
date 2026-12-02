@@ -1,12 +1,11 @@
-# FlareMail Telegram notifications
+# FlareMail Telegram mail
 
 For a FlareMail profile photo for your Telegram account or bot, use the
 [Logo downloads](./brand/README.md) (1024 × 1024 JPG/PNG avatars).
 
-Telegram notifications are an additive, one-Bot-per-Worker channel for
-inbound mail. Each workspace user can bind one Telegram private chat. A
-binding is a candidate until the user confirms it in FlareMail, and it remains
-disabled until the user explicitly enables notifications.
+Each Worker has one optional Telegram Bot for inbound notifications and mail
+actions. The Owner can bind one Telegram private chat, confirm it in FlareMail,
+then explicitly enable notifications and any mail interaction permissions.
 
 This feature does not replace Resend, Cloudflare Email Routing, the legacy
 `INBOUND_NOTIFICATION_ENABLED` / `NOTIFICATION_EMAIL` path, or the profile
@@ -34,21 +33,132 @@ The outbox stores ownership, message ID, binding ID, and authorization
 version, not raw MIME, body, attachment bytes, or a copied notification
 payload. The dispatcher reloads the message and binding before every send.
 
-The Telegram message contains either a privacy-mode line or the sender,
-recipient, subject, server-persisted receive time rendered in the user's
+The Telegram notification contains either a privacy-mode line or the sender,
+recipient, subject, server-persisted receive time rendered in the Owner's
 stored timezone, attachment count, and an optional bounded plain-text summary.
 The receive time is `email_messages.created_at`; an untrusted RFC 5322
 `Date` header is not used as the delivery clock. Invalid user timezone values
-fall back to UTC. The message never includes the full body or attachments. A
-single inline button points to the existing FlareMail mailbox URL state:
-`?folder=inbox&message=email:<storage-id>`. Web page previews and Telegram
-markup parsing are disabled.
+fall back to UTC. Full bodies are available separately on request if permitted.
+Notifications include a **View in FlareMail** link using authenticated mailbox
+URL state (`?folder=inbox&message=email:<storage-id>`). An eligible notification
+also includes action buttons for the current mail state and permissions. Web
+page previews and Telegram markup parsing are disabled.
 
 Delivery is at-least-once around the external API boundary. A Worker timeout,
 connection failure, or database finalization failure becomes
 `unknown_delivery` and is never retried automatically. A manual retry warns
 that Telegram may already have displayed the message. A `sent` row is never
 an automatic retry target.
+
+## Mail interaction permissions
+
+Open the Telegram settings tab and expand **Mail interaction**. Existing and
+new bindings start with all five interaction permissions off. Turn on the master
+switch and each permission you want the Bot to use. Choose Simplified Chinese
+or English for the Bot in the same settings. Existing bindings default to
+Simplified Chinese. AI summary language has its own setting.
+
+| Permission | Default | Allows |
+| --- | --- | --- |
+| Enable mail interaction | Off | Grants access to the selected permissions below |
+| Allow viewing full messages | Off | On-demand plain-text mail in the private chat |
+| Allow quick replies | Off | A plain-text reply with a mandatory preview and confirmation |
+| Allow organizing mail | Off | Category, read status, stars, archive, labels, trash and restore |
+| Allow managing blocked senders | Off | Review, add or remove an Owner-wide exact sender rule |
+
+The notification switch controls incoming alerts. Privacy mode takes precedence
+over the interaction permissions and keeps the notification to the minimal alert
+and the authenticated Web link. Turning off a permission, switching to privacy
+mode, using `/stop` or unbinding invalidates the affected pending actions. Re-enable
+access and use a current notification to start again.
+
+Telegram Bot private chats are processed by Telegram and are outside its
+end-to-end encrypted Secret Chats. Viewing a body or writing a reply sends
+that content to Telegram. Revocation prevents further access within FlareMail
+but cannot erase content already sent to Telegram or recall a provider request
+that has already started. Content protection is a Telegram client feature.
+
+## Use the mail buttons
+
+An eligible new notification can show **Read full email**, **Quick reply**,
+**Mark as read** or **Mark as unread**, its current category, **Star** or **Unstar**,
+**Archive** or **Unarchive**, and **More actions**. The More actions menu
+contains the applicable label, block sender, and trash or restore controls.
+Use **View in FlareMail** for the full reader and attachments.
+
+- **Read full email** opens the message as plain text. HTML-only messages are
+  converted to text without running scripts or fetching external resources.
+  The Bot sends a separate body message with page controls, **Close body**,
+  and a reader link. It marks partial content. Opening text in Telegram does
+  not mark mail read.
+- The **Category** button shows the current Inbox category and opens the
+  shared category menu. Choose Primary, Transactions, Security, Updates,
+  Subscriptions, or Promotions. A manual choice overrides automation for
+  this message only.
+  Use **Restore automatic category** to clear the manual choice.
+- **Manage labels** adds or removes existing labels on this message. A single
+  Inbox category reflects its purpose. Multiple labels can coexist and are
+  visible across mail folders. Create or rename the labels in FlareMail.
+- **Block sender** shows the exact address and asks for confirmation. Future
+  matching mail to any of the Owner's managed addresses enters Quarantine and
+  skips ordinary notifications. The rule uses the existing MIME From and
+  envelope sender policy and exact address matching. Existing mail remains
+  where it is. Unblocking does not automatically release quarantined mail.
+  [Blocked sender semantics](./specs/blocked-senders.md)
+- **Move to Trash** asks for confirmation. Use **Restore** while the message
+  remains eligible for recovery. Permanent deletion is available in the Web
+  workspace.
+
+`/start` and `/help` explain linking. `/start <token>` is sent by opening a
+fresh one-time binding link. Send `/stop` as a standalone message to revoke
+the binding. Use the buttons to work on individual notifications. Unattached
+chat text is ignored.
+
+## Quick reply
+
+1. Click **Quick reply** and enter plain text as a Telegram reply to the Bot's
+   prompt. You can also use Telegram's native Reply on an eligible notification.
+2. Check **From**, **To**, **Subject**, and the reply body. FlareMail selects the
+   managed identity already matched to the original envelope recipient,
+   including the stored match for a `+tag` address. It resolves the reply
+   address, signature and thread headers using the same rules as Web replies.
+   If that identity cannot send mail, check its sending status in FlareMail.
+3. Choose **Confirm send**, **Continue editing**, or **Cancel**. You can also
+   reply `/cancel` to the text-entry prompt. Editing replaces the confirmation,
+   and only the new preview can submit the edited text. Each prompt targets
+   its own message.
+4. Check the outcome. A submitting request is in progress. **Accepted** means
+   the outbound provider accepted the request. The FlareMail Sent folder and
+   delivery timeline track final delivery or failure independently. If the
+   result is unknown, inspect the existing Sent item and delivery state before
+   deciding whether to retry. Use the workspace's guarded delivery recovery
+   for the same request. A new reply creates a separate send.
+
+If a reply was interrupted before a preview appeared, reopen **Quick reply**
+or reply to the notification again and enter the text. If **Continue editing**
+fails to open a prompt, the original preview can reopen editing or cancel
+until it expires. A Worker interruption can require waiting briefly for
+maintenance to release the edit claim. Use the replacement preview for
+sending. After any attempt to confirm a send, check Sent before starting
+another reply.
+
+Quick replies support plain text up to 2,400 UTF-16 code units and one ordinary
+reply recipient. The reply plus signature must fit the confirmation preview.
+For Reply All, forwarding, formatting and attachments, use the Web workspace.
+
+Initial notification actions expire after seven days. Prompts, confirmation
+buttons and follow-up menus expire after 30 minutes. A change to mail or
+permissions can make a button stale sooner. If the original Telegram message
+can no longer be edited, the Bot can report the outcome in a separate message.
+An edit failure does not repeat the mail operation. For a stale menu, open the
+current notification or FlareMail.
+
+Body reading permits up to 512 KiB of canonical R2 data per message, processes
+up to 64 KiB of HTML and shows up to 24 KiB of extracted text across at most
+eight pages. Larger R2 objects may display a partial local excerpt. Label
+pages show up to eight items. Telegram limits message text to 4,096 characters
+and callback data to 64 bytes. Client rendering and editing behavior can vary.
+[Telegram Bot API](https://core.telegram.org/bots/api)
 
 ## Optional automatic AI summary
 
@@ -62,9 +172,9 @@ to older queued notifications. Privacy mode never generates or displays a summar
 The outbox reuses the mail AI cache and validation. Successful results use a
 300-character plain-text **AI summary**; failures fall back to the ordinary
 snippet without delaying mail persistence or adding a second notification. The
-summary language follows [AI settings](AI.md#summary-language--摘要语言); automatic
-background language is the interface language captured on the last AI-settings
-save. Telegram labels and receive-time formatting retain their existing behavior.
+summary language follows [AI settings](AI.md#summary-language--摘要语言). Automatic
+background summary language is the interface language captured on the last
+AI-settings save.
 
 Each delivery reserves AI generation at most once, separately from Telegram's
 external-send marker. A retry can read an existing ready cache, but does not
@@ -128,16 +238,13 @@ a user-visible or persisted application URL, or application logs. Telegram
 does not provide a webhook secret: FlareMail derives a stable HMAC-based value
 from the Bot Token when no override is set.
 
-The Bot API requires the bot token in the provider endpoint URL, for example
-`https://api.telegram.org/bot<token>/sendMessage`. The Worker does not log
-that URL, but this repository cannot prove that every Cloudflare
-Observability trace, subrequest view, or account export redacts URL path
-segments. The current Workers documentation describes sampling and optional
-trace/log persistence, not a guaranteed Bot-token URL redaction control. Before
-enabling Telegram in production, either verify an account-level redaction
-policy with a safe canary or keep Worker traces disabled and do not export or
-persist request URLs; never share trace artifacts. If that boundary cannot be
-verified, rotate the Bot token after any suspected exposure.
+The Bot API requires the token in requests to Telegram, for example
+`https://api.telegram.org/bot<token>/sendMessage`. Interaction requests can
+contain mail text, and D1 writes can contain a pending reply snapshot. Before
+using a real Bot in PRE or production, verify that the effective Worker version
+has `observability.traces.enabled=false`, as in the production template. Keep
+credentials, request URLs, provider payloads and D1 values out of logs, exports,
+and shared evidence. Local tracing is for isolated mock fixtures only.
 
 When `TELEGRAM_ENABLED=false`, inbound receive processing performs no Telegram
 table scan and makes no Telegram network request. Enabling the switch with
@@ -158,7 +265,8 @@ cannot gain a summary merely because the user enabled it while the row waited.
 The normal setup no longer requires a local `.env`, `curl`, or a separate
 administrator role. It still requires one initial database migration and one
 Bot token entry in Cloudflare, because the token must never be sent through or
-stored in the browser.
+stored in the browser. For an existing database, follow the [rollout and
+rollback order](#schema-44-rollout-and-rollback).
 
 1. Create a Bot with BotFather and copy its username without `@`.
 2. In **Variables and Secrets**, add these non-secret variables: `TELEGRAM_ENABLED=true`,
@@ -167,34 +275,66 @@ stored in the browser.
 3. Add `TELEGRAM_BOT_TOKEN` as a **Secret** value. You may optionally add
    `TELEGRAM_WEBHOOK_SECRET` as an independent override, but it is not needed.
    Do not put either value in Git, D1, browser storage, or a URL.
-4. Apply all ordered migrations through the checkout's current schema version
-   and verify that authenticated readiness reports the expected schema.
+4. Apply all ordered migrations through the checkout's current schema version.
+   Verify the applied migration metadata and authenticated readiness.
    The Telegram tables originate in migrations 0019-0022; migrations 0023-0024
    add Owner/auth separation and managed mail identities without changing the
    Telegram delivery model. Then deploy the Worker and
    click **Deploy** after saving the Dashboard variables/secrets.
 5. Log in to FlareMail. In the Telegram panel, click **连接 / 更新 Webhook**.
    The Worker calls `getMe`, checks that the Bot username matches, and calls
-   `setWebhook` for `/api/webhooks/telegram` automatically.
+   `setWebhook` for `/api/webhooks/telegram` with `message` and `callback_query`.
 6. Click **生成 Telegram 绑定链接**, open it in your private Telegram chat,
    send `/start`, click **确认绑定**, and enable notifications when ready.
 
-Any authenticated workspace session can perform these actions. This project is
-intended for personal use, so it deliberately does not distinguish an
-administrator from an ordinary user. Cloudflare Dashboard access remains the
-boundary for the deployment-level Bot secret and global switch.
+The authenticated workspace Owner performs these actions. Deployment-level
+configuration and secrets are managed through the Worker deployment workflow.
+
+### Upgrade an existing Webhook
+
+Complete the schema and Worker upgrade in the order below. In the Telegram
+settings tab, click **Connect / update webhook**. Existing registrations may
+only accept `message` updates. This action verifies the Bot and registers
+`allowed_updates=["message","callback_query"]` on the same URL with
+`drop_pending_updates=false`. Registration happens on setup, independently of
+normal notification delivery. Telegram applies the event filter to updates
+created after registration. Use a new, eligible notification or a newly
+generated test callback to check the upgraded route.
+
+The settings indicator records the last successful FlareMail registration for
+the current Bot and deployment. A manual Bot API change does not update that
+indicator. Run the settings action after an out-of-band change and confirm the
+actual endpoint and event types with `getWebhookInfo` when authorized.
+
+### Schema 44 rollout and rollback
+
+Migration `0044_telegram_interactive_mail.sql` adds default-off binding
+permissions, the Bot language, Webhook registration metadata and durable
+interaction state to D1. The compatible candidate serves existing features
+before migration, with all new interactions gated on schema 44. Older deployed
+code may reject schema 44. Upgrade or drain every Worker using the target D1
+before migration. After applying it, verify schema version 44 in D1 metadata,
+authenticated readiness, `interactionSchemaReady` in Telegram settings and
+notification delivery. Keep the new permissions disabled until acceptance and
+Owner opt-in. [Production upgrade checklist](PRODUCTION_CHECKLIST.md#schema-44-telegram-interactive-mail-upgrade)
+
+To stop interaction while retaining notifications, turn off the master switch.
+For code rollback, use a reviewed version proven against schema 44 that serves
+notifications without interactive access. Keep the additive migration and
+outbox records for reconciliation. A database restore requires a separate
+authorization and review of writes since the restore point. Review the active
+Webhook and event types when changing Bot configuration or rolling back.
 
 ## Production setup order (advanced/operator reference)
 
 Every remote operation below is an operator action requiring its own approval.
-This repository change does not run migrations, deploy a Worker, register a
-webhook, or send a real Telegram message.
+This order applies to initial setup. For an existing database, use the
+[rollout and rollback order](#schema-44-rollout-and-rollback).
 
 1. Review the release commit, create/verify the intended D1 Time Travel
    bookmark, and apply all ordered migrations required by the release to the intended D1
-   database using the [production checklist](PRODUCTION_CHECKLIST.md). Confirm
-   the release’s expected schema through authenticated readiness before enabling
-   the feature.
+   database. Confirm the migration metadata and authenticated readiness before
+   enabling the feature. [Production checklist](PRODUCTION_CHECKLIST.md)
 2. Create a Bot with BotFather. Record the username without `@`. Keep the
    returned token in the secret manager only.
 3. Deploy with `TELEGRAM_ENABLED=false` first, upload the Telegram Bot Token
@@ -207,13 +347,14 @@ webhook, or send a real Telegram message.
 5. The authenticated settings page can verify the bot identity and register
    exactly one webhook at:
    `https://<PUBLIC_HOST>/api/webhooks/telegram`, with the derived or explicitly
-   configured secret header and `allowed_updates=["message"]`. An operator may use the manual
+   configured secret header and `allowed_updates=["message","callback_query"]`. An operator may use the manual
    Bot API checks below instead. The endpoint must not be redirected by
    Cloudflare Access, an origin proxy, or a trailing-slash rule.
-6. Verify `getWebhookInfo` reports the intended URL, no pending-error backlog,
-   and a recent successful delivery. Only then log in to FlareMail, generate a
-   binding link, open it in the intended Telegram private chat, send `/start`,
-   click **确认绑定**, and separately enable notifications.
+6. Verify `getWebhookInfo` reports the intended URL, update types and no
+   pending-error backlog. Log in to FlareMail, generate a binding link, open
+   it in the intended Telegram private chat, send `/start`, click **确认绑定**,
+   and separately enable notifications. Record authorized live delivery
+   evidence independently of Webhook registration.
 
 Useful Bot API methods are `getMe`, `setWebhook`, `getWebhookInfo`, and
 `deleteWebhook`. A webhook Bot must not also be polled with `getUpdates`; the
@@ -241,10 +382,10 @@ The rendered config files should POST to the corresponding endpoints:
 `.../getMe`, `.../setWebhook`, `.../getWebhookInfo`, and
 `.../deleteWebhook`. The `setWebhook` request body must contain the exact
 `https://<PUBLIC_HOST>/api/webhooks/telegram` URL, the derived or configured
-`secret_token`, `allowed_updates:["message"]`, and
-`drop_pending_updates:false`. Inspect only the returned `ok`, bot username,
-webhook URL, pending-update count, and last error metadata; never paste the
-token, secret, chat ID, or full response into a ticket or log.
+`secret_token`, `allowed_updates:["message","callback_query"]`, and
+`drop_pending_updates:false`. Inspect the returned `ok`, Bot username,
+Webhook URL, allowed event types, pending-update count and last error metadata.
+Keep the token, secret, chat ID and full response out of tickets and logs.
 
 To disable the channel additively, set `TELEGRAM_ENABLED=false` and deploy.
 Existing mail, D1 outbox rows, Resend behavior, and Email Routing remain
@@ -257,9 +398,11 @@ the old Bot's webhook should be deleted only after the cutover review.
 
 The exact route `/api/webhooks/telegram` checks the secret header before
 reading the body or querying D1. Only a private chat whose `from.id` equals
-`chat.id` is accepted. Bot messages, groups, channels, ordinary messages, and
-malformed updates are ignored and deduplicated by Telegram `update_id`; the
-implementation does not use a maximum-update-ID shortcut.
+`chat.id` is accepted. The Worker checks the Bot message context for callbacks
+and replies and rejects forwarded messages, other bots, groups, channels and
+invalid payloads. Telegram `update_id` deduplicates deliveries. An operation has
+its own durable execution guard, including when repeated clicks use distinct
+update IDs.
 
 - `/start <one-time-token>` consumes a pending 10-minute challenge and creates
   a disabled candidate binding.
@@ -321,6 +464,9 @@ not evidence of Cloudflare Cron execution or Telegram delivery.
 | `401` webhook | Secret header, exact route, no proxy rewrite, no Access challenge, and no redirect |
 | `TELEGRAM_NOT_READY` | Enabled var, Bot token/username, HTTPS `APP_BASE_URL`, and all ordered migrations through the current schema version |
 | Bot never sees `/start` | `getWebhookInfo`, webhook URL, pending errors, Bot blocked by the user, and production/local Bot conflict |
+| Button spins or disappears without acting | Check the Webhook upgrade, current permission, privacy mode, message state and whether the button expired. Reopen the mail in FlareMail if needed |
+| Reply identity unavailable | Check that the original managed recipient and domain still support sending |
+| Reply outcome unknown | Check the corresponding existing Sent item and provider timeline before retrying through the guarded recovery flow |
 | Candidate expires | Generate a new link and send `/start` from the same private chat within 10 minutes |
 | Confirm fails | The candidate update was not accepted, the chat is not private, or the candidate was replaced |
 | No new notification | Confirmed binding, enabled switch, active managed envelope recipient, deleted state, D1 outbox status, and Cron backlog |

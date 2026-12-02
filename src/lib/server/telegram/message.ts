@@ -1,4 +1,6 @@
 import { toInboundMessageId } from '$lib/domain/mail';
+import { createTranslator, type Locale, type Translator } from '$lib/i18n';
+import type { TelegramInlineKeyboardMarkup } from './api';
 import { cleanTelegramLine, cleanTelegramText, truncateTelegramText } from './utils';
 
 export interface TelegramNotificationInput {
@@ -9,40 +11,39 @@ export interface TelegramNotificationInput {
   subject: string;
   receivedAt: string;
   timezone?: string;
+  locale?: Locale;
   attachmentCount: number;
   snippet: string;
   privacyMode: boolean;
   summaryEnabled: boolean;
   aiSummary?: string;
+  actions?: TelegramInlineKeyboardMarkup;
 }
 
 export interface TelegramNotificationPayload {
   text: string;
   disable_web_page_preview: true;
-  reply_markup: {
-    inline_keyboard: Array<Array<{ text: string; url: string }>>;
-  };
+  reply_markup: TelegramInlineKeyboardMarkup;
 }
 
-function messageUrl(appBaseUrl: string, emailMessageId: string) {
+export function telegramMailButton(appBaseUrl: string, emailMessageId: string, t: Translator) {
   const url = new URL(appBaseUrl);
   url.searchParams.set('folder', 'inbox');
   url.searchParams.set('message', toInboundMessageId(emailMessageId));
-  return url.toString();
+  return { text: t('telegramBot.open'), url: url.toString() };
 }
 
-export function formatTelegramReceivedAt(receivedAt: string, timezone = 'UTC') {
+export function formatTelegramReceivedAt(receivedAt: string, timezone = 'UTC', locale: Locale = 'zh-CN') {
   const date = new Date(receivedAt);
-  if (Number.isNaN(date.valueOf())) return '(未知)';
+  if (Number.isNaN(date.valueOf())) return createTranslator(locale)('telegramBot.unknownField');
   let safeTimezone = 'UTC';
   try {
-    new Intl.DateTimeFormat('zh-CN', { timeZone: timezone || 'UTC' }).format(date);
+    new Intl.DateTimeFormat(locale, { timeZone: timezone || 'UTC' }).format(date);
     safeTimezone = timezone || 'UTC';
   } catch {
-    // A user can have an old or manually entered timezone value. Keep the
-    // notification useful without allowing an invalid Intl option to abort it.
+    // Keep old timezone values from aborting notification delivery.
   }
-  return new Intl.DateTimeFormat('zh-CN', {
+  return new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium',
     timeStyle: 'short',
     timeZone: safeTimezone
@@ -50,42 +51,46 @@ export function formatTelegramReceivedAt(receivedAt: string, timezone = 'UTC') {
 }
 
 export function buildTelegramNotification(input: TelegramNotificationInput): TelegramNotificationPayload {
-  const url = messageUrl(input.appBaseUrl, input.emailMessageId);
-  const button = { text: '在 FlareMail 中查看', url };
+  const t = createTranslator(input.locale ?? 'zh-CN');
+  const button = telegramMailButton(input.appBaseUrl, input.emailMessageId, t);
+  const webMarkup = { inline_keyboard: [[button]] };
   if (input.privacyMode) {
     return {
-      text: 'FlareMail：收到一封新邮件。',
+      text: t('telegramBot.privateNotification'),
       disable_web_page_preview: true,
-      reply_markup: { inline_keyboard: [[button]] }
+      reply_markup: webMarkup
     };
   }
 
+  const unknown = t('telegramBot.unknownField');
+  const linkOmitted = t('telegramBot.linkOmitted');
   const lines = [
-    'FlareMail：收到新邮件',
-    `发件人：${truncateTelegramText(cleanTelegramLine(input.from, '(未知)'), 240)}`,
-    `收件地址：${truncateTelegramText(cleanTelegramLine(input.to, '(未知)'), 254)}`,
-    `主题：${truncateTelegramText(cleanTelegramLine(input.subject, '(无主题)'), 300)}`,
-    `收到时间：${truncateTelegramText(cleanTelegramLine(formatTelegramReceivedAt(input.receivedAt, input.timezone), '(未知)'), 64)}`,
-    `附件：${Math.max(0, Math.trunc(input.attachmentCount))} 个`
+    t('telegramBot.notification'),
+    t('telegramBot.from', { value: truncateTelegramText(cleanTelegramLine(input.from, unknown, linkOmitted), 240) }),
+    t('telegramBot.to', { value: truncateTelegramText(cleanTelegramLine(input.to, unknown, linkOmitted), 254) }),
+    t('telegramBot.subject', { value: truncateTelegramText(cleanTelegramLine(input.subject, t('telegramBot.noSubject'), linkOmitted), 300) }),
+    t('telegramBot.receivedAt', { value: truncateTelegramText(cleanTelegramLine(
+      formatTelegramReceivedAt(input.receivedAt, input.timezone, input.locale), unknown
+    ), 64) }),
+    t('telegramBot.attachments', { count: Math.max(0, Math.trunc(input.attachmentCount)) })
   ];
   if (input.summaryEnabled) {
-    const summary = truncateTelegramText(cleanTelegramText(input.aiSummary ?? input.snippet, '(无摘要)'), 300);
-    lines.push(`${input.aiSummary ? 'AI 摘要' : '摘要'}：${summary}`);
+    const summary = truncateTelegramText(cleanTelegramText(input.aiSummary ?? input.snippet, t('telegramBot.noSummary'), linkOmitted), 300);
+    lines.push(t(input.aiSummary ? 'telegramBot.aiSummary' : 'telegramBot.summary', { value: summary }));
   }
 
-  let text = lines.join('\n');
-  if (Array.from(text).length > 3900) text = `${Array.from(text).slice(0, 3899).join('')}…`;
   return {
-    text,
+    text: truncateTelegramText(lines.join('\n'), 1950),
     disable_web_page_preview: true,
-    reply_markup: { inline_keyboard: [[button]] }
+    reply_markup: input.actions ?? webMarkup
   };
 }
 
-export function buildTelegramHelpPayload(appBaseUrl: string): TelegramNotificationPayload {
+export function buildTelegramHelpPayload(appBaseUrl: string, locale: Locale = 'zh-CN'): TelegramNotificationPayload {
+  const t = createTranslator(locale);
   return {
-    text: 'FlareMail Telegram 绑定助手：请从 FlareMail 设置生成绑定链接，然后打开链接并发送 /start。没有绑定链接时不会开启通知。',
+    text: t('telegramBot.help'),
     disable_web_page_preview: true,
-    reply_markup: { inline_keyboard: [[{ text: '打开 FlareMail', url: appBaseUrl }]] }
+    reply_markup: { inline_keyboard: [[{ text: t('telegramBot.openApp'), url: appBaseUrl }]] }
   };
 }

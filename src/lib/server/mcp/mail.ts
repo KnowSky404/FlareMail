@@ -1,7 +1,6 @@
 import { base64url } from 'jose';
 import type { MailMessage, UserProfile } from '$lib/domain/mail';
 import { fromInboundMessageId, isInboundMessageId, parseAddressJson, parseAddressList, parseMessageIds } from '$lib/domain/mail';
-import { truncateUtf8 } from '$lib/domain/utf8';
 import { ApiError } from '$lib/server/http/api';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { findOwnedInboundMessage, findOwnedInboundState } from '$lib/server/db/inbound';
@@ -9,12 +8,10 @@ import { findOwnedWorkspaceMessage } from '$lib/server/db/messages';
 import { findOwnedDraft } from '$lib/server/db/drafts';
 import { findDeliveryStatus } from '$lib/server/db/deliveries';
 import { getMailboxMetrics, listDraftPage, listWorkspaceMessagePage, mapPageDeliveryStatus, type MailboxRepositoryQuery } from '$lib/server/db/mailbox';
-import { findBodyObject } from '$lib/server/db/body';
 import { listAttachmentsForEntity } from '$lib/server/db/attachments';
 import { attachMailLabels } from '$lib/server/db/labels';
 import { mailboxIdentityFilterExists } from '$lib/server/db/mail-identities';
-import { readBodyObject } from '$lib/server/body';
-import { sanitizeHtml } from '$lib/server/mail/html-sanitize';
+import { readBoundedWorkspaceMailText } from '$lib/server/workspace/reader-body';
 import { listInboundMessageSummaryPage } from '$lib/server/workspace/mailbox';
 import { parseIdentityFilter, parseMailboxQuery } from '$lib/server/workspace/mailbox-query';
 import { mapDraftRow, mapInboundRow, mapWorkspaceMessageRow, type WorkspaceInboundRow } from '$lib/server/workspace/shared';
@@ -34,9 +31,6 @@ export interface SearchInput {
   limit?: number;
   cursor?: string;
 }
-
-const bodyBytes = 24 * 1024;
-const maxBodyObjectBytes = 512 * 1024;
 
 export const invalidSearch = () => new ApiError(400, 'INVALID_SEARCH_QUERY', 'Invalid or incompatible mail search filters.');
 export const missingMessage = () => new ApiError(404, 'MESSAGE_NOT_FOUND', 'Mail message not found.');
@@ -173,28 +167,11 @@ export async function getMcpMessage(env: CloudflareEnv, actor: MailActor, id: st
   message.hasAttachments = attachments.some((attachment) => attachment.state === 'ready');
   await attachMailLabels(env.DB, actor.owner, [message]);
   if (options.readBody === false) return { message, body: '', truncated: false, attachments };
-  options.signal.throwIfAborted();
-  let partial = false;
-  if (bodyPointer) {
-    const object = await findBodyObject(env.DB, bodyPointer, actor.owner,
-      inbound ? 'email_message' : type === 'draft' ? 'draft' : 'workspace_message', entityId);
-    if (!object) throw new ApiError(503, 'BODY_OBJECT_NOT_FOUND', 'Mail body temporarily unavailable.');
-    if (object.size_bytes <= maxBodyObjectBytes) {
-      const canonical = await readBodyObject(env.BUCKET, object.r2_key, object.size_bytes, object.sha256);
-      text = canonical.textBody;
-      html = canonical.htmlBody;
-    } else {
-      partial = true;
-    }
-  }
-  options.signal.throwIfAborted();
-  if (!text.trim() && html) {
-    const input = truncateUtf8(html, 64 * 1024);
-    partial ||= input !== html;
-    text = sanitizeHtml(input).text;
-  }
-  const body = truncateUtf8(text, bodyBytes);
-  return { message, body, truncated: partial || body !== text, attachments };
+  const body = await readBoundedWorkspaceMailText(env, {
+    ownerId: actor.owner, entityType: inbound ? 'email_message' : type === 'draft' ? 'draft' : 'workspace_message',
+    entityId, pointer: bodyPointer, text, html
+  }, options.signal);
+  return { message, ...body, attachments };
 }
 
 export function rfcThreadKey(message: MailMessage) {
