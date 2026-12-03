@@ -217,3 +217,12 @@ export async function findAccessibleInboundBody(db: D1Database, ownerId: string,
   `).bind(maxProjectionCharacters + 1, maxProjectionCharacters + 1, ownerId, id)
     .first<{ text_body: string; html_body: string; body_object_id: string | null }>();
 }
+
+export async function findAccessibleInboundHeaders(db: D1Database, ownerId: string, id: string) {
+  return db.prepare(`
+    SELECT e.headers_json
+    FROM email_messages AS e LEFT JOIN workspace_email_states AS state
+      ON state.user_id = e.owner_user_id AND state.email_message_id = e.id
+    WHERE e.owner_user_id = ? AND e.id = ? AND state.deleted_at IS NULL AND state.quarantined_at IS NULL
+  `).bind(ownerId, id).first<{ headers_json: string }>();
+}

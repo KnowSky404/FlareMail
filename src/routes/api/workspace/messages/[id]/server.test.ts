@@ -180,3 +180,49 @@ describe('mailbox metrics and partial flags API', () => {
     expect((await PATCH(apiEvent(env, path, { read: false }))).status).toBe(404);
   });
 });
+
+test('only returns the owned message unsubscribe action and keeps the internal proof private', async () => {
+  const { GET: getDetail } = await import('./detail/+server');
+  const { db, env } = fixture();
+  const url = 'https://lists.example.test/leave?token=mail';
+  const list = { name: 'list-unsubscribe', value: `<${url}>` };
+  const proof = { name: 'x-flaremail-verified-list-unsubscribe', value: url };
+  const update = db.query("UPDATE email_messages SET headers_json = ? WHERE id = 'email-deep'");
+  update.run(JSON.stringify([list]));
+  const ownerEvent = event(env, 'user-1', 'email:email-deep');
+  expect(await (await getDetail(ownerEvent)).json()).toMatchObject({ data: { detail: { unsubscribe: { url, oneClick: false } } } });
+  update.run(JSON.stringify([proof, list]));
+  expect(await (await getDetail(ownerEvent)).json()).toMatchObject({ data: { detail: { headers: [list], unsubscribe: { url, oneClick: true } } } });
+  expect((await getDetail(event(env, 'user-2', 'email:email-deep'))).status).toBe(404);
+});
+
+test('isolates confirmed one-click contact to the stored origin for active owned mail', async () => {
+  const { GET: getFrame } = await import('./unsubscribe-frame/+server');
+  const { db, env } = fixture();
+  const origin = 'https://lists.example.test';
+  const url = origin + '/leave?token=mail';
+  const update = db.query("UPDATE email_messages SET headers_json = ? WHERE id = 'email-deep'");
+  const list = { name: 'list-unsubscribe', value: `<${url}>` };
+  const proof = { name: 'x-flaremail-verified-list-unsubscribe', value: url };
+  function frame(user: string, target = origin) {
+    const input = event(env, user, 'email:email-deep') as unknown as Record<string, URL>;
+    input.url.searchParams.set('target', target);
+    return getFrame(input as never);
+  }
+
+  update.run(JSON.stringify([list]));
+  expect((await frame('user-1')).status).toBe(404);
+  update.run(JSON.stringify([proof, list]));
+  expect((await frame('user-2')).status).toBe(404);
+  expect((await frame('user-1', 'https://other.example.test')).status).toBe(409);
+  const response = await frame('user-1');
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(response.headers.get('content-security-policy')).toContain(`connect-src ${origin};`);
+  expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
+  expect(await response.text()).toContain('fetch("https://lists.example.test/leave?token=mail"');
+  db.query(`INSERT INTO workspace_email_states
+    (id, user_id, email_message_id, quarantined_at)
+    VALUES ('state-quarantined', 'user-1', 'email-deep', '2026-09-09T12:01:00.000Z')`).run();
+  expect((await frame('user-1')).status).toBe(404);
+});

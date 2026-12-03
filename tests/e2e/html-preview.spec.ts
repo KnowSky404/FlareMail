@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import AxeBuilder from '@axe-core/playwright';
@@ -555,3 +556,77 @@ test('keeps display options inside narrow and short reader viewports', async ({ 
   }
   await assertNoConsoleErrors(consoleErrors);
 });
+
+for (const scenario of [
+  { name: 'accepted', status: 204, expose: true, feedback: /已接受/u },
+  { name: 'rejected', status: 400, expose: true, feedback: /未接受/u },
+  { name: 'unconfirmed', status: 204, expose: false, feedback: /无法确认/u },
+  { name: 'redirect', status: 307, expose: true, feedback: /无法确认/u }
+]) {
+  test(`asks before contacting the unsubscribe host and handles ${scenario.name} @ci-core`, async ({ page, request, baseURL }) => {
+    const url = 'https://list.example.test/leave?token=example';
+    const redirect = 'https://list.example.test/redirect';
+    let redirected = false;
+    await page.route(redirect, async (route) => {
+      redirected = true;
+      await route.abort();
+    });
+    const origin = new URL(baseURL!);
+    expect(origin.hostname).toBe('127.0.0.1');
+    const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+    const seeded = await request.post(`/cdn-cgi/local/explorer/api/d1/database/${databaseId}/raw`, { data: { batch: [{
+      sql: `UPDATE email_messages SET headers_json = ?
+        WHERE id = 'e2e-html-inbox-message' AND owner_user_id = (
+          SELECT user_id FROM workspace_owner WHERE singleton = 1 AND user_id = 'e2e-admin-user'
+        )`,
+      params: [JSON.stringify([
+        { name: 'list-unsubscribe', value: `<${url}>` },
+        { name: 'x-flaremail-verified-list-unsubscribe', value: url }
+      ])]
+    }] } });
+    expect(seeded.ok()).toBe(true);
+    expect((await seeded.json()).result[0].meta.changes).toBe(1);
+    const requests: Array<{ method: string; body: string | null; headers: Record<string, string> }> = [];
+    await page.route(url, async (route) => {
+      const request = route.request();
+      requests.push({ method: request.method(), body: request.postData(), headers: await request.allHeaders() });
+      // Playwright supplies CORS defaults for intercepted requests. An explicit
+      // mismatched origin makes this response unreadable to the sandbox.
+      await route.fulfill({
+        status: scenario.status,
+        headers: {
+          'access-control-allow-origin': scenario.expose ? '*' : 'https://unrelated.example.test',
+          ...(scenario.name === 'redirect' ? { location: redirect } : {})
+        }
+      });
+    });
+    await login(page);
+    await page.getByRole('listitem').filter({ hasText: 'E2E HTML Safety' })
+      .getByRole('button', { name: /E2E HTML Safety/u }).first().click();
+    const unsubscribe = page.getByRole('button', { name: '退订', exact: true });
+    await unsubscribe.click();
+    const dialog = page.getByRole('dialog', { name: '退订' });
+    await expect(dialog).toContainText('list.example.test');
+    await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(unsubscribe).toBeFocused();
+    expect(requests).toEqual([]);
+
+    await unsubscribe.click();
+    await dialog.getByRole('button', { name: '确认退订', exact: true }).click();
+    await expect(dialog.getByRole('status')).toHaveText(scenario.feedback);
+    if (scenario.name === 'accepted') {
+      await expect(dialog.getByRole('link', { name: '打开退订页面' })).toHaveCount(0);
+    } else {
+      await expect(dialog.getByRole('link', { name: '打开退订页面' })).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+    expect(redirected).toBe(false);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ method: 'POST', body: 'List-Unsubscribe=One-Click' });
+    expect(requests[0].headers.origin).toBe('null');
+    expect(requests[0].headers.cookie).toBeUndefined();
+    expect(requests[0].headers.authorization).toBeUndefined();
+    expect(requests[0].headers.referer).toBeUndefined();
+    await assertNoHorizontalOverflow(page);
+  });
+}

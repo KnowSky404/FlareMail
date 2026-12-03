@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import BlockSenderDialog from './BlockSenderDialog.svelte';
   import MessageMetadata from './MessageMetadata.svelte';
+  import MessageUnsubscribe from './MessageUnsubscribe.svelte';
   import {
     Archive,
     Inbox,
@@ -339,6 +340,9 @@
               {/if}
             </span>
             <span class="block max-w-full truncate text-xs text-[var(--fm-text-secondary)]">&lt;{senderEmail || t('mail.unknownAddress')}&gt;</span>
+            {#if !trashMode && message.folder === 'inbox' && message.source === 'inbound' && !message.quarantinedAt && inboundDetail?.unsubscribe}
+              {#key message.id}<MessageUnsubscribe messageId={message.id} unsubscribe={inboundDetail.unsubscribe} />{/key}
+            {/if}
           </div>
           {#if (message.folder === 'sent' || message.folder === 'drafts') && message.fromEmail}
             <p class="message-outbound-identity mt-1 min-w-0 text-xs leading-5 text-[var(--fm-text-secondary)]"><span class="font-medium">{t('mail.from')}:</span> <span class="break-all">{message.fromEmail}</span></p>
