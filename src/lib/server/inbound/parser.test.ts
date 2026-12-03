@@ -186,3 +186,50 @@ describe('inbound MIME parser', () => {
     expect(parsed.attachments[0]).toBeUndefined();
   });
 });
+
+describe('one-click unsubscribe proof', () => {
+  const listUrl = 'https://lists.example.test/leave?token=mail';
+  const proof = { name: 'x-flaremail-verified-list-unsubscribe', value: listUrl };
+  const covering = 'DKIM-Signature: v=1; d=example.test; s=mail; h=from:list-unsubscribe:\r\n list-unsubscribe-post; b=signed12abcdef';
+  const unrelated = 'DKIM-Signature: v=1; d=relay.example.test; s=relay; h=from; b=relay123abcdef';
+  const signed = 'Authentication-Results: mx.cloudflare.net; dkim=pass header.b=signed12';
+  const otherPass = 'Authentication-Results: mx.cloudflare.net; dkim=pass header.b=relay123';
+  const syntheticMail = (fields: string[], cloudflareReceivingMx = true) => {
+    const message = [
+      ...fields,
+      'From: sender@example.test',
+      'To: recipient@example.test',
+      `List-Unsubscribe: <mailto:remove@example.test>, <${listUrl}>`,
+      'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+      '',
+      'Newsletter.'
+    ].join('\r\n');
+    return parseInboundMime(new TextEncoder().encode(message).buffer, { cloudflareReceivingMx });
+  };
+
+  test('uses a matching passing signature from the first trusted result', async () => {
+    const parsed = await syntheticMail([signed, unrelated, covering]);
+    expect(parsed.headers).toContainEqual(proof);
+  });
+
+  for (const { name, fields } of [
+    { name: 'an unrelated passing signature', fields: [otherPass, covering, unrelated] },
+    { name: 'multiple signatures without a fingerprint', fields: ['Authentication-Results: mx.cloudflare.net; dkim=pass', covering, unrelated] },
+    { name: 'a later header posing as the receiving MX', fields: ['Authentication-Results: upstream.example.test; dkim=fail', signed, covering] },
+    { name: 'a later header contradicting the receiving MX', fields: ['Authentication-Results: mx.cloudflare.net; dkim=fail', signed, covering] },
+    { name: 'duplicate signatures', fields: [signed, covering, covering] },
+    { name: 'duplicate unsubscribe URLs', fields: [signed, covering, 'List-Unsubscribe: <https://other.example.test/>'] },
+    { name: 'duplicate POST headers', fields: [signed, covering, 'List-Unsubscribe-Post: List-Unsubscribe=One-Click'] },
+    { name: 'a DKIM result inside a quoted reason', fields: ['Authentication-Results: mx.cloudflare.net; spf=pass reason="x; dkim=pass header.b=signed12"', covering] }
+  ]) {
+    test(`does not grant one-click for ${name}`, async () => {
+      expect((await syntheticMail(fields)).headers).not.toContainEqual(proof);
+    });
+  }
+
+  test('ignores sender-supplied proof and requires the Cloudflare receiving path', async () => {
+    const forged = `X-FlareMail-Verified-List-Unsubscribe: ${listUrl}`;
+    expect((await syntheticMail([forged])).headers).not.toContainEqual(proof);
+    expect((await syntheticMail([signed, covering, forged], false)).headers).not.toContainEqual(proof);
+  });
+});

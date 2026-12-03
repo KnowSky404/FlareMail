@@ -249,6 +249,7 @@ async function storeInboundEmail(
     safeLog('inbound_phase', { correlationId, phase: 'raw_read', bytes: raw.byteLength, durationMs: Date.now() - rawStartedAt });
     const mimeStartedAt = Date.now();
     parsed = await parseInboundMime(raw, {
+      cloudflareReceivingMx: true,
       maxAttachmentCount: configuredLimit(env.INBOUND_MAX_ATTACHMENT_COUNT, DEFAULT_INBOUND_LIMITS.attachmentCount, 100),
       maxAttachmentSize: configuredLimit(env.INBOUND_MAX_ATTACHMENT_BYTES, DEFAULT_INBOUND_LIMITS.attachmentBytes, DEFAULT_INBOUND_LIMITS.attachmentBytes),
       maxAttachmentTotalSize: configuredLimit(env.INBOUND_MAX_ATTACHMENT_TOTAL_BYTES, DEFAULT_INBOUND_LIMITS.attachmentTotalBytes, DEFAULT_INBOUND_LIMITS.attachmentTotalBytes)

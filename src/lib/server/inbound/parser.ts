@@ -1,6 +1,8 @@
 import PostalMime from 'postal-mime';
 import type { Address, Attachment, Email, Mailbox } from 'postal-mime';
 import { truncateUtf8, utf8ByteLength } from '$lib/domain/utf8';
+import { getUnsubscribeUrl } from '$lib/domain/mail/unsubscribe';
+import { VERIFIED_UNSUBSCRIBE_HEADER, verifiedUnsubscribeUrl } from './unsubscribe';
 
 /** A mailbox address with a display name decoded by postal-mime. */
 export interface ParsedInboundAddress {
@@ -50,6 +52,7 @@ export interface ParsedInboundEmail {
 }
 
 export interface ParseInboundMimeOptions {
+  cloudflareReceivingMx?: boolean;
   maxAttachmentCount?: number;
   maxAttachmentSize?: number;
   maxAttachmentTotalSize?: number;
@@ -92,7 +95,7 @@ const cleanHeader = (value: string | undefined | null, maxBytes = 4096): string 
 
 const safeTechnicalHeaderNames = new Set([
   'arc-authentication-results', 'authentication-results', 'auto-submitted', 'content-language',
-  'content-type', 'date', 'delivered-to', 'from', 'in-reply-to', 'list-id', 'list-unsubscribe',
+  'content-type', 'date', 'delivered-to', 'from', 'in-reply-to', 'list-id', 'list-unsubscribe', 'list-unsubscribe-post',
   'message-id', 'mime-version', 'precedence', 'received-spf', 'references', 'reply-to',
   'return-path', 'to', 'cc', 'x-forwarded-to', 'x-original-to'
 ]);
@@ -221,6 +224,12 @@ const normalizeParsedEmail = (email: Email, options: ParseInboundMimeOptions): P
   const attachments = email.attachments.map(normalizeAttachment);
   const headers = safeTechnicalHeaders(email);
   enforceLimits(attachments, options);
+  if (options.cloudflareReceivingMx) {
+    const url = verifiedUnsubscribeUrl(email.headers);
+    if (url && url === getUnsubscribeUrl(headers)) {
+      headers.unshift({ name: VERIFIED_UNSUBSCRIBE_HEADER, value: url });
+    }
+  }
 
   return {
     messageId: cleanHeader(email.messageId),

@@ -1,28 +1,13 @@
 import type { RequestHandler } from './$types';
 import { fromInboundMessageId, isInboundMessageId, parseAddressJson, parseAddressList } from '$lib/domain/mail';
-import type { MailAuthenticationResult, MailTechnicalHeader } from '$lib/domain/mail';
+import type { MailAuthenticationResult } from '$lib/domain/mail';
+import { readInboundHeaders } from '$lib/server/inbound/headers';
 import { listAttachmentsForMessage } from '$lib/server/db/attachments';
 import { findBodyObject } from '$lib/server/db/body';
 import { readBodyObject } from '$lib/server/body';
 import { findOwnedInboundMessage } from '$lib/server/db/inbound';
 import { ApiError, apiSuccess, requirePathParam, withApiHandler } from '$lib/server/http/api';
 import { getRequestEnv, requireWorkspaceSession } from '$lib/server/workspace-api';
-
-function parseTechnicalHeaders(value: string): MailTechnicalHeader[] {
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((entry) => {
-      if (!entry || typeof entry !== 'object') return [];
-      const { name, value } = entry as Record<string, unknown>;
-      return typeof name === 'string' && typeof value === 'string'
-        ? [{ name: name.slice(0, 64), value: value.slice(0, 2048) }]
-        : [];
-    }).slice(0, 64);
-  } catch {
-    return [];
-  }
-}
 
 function parseAuthenticationResults(value: string): MailAuthenticationResult[] {
   const methods = new Set(['spf', 'dkim', 'dmarc']);
@@ -68,6 +53,7 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
   const attachments = await listAttachmentsForMessage(env.DB, session.userId, messageId);
   const storedToAddresses = parseAddressJson(record.to_json);
   const storedCcAddresses = parseAddressJson(record.cc_json);
+  const { headers, unsubscribe } = readInboundHeaders(record.headers_json, event.url.origin);
   return apiSuccess(event, {
     detail: {
       body,
@@ -84,7 +70,8 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
       references: record.references,
       returnPath: record.return_path,
       deliveredTo: record.delivered_to,
-      headers: parseTechnicalHeaders(record.headers_json),
+      headers,
+      unsubscribe,
       authenticationResults: parseAuthenticationResults(record.authentication_results_json),
       attachments: attachments.map((attachment) => ({
         id: attachment.id,

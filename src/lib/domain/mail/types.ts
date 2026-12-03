@@ -1,3 +1,4 @@
+import type { MailUnsubscribe } from './unsubscribe';
 import type { InboxCategoryFilter, MailInboxCategory } from './categories';
 import type { MailAddress, MailAddressInput } from './addresses';
 
@@ -143,6 +144,7 @@ export interface InboundMessageDetail {
   deliveredTo: string | null;
   headers: MailTechnicalHeader[];
   authenticationResults: MailAuthenticationResult[];
+  unsubscribe?: MailUnsubscribe | null;
 }
 
 export interface MailMessage extends MailRfcHeaders {
