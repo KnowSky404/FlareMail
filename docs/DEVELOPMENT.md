@@ -70,16 +70,12 @@ Record task state in each worktree's ignored `.task/` directory. The
 An implementation task that resumes after a pause uses its saved scope and
 verifies its current branch, diff and remote PR before changing anything.
 
-For a risk level requiring independent local review, inspect the installed
-Codex command. For a full base-branch review, run:
-
-```bash
-codex review --base origin/main
-```
-
-Record the command, reviewed files or diff, base and head identifiers and
-finding decisions. Use affected verification and a focused independent review
-for follow-up changes within the risk policy.
+When independent review is required, use a human review, GitHub review, or
+another review workflow that provides an independent assessment of the current
+diff. A GitHub Code Review or Security Review can supply this evidence when its
+scope covers the applicable risk. Record the reviewer or linked review, base and
+head SHAs, reviewed scope, findings, and how each finding was resolved. Use
+focused verification and review for follow-up changes within the risk policy.
 
 ### Rebase merge and cleanup
 
