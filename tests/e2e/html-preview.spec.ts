@@ -563,7 +563,9 @@ for (const scenario of [
   { name: 'unconfirmed', status: 204, expose: false, feedback: /无法确认/u },
   { name: 'redirect', status: 307, expose: true, feedback: /无法确认/u }
 ]) {
-  test(`asks before contacting the unsubscribe host and handles ${scenario.name} @ci-core`, async ({ page, request, baseURL }) => {
+  test(`asks before contacting the unsubscribe host and handles ${scenario.name} @ci-core`, async ({ page, request, baseURL, browserName }) => {
+    test.skip(browserName === 'webkit' && scenario.name === 'redirect',
+      'Playwright WebKit route.fulfill cannot emit redirects. Chromium and Firefox cover this case.');
     const url = 'https://list.example.test/leave?token=example';
     const redirect = 'https://list.example.test/redirect';
     let redirected = false;
