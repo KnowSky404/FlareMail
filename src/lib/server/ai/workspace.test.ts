@@ -476,7 +476,8 @@ describe('reader translation', () => {
   test('uses canonical R2 HTML when available, preserves paragraphs, and reports truncated input', async () => {
     const f = setup();
     const source = await prepareBodyObject('email_message', 'mail', '',
-      '<p>Read <b>this</b>.</p><p>Next<br>line.</p><span hidden>secret</span><img src="https://tracking.test"><script>ignore</script><p>' + 'x'.repeat(400) + '</p>',
+      '<p>Read <b>this</b>.</p><pre>Delivery address:\n  Alice Smith\n  12 Main Street</pre><p>Next<br>line.</p>' +
+      '<span hidden>secret</span><img src="https://tracking.test"><script>ignore</script><p>' + 'x'.repeat(400) + '</p>',
       { force: true });
     if (!source) throw new Error('Expected canonical object');
     await insertBodyObject(f.db, {
@@ -489,7 +490,7 @@ describe('reader translation', () => {
     const result = await translateWorkspaceMail(f.env, session(), 'email:mail', 'en', {
       translate: async (input) => {
         expect(input.body).toHaveLength(256);
-        expect(input.body).toStartWith('Read this.\n\nNext\nline.\n\n');
+        expect(input.body).toStartWith('Read this.\n\nDelivery address:\n  Alice Smith\n  12 Main Street\n\nNext\nline.\n\n');
         expect(input.body).not.toMatch(/secret|tracking|ignore|November/u);
         return { text: input.body, language: input.language };
       }
