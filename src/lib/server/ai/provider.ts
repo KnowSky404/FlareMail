@@ -220,7 +220,7 @@ export function createMailAiProvider(config: MailAiConfig, fetcher: typeof fetch
       if (!record(output) || !shortText(output.text, MAX_TRANSLATION_RESPONSE_BYTES) || output.language !== input.language) {
         throw invalidResponse('translation');
       }
-      return { text: output.text.trim(), language: input.language };
+      return { text: output.text, language: input.language };
     }
   };
 }

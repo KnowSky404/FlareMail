@@ -211,7 +211,7 @@ export async function translateWorkspaceMail(
 
   const content = await loadMessageContent(env, session, id);
   const source = prepareMailAiTranslationBody(content.text, content.html);
-  if (!source.body) throw new ApiError(422, 'AI_BODY_EMPTY', 'This message has no readable text.');
+  if (!source.body.trim()) throw new ApiError(422, 'AI_BODY_EMPTY', 'This message has no readable text.');
   if (!await consumeMailAiQuota(env.DB, session.userId)) throw new ApiError(429, 'AI_QUOTA_EXCEEDED', 'Mail AI hourly limit reached.');
 
   const index = routing.reserveTurn ? await routing.reserveTurn() : 0;
