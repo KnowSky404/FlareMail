@@ -25,7 +25,7 @@ AI **默认关闭**。打开邮件只读取共享缓存，有有效摘要即展�
    the existing Preview write-authorization rules.
 3. Sign in as the workspace **Owner**, open **Settings → AI**, and use **Add provider**. In the dialog, enter a display name, trusted HTTPS API endpoint, model and API key. Choose **Chat Completions** or **Responses API**, review the timeout and input limit, and save the provider.
 4. Open **Routing and behavior**. Choose the default provider, select **Default only** or **Round robin**, and turn on mail AI. Save from the top right. Provider edits and routing changes take effect without redeployment. Saving makes no provider request.
-5. With round robin, each fresh analysis uses the next enabled provider, beginning with the default. The three AI workflows share this selection. Cached results use their eligible configuration and do not advance the rotation. A failed analysis reports the upstream error without sending the message to another provider.
+5. With round robin, each fresh analysis uses the next enabled provider, beginning with the default. Manual translation and each analysis workflow share this selection. Cached results use their eligible configuration and do not advance the rotation. A failed analysis reports the upstream error without sending the message to another provider.
 6. Edit a provider to replace its key or leave the input empty to keep the saved key. Changing the API endpoint requires re-entering the key or explicitly clearing it. Disable the provider before clearing its key. Reload settings after an `AI_SETTINGS_CONFLICT` response. If the encryption Secret is lost or rotated, re-enter the keys.
 
 A workspace can save up to ten providers in the existing `workspace_settings` record. API keys are encrypted and never returned to the browser. The old single-provider configuration appears as the default on the list. If the set of active endpoints changes, enable automatic classification and Telegram AI summaries again in their respective settings. Ordinary Telegram notifications continue. The first save in the new format leaves an explicit disabled value for older Workers. If you roll back, those Workers pause AI processing while the new provider list remains in D1.
@@ -106,9 +106,9 @@ Reference: [Responses](https://developers.openai.com/api/reference/resources/res
 
 ## Use / 使用
 
-The shared AI panel in the mailbox, focused reader and standalone reader opens automatically and reads the owned cache. Switch between the **Summary** and **Category suggestion** tabs, or collapse the panel to make room for the original email. **About AI analysis** shows the provider disclosure, generation time and accuracy reminder on hover, focus or tap. Use **Agree and generate analysis** or **Agree and regenerate** in the panel header, then confirm the privacy notice to send a request. Opening the reader only reads the cache. A failed regeneration of identical input retains the previous successful analysis, including after a page reload.
+The shared AI panel in the mailbox, focused reader and standalone reader opens automatically and reads the owned cache. Use **Summary** for an overview and **Category suggestion** to review a generated suggestion, or collapse the panel to make room for the original email. **About AI analysis** shows the provider disclosure, generation time and accuracy reminder on hover, focus or tap. Use **Agree and generate analysis** or **Agree and regenerate** in the panel header, then confirm the privacy notice to send a request. Opening the reader only reads the cache. A failed regeneration of identical input retains the previous successful analysis, including after a page reload.
 
-在邮箱、专注阅读或独立阅读中打开邮件，AI 面板默认展开并读取缓存。可在「摘要」和「分类建议」页签间切换，也可折叠面板腾出正文空间。悬停、聚焦或点击「关于 AI 分析」可查看外部处理说明、生成时间和准确性提醒。点击面板右上角的「同意并生成分析」或「同意重新生成」并确认隐私提示后，才会发出生成请求。打开邮件只读取缓存。相同输入重新生成失败时保留上次成功结果，刷新后仍可查看。
+在邮箱、专注阅读或独立阅读中打开邮件，AI 面板默认展开并读取缓存。在「摘要」中查看内容概览，在「分类建议」中查看已生成的建议，也可折叠面板腾出正文空间。悬停、聚焦或点击「关于 AI 分析」可查看外部处理说明、生成时间和准确性提醒。点击面板右上角的「同意并生成分析」或「同意重新生成」并确认隐私提示后，才会发出生成请求。打开邮件只读取缓存。相同输入重新生成失败时保留上次成功结果，刷新后仍可查看。
 
 Manual application uses **Confirm and apply category** and the existing inbox PATCH API; it records a manual choice. Existing manual choices, including concurrent changes in another tab, take priority. Restore automatic classification in the inbox controls to remove that override. The cache is invalidated by changes to the effective output language, model, endpoint, API format, input limit, prompt/schema or canonical body. Permanent deletion cleans up analysis and pending jobs.
 
@@ -119,6 +119,16 @@ Manual application uses **Confirm and apply category** and the existing inbox PA
 Choose **Use workspace language** (default), Simplified Chinese, English, or a custom BCP 47 tag such as `ja` or `zh-TW`. Workspace mode uses the interface language captured when AI settings were last saved, defaulting to `zh-CN` for older settings. Web, Telegram and classification all use that same language. Changing interface language alone does not invalidate summaries; save AI settings again to change workspace output. Fixed/custom output remains independent of interface language. Legacy request `language` parameters remain validated for compatibility.
 
 摘要语言可选择「使用工作区语言」、简体中文、English 或自定义代码（如 `ja`、`zh-TW`）。工作区模式统一使用保存 AI 设置时的界面语言，旧设置默认 `zh-CN`。网页、Telegram 和自动分类共用该语言；仅切换界面语言不会使摘要失效，需要重新保存 AI 设置才更新输出语言。固定/自定义语言不跟随界面。
+
+### Translate a message / 翻译邮件
+
+Open an eligible inbox message and select **Translation** in **Mail AI**. The target starts at your interface language and can be changed for this message. Select **Translate body**, then **Agree and translate** to send the bounded plain-text body to your configured AI provider. Translation is available before a summary has been generated. The original remains below the translation. The reader retains successful results by target language until you leave or reload. Long messages show a coverage notice when only the beginning was translated.
+
+打开可使用 AI 的收件箱邮件，在「邮件 AI → 翻译」选择目标语言，默认跟随界面语言。点击「翻译正文」，再点击「同意并翻译」，才会把有限长度的纯文本正文提交给已配置的 AI 服务商。即使尚未生成摘要，也可以翻译。原文保留在译文下方。当前阅读页内可以切换回已生成的语言，离开或刷新页面后译文清除。正文超出本次处理范围时会显示仅翻译开头的提示。
+
+Translation sends the target language and body text. It uses the same Provider routing, configured timeout and input limit, and the shared Owner quota. Translation allows up to 16,384 output tokens and a 256 KiB provider response. Each confirmed request makes at most one provider call. The result is plain text and stays in the current reader. The translation endpoint does not persist results or apply category changes.
+
+翻译只提交目标语言和正文文本，沿用现有 Provider 路由、超时、正文限额和 Owner 共用额度。输出最多 16,384 Token，服务商响应最多 256 KiB。每次确认最多发出一次请求。译文以纯文本显示在当前阅读页，不写入数据库，也不更新分类。
 
 ## Automatic classification / 自动分类
 
@@ -135,9 +145,9 @@ In **Settings → AI settings**, separately enable **Automatically classify new 
 | subscriptions / 订阅资讯 | Editorial newsletters, articles, community digests / 简报、文章、社区周报 |
 | promotions / 营销推广 | Sales, coupons and advertising / 促销、优惠、广告 |
 
-Manual override > AI category > local rules > primary. Security/transaction purpose takes precedence over incidental ads. Retired social/forums IDs normalize to updates; migrated manual choices remain manual and their raw values remain in legacy columns. Classification is not a spam, trust or security decision. Custom labels stay manual. Background failures fall back to rules and never delete/archive mail. Each job initiates at most one provider generation; unattempted busy/quota work may wait for capacity. Automatic classification, Telegram and manual analysis share the existing 30 attempts/hour/Owner limit.
+Manual override > AI category > local rules > primary. Security/transaction purpose takes precedence over incidental ads. Retired social/forums IDs normalize to updates; migrated manual choices remain manual and their raw values remain in legacy columns. Classification is not a spam, trust or security decision. Custom labels stay manual. Background failures fall back to rules and never delete/archive mail. Each job initiates at most one provider generation; unattempted busy/quota work may wait for capacity. Automatic classification, Telegram, manual analysis and translation share the existing 30 attempts/hour/Owner limit.
 
-优先级为人工覆盖 > AI 分类 > 本地规则 > 主要往来。安全及交易邮件不因夹带广告进入推广。旧社交/论坛归并为服务通知，人工状态及原始旧值保留。类别不代表可信度或垃圾邮件判断；自定义标签仍由人工管理。后台失败退回规则，每个任务最多发起一次模型生成；未发起调用的忙碌/限额任务可延后。三种入口共用每 Owner 每小时 30 次尝试。
+优先级为人工覆盖 > AI 分类 > 本地规则 > 主要往来。安全及交易邮件不因夹带广告进入推广。旧社交/论坛归并为服务通知，人工状态及原始旧值保留。类别不代表可信度或垃圾邮件判断；自定义标签仍由人工管理。后台失败退回规则，每个任务最多发起一次模型生成；未发起调用的忙碌/限额任务可延后。自动分类、Telegram、手动分析和翻译共用每 Owner 每小时 30 次尝试。
 
 See the [implementation SPEC](specs/ai-summary-and-automatic-classification.md) for schema 32 rollout and acceptance gates.
 
@@ -176,26 +186,26 @@ production deployment that only accepts schema 30.
 
 ## Privacy and limits / 隐私与限制
 
-Only subject (512 characters), sender (320 characters) and bounded plain body
-text are sent. Attachments, raw `.eml`, technical headers, recipient lists,
+Analysis sends only subject (512 characters), sender (320 characters) and bounded plain body
+text. Attachments, raw `.eml`, technical headers, recipient lists,
 Cookies and secrets are excluded. HTML extraction never executes HTML or loads
 remote resources and reads at most 128 KiB of HTML. Long bodies are truncated
 and the UI states that coverage is incomplete. Empty bodies fail explicitly.
 Dates must be verbatim body excerpts; AI may still misunderstand other facts.
 Results render as plain text, never executable HTML or Markdown links.
 
-Requests have a 15-second default total timeout (100–30000 ms), 16000-character
-body limit (256–32000), 256 KiB outbound request cap, 1800 output tokens and
-32 KiB response cap. Per-message generation has a 30-second cooldown and
+Both operations use a 15-second default total timeout (100–30000 ms), 16000-character
+body limit (256–32000) and a 256 KiB outbound request cap. Analysis allows 1800
+output tokens and a 32 KiB response. Per-message analysis has a 30-second cooldown and
 60-second recoverable claim lease; each Owner has 30 attempts/hour. For manual analysis only, an
 explicit `429` with `Retry-After: 0` is retried once. Background analyses do not
 perform adapter retries, so revoked consent cannot be bypassed by a retry. Network errors, timeouts and
 5xx responses are not automatically retried because they may already be billed.
 
-仅发送必要主题、发件人及有限长度的纯文本，不发送附件、原始邮件、技术 Headers、
+分析只发送必要主题、发件人及有限长度的纯文本，不发送附件、原始邮件、技术 Headers、
 收件人列表或认证信息。长邮件有覆盖范围提示。日期必须直接出现在正文中，但其他摘要内容仍可能
 被模型误解，请以原文为准。默认超时 15 秒、正文最多 16000 字符、输出最多 1800 Token、
-响应最多 32 KiB。每封邮件冷却 30 秒，租约 60 秒可恢复；每 Owner 每小时最多 30 次尝试。手动分析仅对明确的 `429` / `Retry-After: 0` 重试一次；
+响应最多 32 KiB。分析每封邮件冷却 30 秒，租约 60 秒可恢复；每 Owner 每小时最多 30 次尝试。手动分析仅对明确的 `429` / `Retry-After: 0` 重试一次；
 后台分析不自动重试供应商请求，限流时退回原摘要。
 隔离和黑名单邮件禁用 AI，草稿与已发送邮件暂不支持。
 

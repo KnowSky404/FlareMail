@@ -1,14 +1,15 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { prepareBodyObject } from '$lib/server/body';
 import { insertBodyObject } from '$lib/server/db/body';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import type { WorkspaceContext } from '$lib/server/workspace/shared';
-import { workspaceMailAi } from '$lib/server/workspace/ai';
+import { translateWorkspaceMail, workspaceMailAi } from '$lib/server/workspace/ai';
 import { claimMailAi, consumeMailAiQuota, finishMailAi, readMailAi } from '$lib/server/db/mail-ai';
 import { GET, POST } from '../../../routes/api/workspace/messages/[id]/ai/+server';
-import type { MailAiProvider } from './provider';
+import { POST as translate } from '../../../routes/api/workspace/messages/[id]/ai/translate/+server';
+import type { MailAiProvider, MailAiTranslationProvider } from './provider';
 import { readMailAiSettings, saveMailAiSettings } from './settings';
 
 class Statement {
@@ -154,8 +155,8 @@ describe('mail AI persistence and ownership', () => {
   });
 });
 
-function event(env: CloudflareEnv, payload?: unknown, authenticated = true) {
-  const url = new URL('https://mail.test/api/workspace/messages/email:mail/ai?language=en');
+function event(env: CloudflareEnv, payload?: unknown, authenticated = true, endpoint = 'ai?language=en') {
+  const url = new URL(`https://mail.test/api/workspace/messages/email:mail/${endpoint}`);
   return { url, params: { id: 'email:mail' }, platform: { env }, locals: { workspaceSession: authenticated ? session() : null },
     request: new Request(url, payload === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }) } as never;
 }
@@ -442,4 +443,101 @@ test('a pending regeneration keeps the previous success readable and reports its
   expect(await f.get()).toMatchObject({ status: 'ready', refreshing: true, analysis: first.analysis, updatedAt: first.updatedAt });
   release();
   expect(await pending).toMatchObject({ status: 'ready', analysis: { summary: 'Updated summary' } });
+});
+
+describe('reader translation', () => {
+  test('validates request, returns private plain-text output and leaves summary and categories alone', async () => {
+    const f = setup();
+    const text = '11月12日に会いましょう。';
+    const requestTranslation = (payload: unknown, authenticated = true) => translate(event(f.env, payload, authenticated, 'ai/translate'));
+    const fakeFetch = (async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body));
+      expect(JSON.parse(payload.messages[1].content)).toEqual({ body: 'Meet on November 12.', language: 'ja' });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ text, language: 'ja' }) } }] });
+    }) as typeof fetch;
+    const fetchMock = spyOn(globalThis, 'fetch').mockImplementation(fakeFetch);
+    try {
+      expect((await requestTranslation({ language: 'ja' }, false)).status).toBe(401);
+      for (const body of [null, ['ja'], {}, { language: 'auto' }, { language: 'hi' }, { language: 'ja', body: 'other mail' }, { language: 'ja', model: 'other' }]) {
+        expect((await requestTranslation(body)).status).toBe(400);
+      }
+      expect((await requestTranslation({ language: 'x'.repeat(1024) })).status).toBe(413);
+      expect(fetchMock).not.toHaveBeenCalled();
+      const response = await requestTranslation({ language: 'ja' });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(await response.json()).toMatchObject({ ok: true, data: { language: 'ja', text, truncated: false } });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(await readMailAi(f.db, f.key)).toBeNull();
+      expect(f.sqlite.query('SELECT inbox_category_v2 FROM email_messages').get()).toEqual({ inbox_category_v2: null });
+    } finally { fetchMock.mockRestore(); }
+  });
+
+  test('uses canonical R2 HTML when available, preserves paragraphs, and reports truncated input', async () => {
+    const f = setup();
+    const source = await prepareBodyObject('email_message', 'mail', '',
+      '<p>Read <b>this</b>.</p><p>Next<br>line.</p><span hidden>secret</span><img src="https://tracking.test"><script>ignore</script><p>' + 'x'.repeat(400) + '</p>',
+      { force: true });
+    if (!source) throw new Error('Expected canonical object');
+    await insertBodyObject(f.db, {
+      id: source.id, owner_user_id: 'owner', entity_type: 'email_message', entity_id: 'mail', r2_key: source.key,
+      size_bytes: source.sizeBytes, sha256: source.sha256, text_bytes: source.textBytes, html_bytes: source.htmlBytes, createdAt: 'now'
+    }).run();
+    f.sqlite.query('UPDATE email_messages SET body_object_id = ?').run(source.id);
+    f.env.BUCKET = { get: async () => ({ size: source.sizeBytes, arrayBuffer: async () => source.bytes.buffer }) } as unknown as R2Bucket;
+    f.env.AI_MAX_INPUT_CHARS = '256';
+    const result = await translateWorkspaceMail(f.env, session(), 'email:mail', 'en', {
+      translate: async (input) => {
+        expect(input.body).toHaveLength(256);
+        expect(input.body).toStartWith('Read this.\n\nNext\nline.\n\n');
+        expect(input.body).not.toMatch(/secret|tracking|ignore|November/u);
+        return { text: input.body, language: input.language };
+      }
+    });
+    expect(result).toMatchObject({ truncated: true, language: 'en' });
+  });
+
+  test('applies ownership, message eligibility, settings and shared quota before provider calls', async () => {
+    const f = setup();
+    let calls = 0;
+    const provider: MailAiTranslationProvider = { translate: async (input) => {
+      calls++;
+      return { text: 'Translation', language: input.language };
+    } };
+    const run = (owner = 'owner') => translateWorkspaceMail(f.env, session(owner), 'email:mail', 'en', provider);
+    await expect(run('other')).rejects.toMatchObject({ status: 404 });
+    f.sqlite.exec("INSERT INTO blocked_senders VALUES ('owner', 'sender@example.test', 'now')");
+    await expect(run()).rejects.toMatchObject({ code: 'AI_MESSAGE_UNSUPPORTED' });
+    f.sqlite.exec("DELETE FROM blocked_senders; INSERT INTO workspace_email_states (id,user_id,email_message_id,quarantined_at) VALUES ('state','owner','mail','now')");
+    await expect(run()).rejects.toMatchObject({ code: 'AI_MESSAGE_UNSUPPORTED' });
+    f.sqlite.exec("UPDATE workspace_email_states SET quarantined_at = NULL, deleted_at = 'now'");
+    await expect(run()).rejects.toMatchObject({ status: 404 });
+    f.sqlite.exec('DELETE FROM workspace_email_states');
+    f.env.AI_ENABLED = 'false';
+    await expect(run()).rejects.toMatchObject({ code: 'AI_DISABLED' });
+    f.env.AI_ENABLED = 'true';
+    const key = f.env.AI_API_KEY;
+    delete f.env.AI_API_KEY;
+    await expect(run()).rejects.toMatchObject({ code: 'AI_UNCONFIGURED' });
+    f.env.AI_API_KEY = key;
+    f.sqlite.exec("UPDATE email_messages SET text_body = ''");
+    await expect(run()).rejects.toMatchObject({ code: 'AI_BODY_EMPTY' });
+    f.sqlite.exec("UPDATE email_messages SET text_body = 'Meet on November 12.'");
+    expect((await f.analyze()).status).toBe('ready');
+    for (let i = 0; i < 29; i++) expect(await consumeMailAiQuota(f.db, 'owner')).toBe(true);
+    await expect(run()).rejects.toMatchObject({ code: 'AI_QUOTA_EXCEEDED' });
+    expect(calls).toBe(0);
+  });
+
+  test('discards in-flight results if the body or settings change', async () => {
+    const f = setup();
+    await expect(translateWorkspaceMail(f.env, session(), 'email:mail', 'en', { translate: async ({ language }) => {
+      f.sqlite.exec("UPDATE email_messages SET text_body = 'Changed body.'");
+      return { text: 'Old result', language };
+    } })).rejects.toMatchObject({ code: 'AI_CONTENT_CHANGED' });
+    await expect(translateWorkspaceMail(f.env, session(), 'email:mail', 'en', { translate: async ({ language }) => {
+      f.env.AI_ENABLED = 'false';
+      return { text: 'Old result', language };
+    } })).rejects.toMatchObject({ code: 'AI_SETTINGS_CHANGED' });
+  });
 });

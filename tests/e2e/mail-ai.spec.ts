@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { test, expect, login, assertNoHorizontalOverflow, assertNoConsoleErrors } from './fixtures';
 
-const title = 'AI 摘要与分类建议';
+const title = '邮件 AI';
 const path = '/api/workspace/messages/e2e-inbox-message/ai';
 
 async function confirmAnalysis(page: Page, action: Locator, name: string) {
@@ -573,7 +573,7 @@ test('AI accessible summary, explicit category application and cached refresh', 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.locator('.mail-list-panel').getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' }).getByRole('button', { name: /E2E Inbox Welcome/u }).first().click();
   const panel = page.getByRole('region', { name: title });
-  const toggle = panel.getByRole('button', { name: 'AI 摘要', exact: true });
+  const toggle = panel.getByRole('button', { name: '邮件 AI', exact: true });
   await expect(panel.getByRole('button', { name: '同意并生成分析' })).toBeVisible();
   await toggle.focus(); await page.keyboard.press('Enter');
   await expect(panel.getByRole('button', { name: '同意并生成分析' })).toBeHidden();
@@ -673,7 +673,7 @@ test('AI accessible error recovery requires consent and prevents duplicate gener
   await page.goto('/messages/e2e-inbox-message?folder=inbox', { waitUntil: 'domcontentloaded' });
   const panel = page.getByRole('region', { name: title });
   await panel.getByRole('button', { name: '刷新分析状态', exact: true }).press('Enter');
-  await expect(panel.getByRole('button', { name: 'AI 摘要', exact: true })).toBeFocused();
+  await expect(panel.getByRole('button', { name: '邮件 AI', exact: true })).toBeFocused();
   await expect(panel.getByRole('alert')).toContainText('AI_CACHE_INVALID'); expect(posts).toBe(0);
   const regenerate = panel.getByRole('button', { name: '同意重新生成' });
   await confirmAnalysis(page, regenerate, '同意重新生成');
@@ -729,7 +729,7 @@ test('AI English output, regeneration and system light/dark themes in standalone
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/messages/e2e-inbox-message?folder=inbox', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  const panel = page.getByRole('region', { name: 'AI summary and category suggestion' });
+  const panel = page.getByRole('region', { name: 'Mail AI' });
   await confirmAnalysis(page, panel.getByRole('button', { name: 'Agree and generate analysis', exact: true }), 'Agree and generate analysis');
   await expect(panel.getByText('Meeting summary 1')).toBeVisible();
   const controlBounds = await panel.locator('.ai-header button').evaluateAll((buttons) => buttons.map((button) => {
@@ -776,7 +776,7 @@ test('AI focused reader uses the shared cached analysis without another generati
   expect(posts).toBe(0);
   await expect(page.getByRole('region', { name: title })).toHaveCount(1);
 
-  const toggle = dialog.getByRole('button', { name: 'AI 摘要', exact: true });
+  const toggle = dialog.getByRole('button', { name: '邮件 AI', exact: true });
   await toggle.press('r');
   const reply = page.getByRole('dialog', { name: '回复邮件', exact: true });
   await expect(reply).toBeVisible();
@@ -914,7 +914,7 @@ for (const preference of ['auto', 'ja']) {
     await login(page); await page.goto('/messages/e2e-inbox-message?folder=inbox', { waitUntil: 'domcontentloaded' });
     await expect.poll(() => initialRead).toBe(true);
     await page.getByRole('combobox', { name: '切换语言', exact: true }).selectOption('en');
-    const panel = page.getByRole('region', { name: 'AI summary and category suggestion' });
+    const panel = page.getByRole('region', { name: 'Mail AI' });
     await expect(panel.getByText(preference === 'auto' ? 'Current workspace summary' : '日本語のキャッシュ')).toBeVisible();
     release?.();
     await expect.poll(() => lateFinished).toBe(true);
@@ -1098,4 +1098,77 @@ test('six purpose categories support keyboard navigation and retired deep links'
   await assertNoHorizontalOverflow(page); await assertNoConsoleErrors(consoleErrors);
   await mkdir('/tmp/flaremail-ai-evidence', { recursive: true });
   await page.screenshot({ path: `/tmp/flaremail-ai-evidence/${info.project.name}-categories.png` });
+});
+
+test('reader translation waits for consent and keeps the original readable @ci-core', async ({ page }) => {
+  const translationPath = `**${path}/translate`;
+  const targets: string[] = [];
+  const provider = Promise.withResolvers<void>();
+  const literalResult = '<img src=x onerror="window.translationInjected=true"> 読みやすい訳文。';
+  await page.route(`**${path}?*`, (route) => route.fulfill({ json: { ok: true, data: { status: 'empty', analysis: null } } }));
+  await page.route(translationPath, async (route) => {
+    const { language } = route.request().postDataJSON();
+    targets.push(language);
+    if (targets.length === 1) {
+      await provider.promise;
+      await route.fulfill({ json: { ok: true, data: { text: literalResult, language, truncated: true } } });
+    } else {
+      await route.fulfill({ status: 422, json: { ok: false, error: { code: 'AI_BODY_EMPTY', message: 'No text' } } });
+    }
+  });
+  await login(page);
+  await page.goto('/messages/e2e-inbox-message?folder=inbox', { waitUntil: 'domcontentloaded' });
+  const ai = page.getByRole('region', { name: title });
+  const original = page.locator('.message-body');
+  const tab = ai.getByRole('tab', { name: '翻译', exact: true });
+  await expect(tab).toBeVisible();
+  await expect(original).toContainText('This message is seeded in the isolated local D1 database.');
+  await ai.getByRole('tab', { name: '摘要', exact: true }).press('ArrowRight');
+  await expect(tab).toBeFocused();
+  const panel = ai.getByRole('tabpanel', { name: '翻译', exact: true });
+  const language = panel.getByRole('combobox', { name: '目标语言' });
+  await expect(language).toHaveValue('zh-CN');
+  await language.selectOption('ja');
+
+  const translate = panel.getByRole('button', { name: '翻译正文' });
+  const consent = page.getByRole('dialog', { name: '使用 AI 翻译' });
+  await translate.click();
+  await expect(consent).toContainText('外部 AI 服务商');
+  expect(targets).toEqual([]);
+  await consent.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(translate).toBeFocused();
+  expect(targets).toEqual([]);
+
+  try {
+    await translate.click();
+    await consent.getByRole('button', { name: '同意并翻译' }).click();
+    await expect(panel.getByRole('status')).toHaveText('正在翻译正文…');
+    await expect(tab).toBeFocused();
+    await expect(language).toBeDisabled();
+  } finally { provider.resolve(); }
+  const translated = panel.getByText(literalResult, { exact: true });
+  await expect(translated).toHaveAttribute('lang', 'ja');
+  await expect(panel.getByText('仅翻译了正文开头', { exact: false })).toBeVisible();
+  await expect(original).toContainText('This message is seeded in the isolated local D1 database.');
+  expect(await translated.locator('img').count()).toBe(0);
+  await assertNoHorizontalOverflow(page);
+  expect((await new AxeBuilder({ page }).include('.message-content').analyze()).violations).toEqual([]);
+
+  const toggle = ai.getByRole('button', { name: title, exact: true });
+  await toggle.click();
+  await expect(translated).toBeHidden();
+  await toggle.click();
+  await expect(translated).toBeVisible();
+  await language.selectOption('en');
+  await expect(translated).toBeHidden();
+  await translate.click();
+  await consent.getByRole('button', { name: '同意并翻译' }).click();
+  await expect(panel.getByRole('alert')).toContainText('这封邮件没有可翻译的正文文本');
+  await language.selectOption('ja');
+  await expect(translated).toBeVisible();
+  expect(targets).toEqual(['ja', 'en']);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await tab.click();
+  await expect(translated).toBeHidden();
+  expect(targets).toEqual(['ja', 'en']);
 });
