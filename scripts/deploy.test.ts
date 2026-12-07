@@ -133,7 +133,10 @@ test('legacy releases enforce OAuth KV isolation against the native Preview', as
   const mockLive = (previewKv?: string, baseKv?: string) => {
     const respond = (result: unknown) => metadata.mockResolvedValueOnce(JSON.stringify({ success: true, result }));
     respond({ id: 'worker-id', previews_base_config: { env: baseKv ? { OAUTH_KV: { id: baseKv } } : {} } });
-    respond([{ id: 'pre-id', slug: 'mail-ai' }]);
+    metadata.mockResolvedValueOnce(JSON.stringify({
+      success: true, result: [{ id: 'pre-id', slug: 'mail' }],
+      result_info: { page: 1, per_page: 10, count: 1, total_count: 1 }
+    }));
     respond({ id: 'pre-deploy', env: previewKv ? { OAUTH_KV: { namespace_id: previewKv } } : undefined });
   };
   const mockPage = (result: unknown[], total_count = result.length, page = 1) => {
@@ -220,7 +223,10 @@ test('production verifies the live PRE address reservation as well as its bindin
   const mockLive = (recipient: string, scope: { readOnly?: boolean; previewCatchAllCapacity?: number } = { readOnly: true }) => {
     const respond = (result: unknown) => metadata.mockResolvedValueOnce(JSON.stringify({ success: true, result }));
     respond({ id: 'worker-id' });
-    respond([{ id: 'pre-id', slug: 'mail-ai' }]);
+    metadata.mockResolvedValueOnce(JSON.stringify({
+      success: true, result: [{ id: 'pre-id', slug: 'mail' }],
+      result_info: { page: 1, per_page: 10, count: 1, total_count: 1 }
+    }));
     respond({ id: proof.previewDeploymentId, env: {
       APP_ENV: { text: 'preview' }, APP_VERSION: { text: proof.previewBuildLabel },
       DB: { database_id: target.preInbound.databaseId }, BUCKET: { bucket_name: target.preInbound.bucket },
@@ -477,7 +483,7 @@ test('production activation requires the reviewed PRE and an active, paused prot
       PRE_INBOUND_ENABLED: 'false', PRE_INBOUND_RECIPIENT: recipient }
   };
   const evidence = {
-    checkedAt: new Date().toISOString(), accountId: env.CLOUDFLARE_ACCOUNT_ID, previewName: 'mail-ai', workerName: candidate.name,
+    checkedAt: new Date().toISOString(), accountId: env.CLOUDFLARE_ACCOUNT_ID, previewName: 'mail', workerName: candidate.name,
     production, preview, routingDatabaseId: candidate.inboundRouting.databaseId, registryVerified: true, ownerAcceptanceVerified: true,
     releaseCommit: 'e'.repeat(40), acceptedPreviewCommit: 'c'.repeat(40), versionUrlsDisabled: true, legacyOperationsQuiesced: true
   };
@@ -549,7 +555,7 @@ test('allows only a verified, native read-only shared PRE build', async () => {
     inboundRouting: { databaseId: '33333333-3333-4333-8333-333333333333', databaseName: 'routing', environment: 'preview' as const }
   };
   const receipt = {
-    accountId: env.CLOUDFLARE_ACCOUNT_ID, workerName: candidate.name, previewName: 'mail-ai', previewCommit, checkedAt: new Date().toISOString(),
+    accountId: env.CLOUDFLARE_ACCOUNT_ID, workerName: candidate.name, previewName: 'mail', previewCommit, checkedAt: new Date().toISOString(),
     targetHash: sharedInboundPreviewTargetHash(candidate), registryVerified: true, previewBaseVerified: true,
     routingDatabaseId: candidate.inboundRouting.databaseId,
     preview: { deploymentId: 'preview-version', databaseId: candidate.databaseId, bucket: candidate.bucket },
@@ -560,6 +566,8 @@ test('allows only a verified, native read-only shared PRE build', async () => {
     await writeFile(file, JSON.stringify(candidate), { mode: 0o600 });
     await writeFile(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
     expect(assertSharedInboundPreview(readCloudflareTarget(file, true), receiptPath)).toMatchObject({ previewCommit, managementEnabled: false });
+    await writeFile(receiptPath, JSON.stringify({ ...receipt, previewName: 'mail-ai' }));
+    expect(() => assertSharedInboundPreview(readCloudflareTarget(file, true), receiptPath)).toThrow('INBOUND_PREVIEW_PREFLIGHT_INVALID');
     const recovery = { ...receipt, preview: { ...receipt.preview, deploymentId: null }, production: {
       ...receipt.production, previewDelivery: { databaseId: candidate.databaseId, bucket: candidate.bucket, routingDatabaseId: candidate.inboundRouting.databaseId }
     } };
@@ -575,7 +583,10 @@ test('allows only a verified, native read-only shared PRE build', async () => {
       metadata.mockResolvedValueOnce(JSON.stringify({ success: true, result: {
         id: 'worker-id', previews_base_config: { env: { CLOUDFLARE_EMAIL_ROUTING_TOKEN: { type: 'secret_text' } } }
       } }));
-      metadata.mockResolvedValueOnce(JSON.stringify({ success: true, result: [{ id: 'preview-id', slug: 'mail-ai' }] }));
+      metadata.mockResolvedValueOnce(JSON.stringify({
+        success: true, result: [{ id: 'old-preview-id', slug: 'mail-ai' }, { id: 'preview-id', slug: 'mail' }],
+        result_info: { page: 1, per_page: 10, count: 2, total_count: 2 }
+      }));
       metadata.mockResolvedValueOnce(JSON.stringify({ success: true, result: {
         id: receipt.preview.deploymentId, env: {
           APP_ENV: { text: 'preview' }, DB: { database_id: candidate.databaseId }, BUCKET: { bucket_name: candidate.bucket }
@@ -584,6 +595,7 @@ test('allows only a verified, native read-only shared PRE build', async () => {
       await expect(assertLivePreviewForPublish(readCloudflareTarget(file, true), {
         previewDeploymentId: receipt.preview.deploymentId, managementEnabled: false
       }, projectRoot)).rejects.toThrow('INBOUND_PREVIEW_DEPLOYMENT_CHANGED');
+      expect(metadata.mock.calls[2]?.[1]).toEndWith('/previews/preview-id/deployments/latest?include=bindings');
     } finally {
       metadata.mockRestore();
     }
@@ -637,22 +649,25 @@ test('read-only recovery requires a missing Preview, a safe Base and the live ow
   const recovery = { previewDeploymentId: null, managementEnabled: false };
   const metadata = spyOn(cloudflareMetadataTransport, 'read');
   const mock = (result: unknown) => metadata.mockResolvedValueOnce(JSON.stringify({ success: true, result }));
+  const mockPreviews = (result: Array<{ id: string; slug: string }>) => metadata.mockResolvedValueOnce(JSON.stringify({
+    success: true, result, result_info: { page: 1, per_page: 10, count: result.length, total_count: result.length }
+  }));
   try {
     Object.assign(process.env, env);
     mock({ id: 'worker-id', previews_base_config: { env: { DB: { type: 'd1' } } } });
-    mock([]);
+    mockPreviews([]);
     await expect(assertLivePreviewForPublish(target, recovery, projectRoot)).rejects.toThrow('INBOUND_PREVIEW_DEPLOYMENT_CHANGED');
     mock({ id: 'worker-id' });
-    mock([{ id: 'pre-id', slug: 'mail-ai' }]);
+    mockPreviews([{ id: 'pre-id', slug: 'mail' }]);
     mock({ id: 'its-current-deployment', env: {} });
     await expect(assertLivePreviewForPublish(target, recovery, projectRoot)).rejects.toThrow('INBOUND_PREVIEW_DEPLOYMENT_CHANGED');
     const cf = join(directory, 'cf');
     await writeFile(cf, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
     mock({ id: 'worker-id' });
-    mock([]);
+    mockPreviews([]);
     await expect(assertLivePreviewForPublish(target, recovery, projectRoot)).rejects.toThrow('INBOUND_PREVIEW_ROUTING_REGISTRY_NOT_READY');
     mock({ id: 'worker-id' });
-    mock([{ id: 'pre-id', slug: 'mail-ai' }]);
+    mockPreviews([{ id: 'pre-id', slug: 'mail' }]);
     mock({ id: 'current-deployment', env: {
       APP_ENV: { text: 'preview' }, DB: { database_id: target.databaseId }, BUCKET: { bucket_name: target.bucket }
     } });
@@ -660,7 +675,7 @@ test('read-only recovery requires a missing Preview, a safe Base and the live ow
       .rejects.toThrow('INBOUND_PREVIEW_ROUTING_REGISTRY_NOT_READY');
     await writeFile(cf, `#!/bin/sh\nprintf '%s\\n' '[{"success":true,"results":{"columns":["kind","route_key","environment"],"rows":[]}}]'\n`);
     mock({ id: 'worker-id', previews_base_config: { env: { AI_SETTINGS_KEY: { type: 'secret_text' } } } });
-    mock([]);
+    mockPreviews([{ id: 'old-preview-id', slug: 'mail-ai' }]);
     await expect(assertLivePreviewForPublish(target, recovery, projectRoot)).resolves.toBe(0);
   } finally {
     metadata.mockRestore();

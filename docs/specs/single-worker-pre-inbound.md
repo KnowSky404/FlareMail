@@ -12,7 +12,7 @@
 
 ## 平台边界与方案
 
-生产 `flaremail` 是 Cloudflare Email Routing 的 Worker 目标。原生 Preview `mail-ai` 提供独立的 HTTP 地址、变量和绑定。精确地址规则和 catch-all 都调用目标 Worker 的生产 `email()`。因此，给 PRE 配置独立的 D1 和 R2 后，邮件仍需在生产的入站入口分流。依据见 [Email Routing 规则](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/)、[Email Worker API](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/)和 [Preview 资源与限制](https://developers.cloudflare.com/workers/previews/resources/#limitations)。
+生产 `flaremail` 是 Cloudflare Email Routing 的 Worker 目标。原生 Preview `mail` 提供独立的 HTTP 地址、变量和绑定。精确地址规则和 catch-all 都调用目标 Worker 的生产 `email()`。因此，给 PRE 配置独立的 D1 和 R2 后，邮件仍需在生产的入站入口分流。依据见 [Email Routing 规则](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/)、[Email Worker API](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/)和 [Preview 资源与限制](https://developers.cloudflare.com/workers/previews/resources/#limitations)。
 
 | 做法 | 收信行为 | 代价 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 | PRE 与生产共用 D1 和 R2 | PRE 网页能看到生产邮件 | 邮件、状态和写操作跨环境共享 |
 | 为 PRE 单独部署收信 Worker | 可独立发布 PRE 的 `email()` | 增加一个 Worker 和一套发布维护流程 |
 
-采用第一种做法。首期支持一个管理员配置的 PRE 地址，继续使用原生 `mail-ai`。这能用新版本的 PRE 网页验收阅读和设置，用生产部署的收信代码验证真实 SMTP 投递。新 `email()` 代码的发布前依据是两套隔离本地存储的测试。
+采用第一种做法。首期支持一个管理员配置的 PRE 地址，继续使用原生 `mail`。这能用新版本的 PRE 网页验收阅读和设置，用生产部署的收信代码验证真实 SMTP 投递。新 `email()` 代码的发布前依据是两套隔离本地存储的测试。
 
 ## 实施顺序
 
@@ -91,7 +91,7 @@
 
 首期沿用已有 PRE 存储。未来如需更换资源，在维护窗口执行独立授权的数据迁移。更换 D1 须迁移及验证现有 Owner、身份、邮件、草稿、设置、去重状态和其他业务记录，验证新库与旧库的保留数据一致。更换 R2 须核对 D1 的全部对象引用，包括原始 `.eml`、独立的完整纯文本和 HTML 正文、草稿、附件和待处理引用。用已有的大小及校验和字段验证对象，再实测阅读和下载。
 
-已确认邮件、网页和相关任务暂停并排空时，两次发布之间允许暂时使用不同的 PRE 绑定。期间生产开关保持 `false`，两个目标仍分别校验其 PRE 资源与生产资源不同。恢复前逐个核对生产入站和所有本应使用 `mail-ai` 数据的入口及任务，要求版本、地址、实际 D1/R2 绑定及权限与选定的 PRE 存储一致。旧绑定或旧 schema 的入口继续关闭。使用独立测试存储的版本预览按其自身目标核对隔离，仍与 `mail-ai` 分开。
+已确认邮件、网页和相关任务暂停并排空时，两次发布之间允许暂时使用不同的 PRE 绑定。期间生产开关保持 `false`，两个目标仍分别校验其 PRE 资源与生产资源不同。恢复前逐个核对生产入站和所有本应使用 `mail` 数据的入口及任务，要求版本、地址、实际 D1/R2 绑定及权限与选定的 PRE 存储一致。旧绑定或旧 schema 的入口继续关闭。使用独立测试存储的版本预览按其自身目标核对隔离，仍与 `mail` 分开。
 
 两套环境共用核心 MIME 解析、大小限制、claim 去重、事务、原文、正文、附件和 R2 回退逻辑。把已选中的存储和入站副作用策略传给处理器。PRE 的上下文只含自己的存储、入站限制和日志关联所需的运行环境标记。生产的 provider secrets 只供原有生产分支。当前 AI 入队直接读取 D1 的 Owner 偏好，首期需在入队处明确受分支策略约束。PRE 失败只影响本次 PRE 投递，生产的计划任务和 HTTP 数据访问仍使用各自原有入口。
 

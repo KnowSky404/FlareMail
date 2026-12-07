@@ -26,7 +26,7 @@ bun run db:migrate:local
 
 The checked-in `cloudflare.local.json` uses local D1/R2, `AUTH_MODE=local`, and the demo outbound provider with `ALLOW_FAKE_SERVICES=true`. Local bindings and variables live in `cloudflare.local.json`; use an ignored private target with `FLAREMAIL_CF_CONFIG` for local secret overrides. Native cf does not infer bindings from the former `.dev.vars` file. Keep real credentials out of Git.
 
-The current `mail-ai` Preview uses dedicated D1 and R2. Preserve deployed
+The current `mail` Preview uses dedicated D1 and R2. Preserve deployed
 bindings and use local state for development. Production uses Resend and
 rejects missing required bindings or secrets. See [Preview guide](./PREVIEW.md).
 
