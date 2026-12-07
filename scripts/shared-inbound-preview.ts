@@ -8,6 +8,8 @@ import { normalizePreInboundRecipient } from '../src/lib/server/inbound/pre-inbo
 import { isMailHealthFresh, MAIL_HEALTH_REFRESH_WINDOW_MS, PREVIEW_CATCH_ALL_CRON_VERIFIED } from '../src/lib/domain/mail/health.ts';
 import { identityClaimsSql, ownershipClaimsSql, planIdentityClaims } from './inbound-routing-inventory.ts';
 
+export const nativePreviewName = 'mail';
+
 export function sharedInboundPreviewTargetHash(target: CloudflareTarget) {
   return createHash('sha256').update(JSON.stringify(target)).digest('hex');
 }
@@ -42,7 +44,7 @@ export function assertSharedInboundPreview(target: CloudflareTarget, receiptPath
   const managementEnabled = receipt.previewManagementAuthorized === true;
   const previewDeploymentId = receipt.preview?.deploymentId;
   const recovering = previewDeploymentId === null;
-  if (receipt.previewName !== 'mail-ai' || receipt.workerName !== target.name ||
+  if (receipt.previewName !== nativePreviewName || receipt.workerName !== target.name ||
       !receipt.production?.deploymentId ||
       (recovering ? managementEnabled || !delivery || legacyFixedDelivery
         : typeof previewDeploymentId !== 'string' || !previewDeploymentId) ||
@@ -81,7 +83,7 @@ export function assertSharedInboundProduction(target: CloudflareTarget, receiptP
   const resuming = phase === 'resume';
   const reserved = fixedReservationHash(target.vars.PRE_INBOUND_RECIPIENT);
   if (!['protect', 'activate', 'maintain', 'pause', 'resume'].includes(phase) || (target.vars.PRE_INBOUND_ENABLED === 'false') !== (phase === 'protect' || pauseOnly) ||
-      receipt.workerName !== target.name || receipt.previewName !== 'mail-ai' ||
+      receipt.workerName !== target.name || receipt.previewName !== nativePreviewName ||
       receipt.targetHash !== sharedInboundPreviewTargetHash(target) ||
       !/^[a-f0-9]{40}$/u.test(receipt.releaseCommit) ||
       target.vars.APP_VERSION !== 'production+' + receipt.releaseCommit.slice(0, 7) ||
@@ -365,7 +367,7 @@ function cloudflareWorkerMetadata(projectRoot: string, errorCode: string) {
 
 
 async function readLiveNativePreview(workerName: string, projectRoot: string, allowMissingWorker = false) {
-  const { get } = cloudflareWorkerMetadata(projectRoot, 'INBOUND_PRODUCTION_PREVIEW_METADATA_UNAVAILABLE');
+  const { get, list } = cloudflareWorkerMetadata(projectRoot, 'INBOUND_PRODUCTION_PREVIEW_METADATA_UNAVAILABLE');
   const workers = 'workers/';
   const worker = await get<{ id?: string; previews_base_config?: { env?: Record<string, unknown> } } | null>(
     workers + encodeURIComponent(workerName), allowMissingWorker ? null : undefined
@@ -373,11 +375,15 @@ async function readLiveNativePreview(workerName: string, projectRoot: string, al
   if (worker === null && allowMissingWorker) return { latest: null, baseEnv: undefined, path: undefined };
   if (!worker?.id) throw new Error('INBOUND_PRODUCTION_PREVIEW_DEPLOYMENT_CHANGED');
   const path = workers + encodeURIComponent(worker.id) + '/previews';
-  const previews = await get<Array<{ id?: string; slug?: string }>>(path + '?slug=mail-ai');
+  // The Preview collection can return other slugs even when filtered by slug.
+  const previews = await list<{ id: string; slug?: string }>(path);
+  const matches = previews.filter(entry => entry.slug === nativePreviewName);
+  if (previews.some(entry => typeof entry.slug !== 'string' || !entry.slug) || matches.length > 1) {
+    throw new Error('INBOUND_PRODUCTION_PREVIEW_METADATA_UNAVAILABLE');
+  }
   const baseEnv = worker.previews_base_config?.env;
-  if (Array.isArray(previews) && !previews.length) return { latest: null, baseEnv, path };
-  const preview = Array.isArray(previews) ? previews.find(entry => entry.slug === 'mail-ai') : null;
-  if (!preview?.id) throw new Error('INBOUND_PRODUCTION_PREVIEW_DEPLOYMENT_CHANGED');
+  if (!matches.length) return { latest: null, baseEnv, path };
+  const [preview] = matches;
   const latest = await get<{ id?: string; env?: Record<string, Omit<WorkerBindingMetadata, 'name'>> }>(
     path + '/' + encodeURIComponent(preview.id) + '/deployments/latest?include=bindings'
   );

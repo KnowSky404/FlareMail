@@ -67,7 +67,7 @@ preflight for each environment. [PRE package requirements](docs/PREVIEW.md#pre-�
 
 ```bash
 # Authorized PRE only; uses private cloudflare.preview.json
-bun run deploy:pre -- --preview-name mail-ai
+bun run deploy:pre -- --preview-name mail
 ```
 
 Record the accepted commit, tree, build inputs, Preview URL/ID and business
@@ -108,7 +108,7 @@ With single-Worker PRE inbound configured, verify the running production email h
 
 统一使用全局 `cf`，不再直接调用 Wrangler。先安装 Node.js ≥ 22.18 和 `bun add --global cf`，用 `cf auth login` 登录。依赖、构建和测试仍通过 Bun 项目脚本执行。
 
-`bun run build` 会先构建 SvelteKit，再由全局 `cf` 原生打包 Worker。`bun run preview` 用于本地预览，`bun run deploy:pre -- --preview-name mail-ai` 用于授权后的远程 PRE，`bun run deploy` 用于另行授权的生产发布。私有配置分别为 `cloudflare.preview.json` 和 `cloudflare.deploy.json`，由对应公开示例填写，禁止提交真实资源标识或密钥。
+`bun run build` 会先构建 SvelteKit，再由全局 `cf` 原生打包 Worker。`bun run preview` 用于本地预览，`bun run deploy:pre -- --preview-name mail` 用于授权后的远程 PRE，`bun run deploy` 用于另行授权的生产发布。私有配置分别为 `cloudflare.preview.json` 和 `cloudflare.deploy.json`，由对应公开示例填写，禁止提交真实资源标识或密钥。
 
 当前原生 PRE 使用独立 D1、R2 和 Owner 映射，默认只读验收。在当前候选通过适用的本地检查和必要审查后，按 [研发工作流](docs/WORKFLOW.md) 和 [Preview 指南](docs/PREVIEW.md) 完成正式验收。生产发布独立授权。
 

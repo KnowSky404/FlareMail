@@ -1,7 +1,7 @@
 import { createDeployInvocation, normalizeDeployArguments } from './deploy-command';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { pinCloudflareReleaseIdentity } from './shared-inbound-preview';
+import { nativePreviewName, pinCloudflareReleaseIdentity } from './shared-inbound-preview';
 import { checkPreInboundRelease, defaultStatePath, localStateArgs, projectRoot, readCloudflareTarget } from './cloudflare-target';
 import { assertReleaseHistory } from './release-version';
 
@@ -60,8 +60,8 @@ if (command === 'typegen') {
   const target = readCloudflareTarget(process.env.FLAREMAIL_CF_CONFIG ?? (command === 'deploy' ? 'cloudflare.deploy.json' : 'cloudflare.preview.json'), true);
   const sharedPreview = command === 'pre' && Boolean(target.inboundRouting);
   const previewArgs = forwardedArgs.filter(argument => argument !== '--dry-run');
-  if (sharedPreview && (previewArgs.length !== 2 || previewArgs[0] !== '--preview-name' || previewArgs[1] !== 'mail-ai')) {
-    throw new Error('Shared inbound PRE must deploy to mail-ai through a fresh build.');
+  if (sharedPreview && (previewArgs.length !== 2 || previewArgs[0] !== '--preview-name' || previewArgs[1] !== nativePreviewName)) {
+    throw new Error(`Shared inbound PRE must deploy to ${nativePreviewName} through a fresh build.`);
   }
   pinCloudflareReleaseIdentity(cwd, !target.inboundRouting);
   environment.CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID;
