@@ -6,7 +6,7 @@ import { readMailAiSettings, resolveWorkspaceMailAiConfiguration, saveMailAiSett
 import { GET, PATCH } from '../../../routes/api/workspace/ai/settings/+server';
 import type { WorkspaceContext } from '$lib/server/workspace/shared';
 import type { MailAiProviderSettingsView } from '$lib/domain/mail/ai';
-import { workspaceMailAi } from '$lib/server/workspace/ai';
+import { translateWorkspaceMail, workspaceMailAi } from '$lib/server/workspace/ai';
 import { insertMailAiJobIfEligible, isMailAiJobAuthorized, claimMailAiJob } from '$lib/server/db/mail-ai-jobs';
 import { claimTelegramDelivery, isReservedTelegramAiAuthorized, retryTelegramDelivery } from '$lib/server/db/telegram';
 import { readMailAiProviderSettings, saveMailAiProviderSettings } from './provider-settings';
@@ -386,5 +386,25 @@ test('rotating regeneration never fails over; failed alternate preserves the val
     await expect(analyze(f, 'mail', true)).rejects.toMatchObject({ code: 'AI_PROVIDER_UNAVAILABLE' });
     expect(providers).toEqual(['Bearer mock-key-A', 'Bearer mock-key-B']);
     expect(await readSummary(f, 'mail')).toMatchObject({ status: 'ready', updatedAt: first.updatedAt, analysis: { summary: 'First success' } });
+  } finally { restore(); }
+});
+
+test('translation uses the shared round-robin turn and never fails over', async () => {
+  const f = setup();
+  let state = await addProvider(f, '', 'A');
+  state = await addProvider(f, state.revision, 'B');
+  await saveBehavior(f, state, { enabled: true }, 'round-robin');
+  insertMail(f, 'mail');
+  const providers: string[] = [];
+  const restore = mockFetch((_url, key) => {
+    providers.push(key);
+    return providers.length === 1 ? mockAnalysis('First summary') : new Response(null, { status: 503 });
+  });
+  try {
+    expect(await analyze(f, 'mail')).toMatchObject({ analysis: { summary: 'First summary' } });
+    await expect(translateWorkspaceMail(f.env, workspaceSession(), 'email:mail', 'ja'))
+      .rejects.toMatchObject({ code: 'AI_PROVIDER_UNAVAILABLE' });
+    expect(providers).toEqual(['Bearer mock-key-A', 'Bearer mock-key-B']);
+    expect(await readSummary(f, 'mail')).toMatchObject({ analysis: { summary: 'First summary' } });
   } finally { restore(); }
 });

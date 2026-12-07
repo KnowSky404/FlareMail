@@ -8,15 +8,15 @@
   import type { MailMessage, MailInboxCategory } from '$lib/domain/mail';
   import type { MailAiResponse } from '$lib/domain/mail/ai';
   import { useLocale } from '$lib/i18n/runtime.svelte';
+  import MailAiTranslation from './MailAiTranslation.svelte';
   let { message, onApplyCategory }: { message: MailMessage; onApplyCategory?: (message: MailMessage, category: MailInboxCategory) => Promise<void> } = $props();
   const i18n = useLocale();
   const { t } = i18n;
   let open = $state(true);
   let toggleButton = $state<HTMLButtonElement>();
-  const views = ['summary', 'category'] as const;
-  type View = typeof views[number];
+  type View = 'summary' | 'category' | 'translation';
   type Generation = 'generate' | 'regenerate';
-  let view = $state<View>('summary');
+  let selectedView = $state<View>('summary');
   let confirmation = $state<Generation | null>(null);
   let result = $state<MailAiResponse | null>(null);
   let busy = $state(false);
@@ -36,11 +36,16 @@
     untrack(() => {
       requestSequence++; controller.abort();
       busy = false; result = null; error = ''; invalidCache = false; appliedCategory = null;
-      open = true; view = 'summary'; confirmation = null; void load();
+      open = true; selectedView = 'summary'; confirmation = null; void load();
     });
   });
   const panelId = $props.id();
   const analysis = $derived(result?.analysis);
+  const canTranslate = $derived(invalidCache || result?.status === 'empty' || result?.status === 'ready' || result?.status === 'processing');
+  const views = $derived<View[]>([
+    'summary', ...(analysis ? ['category' as const] : []), ...(canTranslate ? ['translation' as const] : [])
+  ]);
+  const view = $derived(views.includes(selectedView) ? selectedView : 'summary');
   const currentCategory = $derived(message.inboxCategoryOverride ?? result?.appliedCategory ?? message.inboxCategory ?? 'primary');
   const generation = $derived<Generation | null>(invalidCache || analysis
     ? 'regenerate' : result?.status === 'empty' ? 'generate' : null);
@@ -56,8 +61,8 @@
     const next = nextRadioIndex(event.key, index, views.length);
     if (next === null) return;
     event.preventDefault();
-    view = views[next];
-    document.getElementById(`${panelId}-tab-${view}`)?.focus();
+    selectedView = views[next];
+    document.getElementById(`${panelId}-tab-${selectedView}`)?.focus();
   }
 
   function focusToggle() {
@@ -117,10 +122,10 @@
   <header class="ai-header">
     <button bind:this={toggleButton} type="button" class="ai-toggle" aria-expanded={open} aria-controls={panelId} onclick={toggle}>
       <span class="ai-mark"><Sparkles size={16} aria-hidden="true" /></span>
-      <span>{t('ai.heading')}</span>
+      <span>{t('ai.title')}</span>
       <ChevronRight size={15} class={open ? 'ai-chevron-open' : undefined} aria-hidden="true" />
     </button>
-    {#if open}
+    {#if open && view !== 'translation'}
       <div class="ai-tools">
         <Tooltip content={details} side="bottom" floating hoverable containEscape>
           {#snippet trigger(tooltipId, showDetails)}
@@ -142,7 +147,7 @@
     {/if}
   </header>
   <div id={panelId} class="ai-content" hidden={!open}>
-    {#if open}
+    {#if view !== 'translation'}
       {#if error}<p role="alert" class="text-xs text-[var(--fm-danger)]">{error}</p>{/if}
       {#if busy}
         <p role="status" class="ai-status"><LoaderCircle class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />{t('ai.loading')}</p>
@@ -155,15 +160,18 @@
           <Button variant="secondary" size="sm" disabled={applying} onclick={() => { void load(); focusToggle(); }}>{t('ai.refresh')}</Button>
         </div>
       {/if}
-      {#if analysis}
-        <div class="ai-tabs" role="tablist" aria-label={t('ai.views')}>
-          {#each views as item, index (item)}
-            <button type="button" role="tab" id={`${panelId}-tab-${item}`} aria-selected={view === item}
-              aria-controls={`${panelId}-${item}`} tabindex={view === item ? 0 : -1}
-              onkeydown={(event) => moveTab(event, index)} onclick={() => view = item}>{t(`ai.${item}`)}</button>
-          {/each}
-        </div>
-        <div id={`${panelId}-summary`} role="tabpanel" aria-labelledby={`${panelId}-tab-summary`} tabindex="0" hidden={view !== 'summary'} class="ai-view">
+    {/if}
+    {#if views.length > 1}
+      <div class="ai-tabs" role="tablist" aria-label={t('ai.views')}>
+        {#each views as item, index (item)}
+          <button type="button" role="tab" id={`${panelId}-tab-${item}`} aria-selected={view === item}
+            aria-controls={`${panelId}-${item}`} tabindex={view === item ? 0 : -1}
+            onkeydown={(event) => moveTab(event, index)} onclick={() => selectedView = item}>{t(`ai.${item}`)}</button>
+        {/each}
+      </div>
+      <div id={`${panelId}-summary`} role="tabpanel" aria-labelledby={`${panelId}-tab-summary`}
+        tabindex="0" hidden={view !== 'summary'} class="ai-view">
+        {#if analysis}
           <p class="whitespace-pre-wrap">{analysis.summary}</p>
           {#each [{ title: 'ai.points' as const, items: analysis.keyPoints }, { title: 'ai.actions' as const, items: analysis.actionItems }, { title: 'ai.dates' as const, items: analysis.dates }] as group}
             {#if group.items.length}
@@ -173,24 +181,34 @@
               </div>
             {/if}
           {/each}
-        </div>
-        <div id={`${panelId}-category`} role="tabpanel" aria-labelledby={`${panelId}-tab-category`} tabindex="0" hidden={view !== 'category'} class="ai-view">
-          <p class="text-xs text-[var(--fm-text-muted)]">{t('ai.currentCategory', { category: t(`mail.category.${currentCategory}`) })}</p>
-          {#if analysis.suggestion}
-            <div>
-              <p class="font-semibold">{t(`mail.category.${analysis.suggestion.category}`)}</p>
-              <p>{analysis.suggestion.reason}</p>
-            </div>
-            <p class="text-xs text-[var(--fm-text-muted)]">{t('ai.confidence', { confidence: Math.round(analysis.suggestion.confidence * 100) })}</p>
-            {#if message.inboxCategoryOverride}<p role="status">{t(applied ? 'ai.applied' : 'ai.manual')}</p>
-            {:else if analysis.suggestion.category === currentCategory}<p role="status">{t('ai.categoryMatches')}</p>
-            {:else if onApplyCategory && !message.archivedAt}<Button size="sm" loading={applying} disabled={busy} onclick={() => void apply()}>{t('ai.apply')}</Button>
-            {:else}<p class="text-xs">{t('ai.inboxOnly')}</p>{/if}
-          {:else}<p>{t('ai.noSuggestion')}</p>{/if}
-        </div>
-      {:else if result?.status === 'empty' && !busy}
-        <p class="ai-status">{t('ai.empty')}</p>
-      {/if}
+        {:else if result?.status === 'empty' && !busy}
+          <p class="ai-status">{t('ai.empty')}</p>
+        {/if}
+      </div>
+    {/if}
+    {#if analysis}
+      <div id={`${panelId}-category`} role="tabpanel" aria-labelledby={`${panelId}-tab-category`} tabindex="0" hidden={view !== 'category'} class="ai-view">
+        <p class="text-xs text-[var(--fm-text-muted)]">{t('ai.currentCategory', { category: t(`mail.category.${currentCategory}`) })}</p>
+        {#if analysis.suggestion}
+          <div>
+            <p class="font-semibold">{t(`mail.category.${analysis.suggestion.category}`)}</p>
+            <p>{analysis.suggestion.reason}</p>
+          </div>
+          <p class="text-xs text-[var(--fm-text-muted)]">{t('ai.confidence', { confidence: Math.round(analysis.suggestion.confidence * 100) })}</p>
+          {#if message.inboxCategoryOverride}<p role="status">{t(applied ? 'ai.applied' : 'ai.manual')}</p>
+          {:else if analysis.suggestion.category === currentCategory}<p role="status">{t('ai.categoryMatches')}</p>
+          {:else if onApplyCategory && !message.archivedAt}<Button size="sm" loading={applying} disabled={busy} onclick={() => void apply()}>{t('ai.apply')}</Button>
+          {:else}<p class="text-xs">{t('ai.inboxOnly')}</p>{/if}
+        {:else}<p>{t('ai.noSuggestion')}</p>{/if}
+      </div>
+    {/if}
+    {#if canTranslate}
+      <div id={`${panelId}-translation`} role="tabpanel" aria-labelledby={`${panelId}-tab-translation`}
+        tabindex="0" hidden={view !== 'translation'} class="ai-view">
+        <MailAiTranslation messageId={message.id} focusTab={() => {
+          void tick().then(() => document.getElementById(`${panelId}-tab-translation`)?.focus({ preventScroll: true }));
+        }} />
+      </div>
     {/if}
   </div>
 </section>

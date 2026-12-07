@@ -31,6 +31,19 @@ export interface MailAiResponse {
   language?: string;
 }
 
+export const mailAiTranslationLanguages = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'it', 'pt', 'ar'] as const;
+export type MailAiTranslationLanguage = typeof mailAiTranslationLanguages[number];
+
+export function isMailAiTranslationLanguage(value: unknown): value is MailAiTranslationLanguage {
+  return typeof value === 'string' && (mailAiTranslationLanguages as readonly string[]).includes(value);
+}
+
+export interface MailAiTranslation {
+  text: string;
+  language: MailAiTranslationLanguage;
+  truncated: boolean;
+}
+
 export const mailAiApiFormats = ['chat-completions', 'responses'] as const;
 export type MailAiApiFormat = typeof mailAiApiFormats[number];
 

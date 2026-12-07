@@ -2,22 +2,47 @@ import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { truncateUtf8, utf8ByteLength } from '$lib/domain/utf8';
 import type { MailAiInput } from '$lib/domain/mail/ai';
 
+const MAX_HTML_BYTES = 128 * 1024;
+const nonTextElements = new Set(['script', 'style', 'template', 'noscript', 'svg', 'math', 'head']);
+const blockElements = new Set([
+  'article', 'aside', 'blockquote', 'div', 'dl', 'dt', 'dd', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'header', 'li', 'main', 'ol', 'p', 'pre', 'section', 'table', 'tr', 'ul'
+]);
+
 /** parse5 never executes scripts or fetches remote images/styles. */
-export function aiHtmlText(html: string): string {
+export function aiHtmlText(html: string, preserveParagraphs = false): string {
   const text: string[] = [];
   // Iterative traversal also handles deeply nested, untrusted HTML in V8.
-  const stack: Array<DefaultTreeAdapterTypes.Node | null> = [parseFragment(truncateUtf8(html.slice(0, 128 * 1024), 128 * 1024))];
+  const stack: Array<DefaultTreeAdapterTypes.Node | null> = [parseFragment(truncateUtf8(html.slice(0, MAX_HTML_BYTES), MAX_HTML_BYTES))];
   while (stack.length) {
     const node = stack.pop();
-    if (!node) { text.push(' '); continue; }
-    if ('tagName' in node && ['script', 'style', 'template', 'noscript', 'svg', 'math', 'head'].includes(node.tagName)) continue;
-    if (node.nodeName === '#text' && 'value' in node) text.push(node.value);
+    if (!node) { text.push(preserveParagraphs ? '\n' : ' '); continue; }
+    if ('tagName' in node) {
+      if (nonTextElements.has(node.tagName) || (preserveParagraphs && node.attrs.some(({ name }) => name === 'hidden'))) continue;
+      if (preserveParagraphs) {
+        if (node.tagName === 'br' || node.tagName === 'hr') text.push('\n');
+        if (blockElements.has(node.tagName)) { text.push('\n'); stack.push(null); }
+        if (node.tagName === 'td' || node.tagName === 'th') text.push(' ');
+      }
+    }
+    if (node.nodeName === '#text' && 'value' in node) text.push(preserveParagraphs ? node.value.replace(/\s+/gu, ' ') : node.value);
     if ('childNodes' in node) {
-      stack.push(null);
+      if (!preserveParagraphs) stack.push(null);
       for (let index = node.childNodes.length - 1; index >= 0; index--) stack.push(node.childNodes[index]);
     }
   }
-  return text.join('').replace(/\s+/gu, ' ').trim();
+  const joined = text.join('');
+  return (preserveParagraphs
+    ? joined.replace(/[^\S\n]*\n[^\S\n]*/gu, '\n').replace(/\n{3,}/gu, '\n\n')
+    : joined.replace(/\s+/gu, ' ')).trim();
+}
+
+export function prepareMailAiTranslationBody(textBody: string, htmlBody: string) {
+  const plain = textBody.trim();
+  return {
+    body: plain || aiHtmlText(htmlBody, true),
+    truncated: !plain && utf8ByteLength(htmlBody.slice(0, MAX_HTML_BYTES + 1)) > MAX_HTML_BYTES
+  };
 }
 
 export function prepareMailAiInput(
@@ -28,7 +53,7 @@ export function prepareMailAiInput(
   return {
     subject: subject.slice(0, 512), sender: sender.slice(0, 320),
     body: body.slice(0, maxInputChars), language,
-    truncated: body.length > maxInputChars || (!textBody.trim() && utf8ByteLength(htmlBody.slice(0, 128 * 1024 + 1)) > 128 * 1024)
+    truncated: body.length > maxInputChars || (!textBody.trim() && utf8ByteLength(htmlBody.slice(0, MAX_HTML_BYTES + 1)) > MAX_HTML_BYTES)
   };
 }
 

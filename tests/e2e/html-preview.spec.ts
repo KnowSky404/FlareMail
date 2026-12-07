@@ -529,7 +529,7 @@ test('keeps display options inside narrow and short reader viewports', async ({ 
   if (info.project.name === 'desktop') {
     await trigger.press('Enter');
     await expect(menu.getByRole('menuitem').first()).toBeFocused();
-    const ai = detail.getByRole('region', { name: 'AI 摘要与分类建议' });
+    const ai = detail.getByRole('region', { name: '邮件 AI' });
     await ai.getByRole('button', { name: '关于 AI 分析' }).hover();
     await expect(ai.getByRole('tooltip')).toBeVisible();
     await page.keyboard.press('Escape');

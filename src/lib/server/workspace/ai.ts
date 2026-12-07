@@ -1,18 +1,32 @@
 import { fromInboundMessageId, isInboundMessageId } from '$lib/domain/mail';
-import { MAIL_AI_VERSION, type MailAiAnalysis, type MailAiInput } from '$lib/domain/mail/ai';
+import { MAIL_AI_VERSION, type MailAiAnalysis, type MailAiInput, type MailAiTranslation, type MailAiTranslationLanguage } from '$lib/domain/mail/ai';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { readBodyObject } from '$lib/server/body';
 import { findBodyObject } from '$lib/server/db/body';
 import { applyMailAiCategory, claimMailAi, consumeMailAiQuota, finishMailAi, readMailAi, type MailAiKey } from '$lib/server/db/mail-ai';
 import { resolveWorkspaceMailAiRouting } from '$lib/server/ai/settings';
 import type { MailAiConfig } from '$lib/server/ai/config';
-import { mailAiFingerprint, prepareMailAiInput } from '$lib/server/ai/input';
-import { createMailAiProvider, validateMailAiAnalysis, type MailAiProvider } from '$lib/server/ai/provider';
+import { mailAiFingerprint, prepareMailAiInput, prepareMailAiTranslationBody } from '$lib/server/ai/input';
+import { createMailAiProvider, validateMailAiAnalysis, type MailAiProvider, type MailAiTranslationProvider } from '$lib/server/ai/provider';
 import { categorySenderAddress, classifyInboxCategory } from '$lib/domain/mail/categories';
 import { isSupportedLocale, type Locale } from '$lib/i18n/locale';
 import { ApiError } from '$lib/server/http/api';
 import { readWorkspaceMessage } from './reader';
 import type { WorkspaceContext } from './shared';
+
+type MailAiRouting = Awaited<ReturnType<typeof resolveWorkspaceMailAiRouting>>;
+type ConfiguredRouting = Extract<MailAiRouting, { status: 'configured' }>;
+
+function requireSameAiRouting(latest: MailAiRouting, routing: ConfiguredRouting) {
+  if (latest.status !== 'configured' || latest.revision !== routing.revision ||
+    (!routing.revision && JSON.stringify(latest.legacyConfig) !== JSON.stringify(routing.legacyConfig))) {
+    throw aiSettingsChanged();
+  }
+}
+
+function aiSettingsChanged() {
+  return new ApiError(409, 'AI_SETTINGS_CHANGED', 'AI settings changed. Please retry.');
+}
 
 async function readEligibleMessage(env: CloudflareEnv, session: WorkspaceContext, id: string) {
   const message = await readWorkspaceMessage(env, session, id);
@@ -103,10 +117,8 @@ export async function workspaceMailAi(
   async function requireCurrentConfiguration() {
     const latest = await resolveWorkspaceMailAiRouting(env, session.userId);
     const latestLanguage = latest.summaryLanguage === 'auto' ? latest.backgroundLanguage : latest.summaryLanguage;
-    if (latest.status !== 'configured' || latestLanguage !== language || latest.revision !== routing.revision ||
-      (!routing.revision && JSON.stringify(latest.legacyConfig) !== JSON.stringify(routing.legacyConfig))) {
-      throw new ApiError(409, 'AI_SETTINGS_CHANGED', 'AI settings changed. Please retry.');
-    }
+    requireSameAiRouting(latest, routing);
+    if (latestLanguage !== language) throw aiSettingsChanged();
   }
 
   async function applyCategory(analysis: MailAiAnalysis) {
@@ -184,4 +196,35 @@ export async function workspaceMailAi(
     await finishMailAi(env.DB, key, token, null);
     throw error;
   }
+}
+
+export async function translateWorkspaceMail(
+  env: CloudflareEnv, session: WorkspaceContext, id: string, language: MailAiTranslationLanguage,
+  provider?: MailAiTranslationProvider
+): Promise<MailAiTranslation> {
+  if (session.storage !== 'd1') throw new ApiError(503, 'WORKSPACE_UNAVAILABLE', 'Workspace storage unavailable.');
+  const routing = await resolveWorkspaceMailAiRouting(env, session.userId);
+  if (routing.status !== 'configured') {
+    await readEligibleMessage(env, session, id);
+    throw new ApiError(409, routing.status === 'disabled' ? 'AI_DISABLED' : 'AI_UNCONFIGURED', 'Mail AI is unavailable.');
+  }
+
+  const content = await loadMessageContent(env, session, id);
+  const source = prepareMailAiTranslationBody(content.text, content.html);
+  if (!source.body) throw new ApiError(422, 'AI_BODY_EMPTY', 'This message has no readable text.');
+  if (!await consumeMailAiQuota(env.DB, session.userId)) throw new ApiError(429, 'AI_QUOTA_EXCEEDED', 'Mail AI hourly limit reached.');
+
+  const index = routing.reserveTurn ? await routing.reserveTurn() : 0;
+  const config = await routing.resolveConfig(index);
+  const body = source.body.slice(0, config.maxInputChars).replace(/[\uD800-\uDBFF]$/u, '');
+  await readEligibleMessage(env, session, id);
+  requireSameAiRouting(await resolveWorkspaceMailAiRouting(env, session.userId), routing);
+  const translation = await (provider ?? createMailAiProvider(config)).translate({ body, language });
+
+  const current = await loadMessageContent(env, session, id);
+  if (current.canonicalBody !== content.canonicalBody) {
+    throw new ApiError(409, 'AI_CONTENT_CHANGED', 'The message changed. Please retry.');
+  }
+  requireSameAiRouting(await resolveWorkspaceMailAiRouting(env, session.userId), routing);
+  return { ...translation, truncated: source.truncated || source.body.length > body.length };
 }

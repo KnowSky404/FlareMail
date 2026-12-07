@@ -858,6 +858,12 @@ The standard envelope contains `{status, analysis, language?, truncated?, update
 
 Only owned inbox messages are supported, including archived inbox sources. Trash, quarantine, blocked messages, sent mail and drafts cannot generate analyses. Claims expire after 60 seconds, with a 30-second cooldown and 30 attempts/hour per Owner. Body/model/endpoint/language/schema changes invalidate caches. Permanent deletion triggers cache cleanup. See [privacy, environment configuration and error codes](AI.md).
 
+### Translate an inbox message
+
+`POST /api/workspace/messages/[id]/ai/translate` accepts only `{ "language": "ja" }` (JSON, at most 1024 bytes). Supported targets are `zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `fr`, `de`, `es`, `it`, `pt` and `ar`. The standard private, no-store response contains `{text, language, truncated}`. A true `truncated` means the requested translation covered only the bounded beginning of the body.
+
+The endpoint uses the same authentication, CSRF, inbox eligibility, Provider routing and hourly Owner quota as analysis. Each POST applies to one confirmed request for the server-owned message body. Each accepted call invokes at most one provider. The translation itself is transient. See [reader translation and privacy details](AI.md#translate-a-message--翻译邮件).
+
 ### Owner AI settings
 
 `GET /api/workspace/ai/settings/providers` lists the sanitized provider settings. `PATCH` at the same path accepts one revision-checked action. Use `save-settings` for the AI enablement, language, classification, default provider and `default-only` or `round-robin` strategy. Use `save-provider` for an individual provider configuration, with an optional new or cleared key. Use `delete-provider` with a provider ID to remove it. Both methods return the updated public settings view. See [the configuration contract](specs/settings-reader-provider-routing.md#ai-配置与路由) for shapes.
