@@ -2,7 +2,7 @@
 
 ## 默认开发工作流
 
-按 [研发工作流](docs/WORKFLOW.md) 确认需求、范围、验收标准和 R0–R3 风险。每次变更在基于最新 `origin/main` 的独立 worktree 和任务分支完成。本地定向验证和差异自检后创建原子 Conventional Commit，可推送任务分支并提前开 Draft PR。完成所需的独立审查、当前 PR head 的远端 Code Review 和 Security Review，以及适用验收。处理阻断项后以 rebase 合并 `main`。详细命令见 [开发指南](docs/DEVELOPMENT.md)。
+按 [研发工作流](docs/WORKFLOW.md) 确认需求、范围、验收标准和 R0–R3 风险。每次变更在基于最新 `origin/main` 的独立 worktree 和任务分支完成。本地定向验证和差异自检后创建原子 Conventional Commit，可推送任务分支并提前开 Draft PR。完成所需的独立审查、当前 PR head 的适用 Code Review 和 Security Review（可采用人工或独立工具），以及适用验收。处理阻断项后以 rebase 合并 `main`。详细命令见 [开发指南](docs/DEVELOPMENT.md)。
 
 项目默认授权覆盖任务分支 push、PR、门禁通过后的 rebase 合并及经核对的任务分支和 worktree 清理。用户明确限制的步骤以其要求为准。直接推送 `main`、PRE/生产部署、远程迁移、远程数据写入和资源操作各自遵循已有明确授权。禁止未经授权改动远端仓库规则或生产流量。保留原工作树、无关改动和未合并分支。
 
