@@ -272,8 +272,8 @@ and durations, without message identifiers or content.
 Use `GET /api/workspace/mailbox/metrics?identity=address:<owned-id>` to check the
 navigation badge against `unreadCount`, independent of category/search. GETs
 must not write read state. Reopening a reader should issue a flags PATCH only
-for unread received mail. See the [spec](./specs/mailbox-navigation-and-read-state.md)
-for concurrency, cache invalidation and acceptance cases. Production latency,
+for unread received mail. See the [mailbox controller tests](../src/lib/client/mailbox-controller.test.ts)
+and [navigation browser tests](../tests/e2e/navigation-attention.ts) for concurrency and cache invalidation. Production latency,
 real mail and remote schema readiness require separate authorized verification.
 
 For repeatable Chromium timing and D1 query plans across mailbox sizes, use the

@@ -1,6 +1,6 @@
 # 域名刷新与设置验收 — 2026-11-13
 
-[SPEC](../specs/domain-refresh-and-settings.md)
+[SPEC](https://github.com/KnowSky404/FlareMail/blob/382f50eccaeb539ebd532f813e52f96aac003141/docs/specs/domain-refresh-and-settings.md)
 
 基线为 `45920aa03229649d8d3bacd7407aa966ce3f7d9b`，任务分支为
 `feat/domain-refresh-ui`，独立 worktree 为 `/tmp/FlareMail-domain-refresh`。
