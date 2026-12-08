@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { readFileSync } from 'node:fs';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { hasReliableThreadContext } from '$lib/server/workspace/shared';
 import { FLAREMAIL_SCHEMA_VERSION, isWorkspaceRuntimeSchemaVersion } from './schema-version';
@@ -11,9 +10,11 @@ const migrationsDirectory = join(repositoryRoot, 'migrations');
 const legacyFixture = join(repositoryRoot, 'tests/fixtures/legacy-schema.sql');
 const latestSchema = join(repositoryRoot, 'schema.sql');
 
-const migrationFiles = readdirSync(migrationsDirectory)
-  .filter((file) => /^\d{4}_.+\.sql$/.test(file))
-  .sort();
+function sqlMigrations(directory: string) {
+  return readdirSync(directory).filter((file) => file.endsWith('.sql')).sort();
+}
+
+const migrationFiles = sqlMigrations(migrationsDirectory);
 
 function applyMigrations(db: Database) {
   // Wrangler records applied migrations and executes each file once. Keeping
@@ -65,6 +66,17 @@ function createDatabase() {
 }
 
 describe('versioned D1 migrations', () => {
+  test('SQL migrations have one consecutive file per version in each database', () => {
+    const routingMigrations = sqlMigrations(join(repositoryRoot, 'routing-migrations'));
+    for (const files of [migrationFiles, routingMigrations]) {
+      files.forEach((file, index) => {
+        const prefix = String(index + 1).padStart(4, '0');
+        expect(file).toMatch(new RegExp(`^${prefix}_[a-z0-9_]+\\.sql$`, 'u'));
+      });
+    }
+    expect(migrationFiles).toHaveLength(FLAREMAIL_SCHEMA_VERSION);
+  });
+
   test('keeps migration 0029 identical to the reviewed bridge compatibility fixture', () => {
     expect(readFileSync(join(migrationsDirectory, '0029_blocked_senders.sql'), 'utf8'))
       .toBe(readFileSync(join(repositoryRoot, 'tests/fixtures/schema-29-bridge.sql'), 'utf8'));

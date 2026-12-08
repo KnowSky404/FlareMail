@@ -91,12 +91,6 @@ async function readText(root: string, relativePath: string) {
   return await readFile(join(root, relativePath), 'utf8');
 }
 
-function targetValue(source: string, key: string) {
-  const target = parseCloudflareTarget(source);
-  if (key === 'compatibility_date') return target.compatibilityDate;
-  return target.vars[key] ?? null;
-}
-
 function hasAny(source: string, patterns: RegExp[]) {
   return patterns.some((pattern) => pattern.test(source));
 }
@@ -211,39 +205,44 @@ async function checkGit(root: string, gitInspector: GitInspector): Promise<Prefl
 }
 
 async function checkConfig(root: string): Promise<PreflightCheck> {
-  const publicConfig = await readText(root, 'cloudflare.local.json');
-  const deployExample = await readText(root, 'cloudflare.deploy.json.example');
-  const publicEnv = targetValue(publicConfig, 'APP_ENV');
-  const publicProvider = targetValue(publicConfig, 'OUTBOUND_PROVIDER');
-  const deployEnv = targetValue(deployExample, 'APP_ENV');
-  const deployProvider = targetValue(deployExample, 'OUTBOUND_PROVIDER');
-  const compatibilityDate = targetValue(publicConfig, 'compatibility_date');
-  const deployCompatibilityDate = targetValue(deployExample, 'compatibility_date');
-  const legacyAppOrigin = targetValue(deployExample, 'APP_ORIGIN');
-  const resendBaseUrl = targetValue(deployExample, 'RESEND_API_BASE_URL');
-  const publicTelegramEnabled = targetValue(publicConfig, 'TELEGRAM_ENABLED');
-  const deployTelegramEnabled = targetValue(deployExample, 'TELEGRAM_ENABLED');
-  const publicTelegramUsername = targetValue(publicConfig, 'TELEGRAM_BOT_USERNAME');
-  const deployTelegramUsername = targetValue(deployExample, 'TELEGRAM_BOT_USERNAME');
-  const publicCron = parseCloudflareTarget(publicConfig).cron.includes('* * * * *');
-  const deployCron = parseCloudflareTarget(deployExample).cron.includes('* * * * *');
-  const d1StructuralPlaceholder = parseCloudflareTarget(publicConfig).databaseId === localDatabaseId;
-  const r2StructuralPlaceholder = parseCloudflareTarget(publicConfig).bucket === 'flaremail-bucket';
-  const unsafeSecret = [publicConfig, deployExample].some((source) =>
-    Object.entries(parseCloudflareTarget(source).vars).some(([name, value]) =>
-      /(?:KEY|TOKEN|SECRET)$/iu.test(name) && value.trim() !== ''
-    ) || /(?:sk|whsec)_[A-Za-z0-9._-]{8,}/u.test(source)
+  const sources = await Promise.all([
+    readText(root, 'cloudflare.local.json'),
+    readText(root, 'cloudflare.deploy.json.example'),
+    readText(root, 'cloudflare.preview.json.example')
+  ]);
+  const [local, deploy, preview] = sources.map(parseCloudflareTarget);
+  const { APP_ENV: publicEnv, OUTBOUND_PROVIDER: publicProvider } = local.vars;
+  const { APP_ENV: deployEnv, OUTBOUND_PROVIDER: deployProvider, RESEND_API_BASE_URL: resendBaseUrl } = deploy.vars;
+  const { compatibilityDate } = local;
+  const publicCron = local.cron.includes('* * * * *');
+  const deployCron = deploy.cron.includes('* * * * *');
+  const d1StructuralPlaceholder = local.databaseId === localDatabaseId;
+  const r2StructuralPlaceholder = local.bucket === 'flaremail-bucket';
+  const unsafeSecret = [local, deploy, preview].some(({ vars }) =>
+    Object.entries(vars).some(([name, value]) => /(?:KEY|TOKEN|SECRET)$/iu.test(name) && value.trim() !== '')
+  ) || sources.some((source) => /(?:sk|whsec)_[A-Za-z0-9._-]{8,}/u.test(source));
+  const telegramDisabledInTemplates = [local, deploy, preview].every(({ vars }) => vars.TELEGRAM_ENABLED === 'false');
+  const flags = new Set(local.compatibilityFlags);
+  const remoteExamplesSafe = [deploy, preview].every((target) =>
+    target.compatibilityDate === compatibilityDate &&
+    new Set(target.compatibilityFlags).size === flags.size &&
+    target.compatibilityFlags.every((flag) => flags.has(flag)) &&
+    /^replace[-_]with[-_]/iu.test(target.databaseId) &&
+    /^replace[-_]with[-_]/iu.test(target.bucket) &&
+    !target.oauthKvId && !target.inboundRouting && !target.preInbound &&
+    target.vars.ALLOW_FAKE_SERVICES !== 'true'
   );
   const valid = publicEnv === 'development' && /^(demo|fake)$/u.test(publicProvider ?? '') &&
     deployEnv === 'production' && deployProvider === 'resend' &&
-    /^\d{4}-\d{2}-\d{2}$/u.test(compatibilityDate ?? '') && compatibilityDate === deployCompatibilityDate &&
-    publicTelegramEnabled === 'false' && deployTelegramEnabled === 'false' &&
-    publicTelegramUsername === 'replace_with_bot_username' && deployTelegramUsername === 'replace_with_bot_username' &&
+    preview.vars.APP_ENV === 'preview' && preview.vars.OUTBOUND_PROVIDER === 'resend' &&
+    remoteExamplesSafe && telegramDisabledInTemplates &&
+    local.vars.TELEGRAM_BOT_USERNAME === 'replace_with_bot_username' &&
+    deploy.vars.TELEGRAM_BOT_USERNAME === 'replace_with_bot_username' &&
     publicCron && deployCron &&
-    !legacyAppOrigin &&
+    !deploy.vars.APP_ORIGIN &&
     (!resendBaseUrl || resendBaseUrl === 'https://api.resend.com') &&
     d1StructuralPlaceholder && r2StructuralPlaceholder && !unsafeSecret;
-  if (!valid) return fail('config', 'Checked-in development/deploy-example boundaries are invalid.');
+  if (!valid) return fail('config', 'Checked-in development, preview and deploy target boundaries are invalid.');
   return pass('config', 'Checked-in configs are local-safe and production-fail-closed.', {
     localEnvironment: publicEnv,
     localProvider: publicProvider,
@@ -252,7 +251,7 @@ async function checkConfig(root: string): Promise<PreflightCheck> {
     compatibilityDate,
     browserOriginPolicy: 'request-url',
     officialResendOrigin: resendBaseUrl ?? 'https://api.resend.com',
-    telegramDisabledInTemplates: publicTelegramEnabled === 'false' && deployTelegramEnabled === 'false',
+    telegramDisabledInTemplates,
     scheduledDispatcher: publicCron && deployCron,
     d1StructuralPlaceholder,
     r2StructuralPlaceholder,
