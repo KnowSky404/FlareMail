@@ -1,19 +1,30 @@
 # FlareMail deployment with global cf
 
-Cloudflare operations use the **globally installed cf CLI**, running under Node.js ≥ 22.18. The project no longer invokes Wrangler directly. Bun runs the application and project scripts; do not run cf with `bun --bun`.
+[First self-hosted deployment](#first-self-hosted-deployment) · [Deployment variables](#deployment-variables) · [Deploy with an agent / 复制部署提示词](docs/DEPLOY_WITH_AGENT.md) · [中文操作说明](#中文操作说明)
+
+Use the deployment instructions, lockfile, and migration sequence in the revision you intend to deploy. The commands below describe this checkout. It uses Bun ≥ 1.4.0, Node.js ≥ 22.18, global `cf 1.0.0-rc.1` (the CI pin), and the locked Cloudflare Vite plugin `2.0.0-rc.0`. Node runs `cf`; Bun runs the project scripts.
 
 ```sh
-bun add --global cf
+bun install --global cf@1.0.0-rc.1
 command -v cf
 cf --version
-cf auth login
-# SSH: cf auth login --no-browser
 bun install --frozen-lockfile
 ```
 
-The verified local build uses cf `1.0.0-rc.1` with the Vite plugin locked at `2.0.0-rc.0`. Use the same compatible cf version for builds, type generation and release preflight. The SvelteKit Cloudflare adapter receives a generated, ignored compatibility config during the Svelte build.
+## First self-hosted deployment
+
+1. **Choose a revision and validate locally.** For a stable install, select a published [GitHub Release](https://github.com/KnowSky404/FlareMail/releases). Fetch tags and use a full checkout. Run `bun run deploy:dry-run` and follow [local development](docs/DEVELOPMENT.md) to test with isolated D1/R2 and a demo provider. This phase needs no Cloudflare credentials.
+2. **Select your own Cloudflare account and resources.** For remote operations, sign in with `cf auth login` (`--no-browser` over SSH) or use an authorized, scoped `CLOUDFLARE_API_TOKEN`. Verify the account with `cf auth whoami` and set `CLOUDFLARE_ACCOUNT_ID` when selecting an account explicitly. Create or identify the D1 database and R2 bucket in that account using the Dashboard. Choose a Worker name, an HTTPS web hostname (the Worker Custom Domain or its verified `workers.dev` URL), and a Cloudflare receiving domain. Keep the receiving route pointed at any existing mail system until cutover is approved.
+3. **Prepare a private target.** Copy [`cloudflare.deploy.json.example`](cloudflare.deploy.json.example) to `cloudflare.deploy.json`, set mode `0600`, and fill in the Worker name, D1 UUID/name, R2 bucket, `APP_BASE_URL` and authentication mode. Use `AUTH_MODE=local` for username/password or configure the Owner-only [Cloudflare Access application](docs/PRODUCTION_CHECKLIST.md#target-configuration-and-invariants). Set `APP_VERSION` to a build label that identifies the selected commit. Add optional bindings only for the features you intend to use. See [deployment variables](#deployment-variables).
+4. **Initialize the database and Owner.** On the reviewed new D1, list migrations with `cf d1 migrations list <database-id> --dir migrations` and run `bun run db:migrate:remote` after approval. For username/password, provide `FLAREMAIL_ADMIN_USERNAME` and `FLAREMAIL_ADMIN_PASSWORD` (at least 12 characters) through the current shell or a secret manager, then run `bun run auth:bootstrap:remote` once. For Access, run `bun run auth:bootstrap:access:remote` with local credential variables unset and use the resulting Owner ID as `ACCESS_OWNER_USER_ID`. The other Access variables are listed below. For an existing install, follow [the upgrade checklist](docs/PRODUCTION_CHECKLIST.md#d1-target-and-migration-evidence) and preserve the existing Owner.
+5. **Configure Resend and publish.** Verify the exact sending domain in Resend. Configure the signed webhook at `https://<web-host>/api/webhooks/resend` with the [supported events](docs/PRODUCTION_CHECKLIST.md#first-deployment-or-production-runtime-changes). Run the [local release preflight](#build-and-local-validation), then publish with both Resend secrets in the Worker secret store or use a protected JSON file outside the repository with `bun run deploy -- --secrets-file <path>`. Attach the Custom Domain if chosen. If you need a live endpoint before obtaining the signing secret, publish the bootstrap Worker with `bun run deploy` and attach the domain first, then finish the webhook and secrets and deploy the final configuration before switching receiving routes.
+6. **Verify before enabling inbound delivery.** Check `GET /api/health`, then sign in as Owner and check `GET /api/readiness?scope=system` for `ok: true` and the expected build label. Configure the receiving domain in Cloudflare Email Routing and point the intended exact address rule at this Worker. In FlareMail, connect the domain and address in **Domains** / **Email addresses**, or import existing eligible rules via **Sync Cloudflare configuration**. See the [mail setup checklist](docs/PRODUCTION_CHECKLIST.md#first-deployment-or-production-runtime-changes) and [user guide](docs/USER_GUIDE.md#domains-and-addresses). Confirm the desired From identity and verify the requested receive/send flow with test mail. A Resend `email.delivered` webhook provides delivery evidence distinct from API submission.
+
+This path uses your own account and chosen release. For an update to an existing deployment, start with its active bindings, configuration and schema, then follow the [production checklist](docs/PRODUCTION_CHECKLIST.md).
 
 ## Build and local validation
+
+Run these commands from the selected checkout. `bun run release:preflight -- --json` runs the local release gates on a clean committed revision.
 
 For everyday changes, use the [scoped development checks](docs/DEVELOPMENT.md#verify-changes).
 Use the following pre-release commands with the [production checklist](docs/PRODUCTION_CHECKLIST.md).
@@ -29,9 +40,9 @@ bun run audit:dependencies
 
 The build has two stages: SvelteKit 3 creates the application, then global `cf build` packages `worker/index.ts` through the native Cloudflare Vite plugin in the `worker` workspace. The wrapper exports **fetch, email and scheduled**. Filtered browser assets exclude server `_worker.js` and source maps. Native Build Output lives under `worker/.cloudflare/output`; never deploy the Svelte directory as unfiltered public assets.
 
-`deploy:dry-run` builds the public local target and runs `cf deploy --prebuilt --dry-run`; it does not read a private target, authenticate, upload or migrate remote D1. `bun run release:preflight -- --json` also requires a clean committed worktree and runs the local release gates.
+`deploy:dry-run` builds the public local target and runs `cf deploy --prebuilt --dry-run`; it does not read a private target, authenticate, upload or migrate remote D1.
 
-Local D1/R2 and `bun run preview` share `.cloudflare/state`. Override `FLAREMAIL_STATE_DIR` for isolated tests. The old `.wrangler` state is not implicitly reused. `bun run dev` is the Svelte HMR server with the selected local target and shared isolated persistence; use `bun run preview` to exercise the complete Worker. Host/port are configured with `FLAREMAIL_DEV_HOST` and `FLAREMAIL_DEV_PORT` (default `::`, `8787`).
+Local D1/R2 and `bun run preview` share `.cloudflare/state`. Override `FLAREMAIL_STATE_DIR` for isolated tests. The old `.wrangler` state is not implicitly reused. `bun run dev` is the Svelte HMR server with the selected local target and shared isolated persistence; use `bun run preview` to exercise the complete Worker. Set `FLAREMAIL_DEV_HOST` and `FLAREMAIL_DEV_PORT` for the built Worker preview (defaults `::` and `8787`).
 
 ## Configuration and migration
 
@@ -48,6 +59,33 @@ Copy the corresponding `.example`, fill in the actual D1 UUID, database name, bu
 Retired TOML configurations are not loaded. Migrate their non-secret variables, binding IDs/names, compatibility settings, schedules and observability settings into the appropriate JSON target. JSON uses `compatibilityDate`, `compatibilityFlags`, `databaseId`, `databaseName`, `bucket`, `cron` and `vars`. Observability uses camelCase, including `headSamplingRate`. Keep all templates aligned. `.dev.vars` is not an implicit source of deployment secrets.
 
 Keep production `APP_ENV=production`, the real provider (normally `resend`), the reviewed Owner authentication mode and real `APP_BASE_URL`. Never enable demo/fake providers in production. Disable URL tracing when Telegram tokens may appear in provider URLs. The public templates disable Telegram until its privacy/configuration boundary is reviewed.
+
+## Deployment variables
+
+All entries in target `vars` are strings. Worker secrets use the separate target `secrets` array for names and the Cloudflare secret store or a protected file for values. For `--secrets-file`, prefer JSON to avoid dotenv variable expansion.
+
+| Purpose | Current inputs |
+| --- | --- |
+| Core production | Target `name`, `databaseId`, `databaseName` and `bucket`. Set `APP_ENV=production`, `OUTBOUND_PROVIDER=resend`, `AUTH_MODE`, and the canonical HTTPS origin in `APP_BASE_URL`. Set `APP_VERSION` for traceability. |
+| Resend | Worker secrets `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET`. The default API origin is `https://api.resend.com`. Resend domain status queries require a Full access key. A Sending access key supports sending only. |
+| Cloudflare Access | With `AUTH_MODE=cloudflare-access`, set `ACCESS_ISSUER`, `ACCESS_AUDIENCE`, `ACCESS_JWKS_URL`, `ACCESS_ALLOWED_SUBJECT` and `ACCESS_OWNER_USER_ID`. Follow the [Access checklist](docs/PRODUCTION_CHECKLIST.md#target-configuration-and-invariants). |
+| Cloudflare Email Routing in FlareMail | For status and rule discovery, configure the zone-scoped `CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN` Secret. Sync also uses `MAIL_IDENTITY_WORKER_NAME` and `MAIL_IDENTITY_ACCOUNT_ID`. Add a separate `CLOUDFLARE_EMAIL_ROUTING_TOKEN` Secret for authorized rule changes. Use separate credentials for Worker deployment. [Routing setup](docs/PREVIEW.md#独立路由环境的邮箱身份接入) |
+| Automatic messages | New installs leave `AUTO_REPLY_ENABLED` and `INBOUND_NOTIFICATION_ENABLED` off. When needed, set `OUTBOUND_FROM_EMAIL` to a verified sender, set `NOTIFICATION_EMAIL` for inbound notifications, and customize message text or prefixes as needed. Workspace mail uses the selected managed sender. |
+| Telegram | Set `TELEGRAM_ENABLED=true`, a real `TELEGRAM_BOT_USERNAME`, and the `TELEGRAM_BOT_TOKEN` Secret. `TELEGRAM_WEBHOOK_SECRET` is optional and the default timeout is 5 seconds. Keep Worker traces disabled. The username placeholder in the template can be left out of private targets with Telegram disabled. [Telegram setup](docs/TELEGRAM.md) |
+| Mail AI | Set the `AI_SETTINGS_KEY` Secret before saving provider credentials in **Settings → AI settings**. Preserve the same key for existing encrypted settings. [AI setup](docs/AI.md) |
+| Remote MCP | Set `MCP_PUBLIC_URL` to the canonical origin plus `/mcp` and add the target's `oauthKvId` for its dedicated KV namespace. Enable MCP in **Settings → Integrations**. [MCP setup](docs/MCP.md) |
+| CLI, scripts and local tools | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `FLAREMAIL_CF_CONFIG`, `FLAREMAIL_STATE_DIR` and Owner bootstrap inputs belong to the operator's environment. Use the [development guide](docs/DEVELOPMENT.md#initialize-the-local-owner) for bootstrap inputs. |
+
+For a routine upgrade, compare **private target, active Worker versions, and
+Preview Base** before dropping any key. Deployment replaces Dashboard plain-text
+variables with the target's `vars`. Omit `RESEND_API_BASE_URL` at the official
+origin, `TELEGRAM_TIMEOUT_MS` at 5000, and `INBOUND_MAX_*` values that match
+the current code defaults. Keep explicit overrides when they differ or document
+an operator policy. Migrate the supported `MAIL_FROM` alias to
+`OUTBOUND_FROM_EMAIL` when you verify the effective system sender stays the
+same. Preserve live integrations, encryption keys and shared-inbound bindings.
+Use [the Preview guide](docs/PREVIEW.md) for PRE credentials and storage
+isolation.
 
 ## PRE, PR and production
 
@@ -76,15 +114,15 @@ the exact final release input, authorization and smoke tests.
 
 About displays the highest stable `vMAJOR.MINOR.PATCH` Git tag reachable from the build commit. A checkout without release tags uses `package.json.version`. Authenticated `/api/readiness` reports the `APP_VERSION` Worker build label. Before building for deployment, run `git fetch --tags`, or `git fetch --unshallow --tags` from a shallow checkout. Release preflight and deployment reject shallow checkouts.
 
-For a new stable product version, create its local tag on the exact verified merge commit on `origin/main`. Verify the final local and PRE inputs before pushing the authorized tag. If the tag changes the version shown in About, verify the tagged build's display. Push the tag, confirm that it resolves to the intended commit, and record a successful `Release CI gate` for that commit before production deployment. Publish the matching GitHub Release after the production smoke checks pass. Deployments that retain the product version use the applicable local checks, PRE evidence and production checklist.
+For maintainers publishing a new FlareMail release, create its local stable tag on the exact verified merge commit on `origin/main`. Verify the final local and PRE inputs before pushing the authorized tag. If the tag changes the version shown in About, verify the tagged build's display. Push the tag, confirm that it resolves to the intended commit, and record a successful `Release CI gate` for that commit before production deployment. Publish the matching GitHub Release after the production smoke checks pass. Deployments that retain the product version use the applicable local checks, PRE evidence and production checklist.
 
-Production is a separate, explicitly authorized step from a clean verified `origin/main` commit:
+Maintainer production releases use an explicitly authorized, clean verified `origin/main` commit. Self-hosters deploy their selected clean revision with the same project command.
 
 ```sh
 bun run deploy
 ```
 
-This builds the application and runs global `cf deploy --mode production` in `worker/`. Production provisioning is disabled (`--provision=false`): a mistyped/missing binding fails instead of creating replacement resources. Secret-file paths are resolved from the caller directory before entering `worker/`. It is not a PRE command. Do not apply triggers or deploy an uploaded version separately to bypass the release gates. List required existing Worker secret names in the target `secrets` array; values never belong in JSON targets. Keep secret files outside the repo with mode `0600`; when needed, pass the reviewed `--secrets-file <path>` through `bun run deploy -- ...`. Check the installed CLI's help and inspect secret **names only**, never values. Migrate all existing Dashboard non-secret variables into the private target before deploying: native cf replaces variables with `target.vars`, and Dashboard-only edits are not preserved. Review required existing secret names separately; do not assume a code upload configures a new account.
+This builds the application and runs global `cf deploy --mode production` in `worker/`. Production provisioning is disabled (`--provision=false`): a mistyped/missing binding fails instead of creating replacement resources. Secret-file paths are resolved from the caller directory before entering `worker/`. It is not a PRE command. Do not apply triggers or deploy an uploaded version separately to bypass the release gates. List required existing Worker secret names in the target `secrets` array; values never belong in JSON targets. Keep secret files outside the repo with mode `0600`; when needed, pass the reviewed `--secrets-file <path>` through `bun run deploy -- ...`. Check the installed CLI's help and inspect secret **names only**, never values. Copy every Dashboard variable you intend to retain into the private target before deploying. Native cf replaces the variables with `target.vars`. Review required existing secret names separately; do not assume a code upload configures a new account.
 
 ## Data, Owner and provider setup
 
@@ -100,13 +138,13 @@ Initialize the stable Owner once with the existing `auth:bootstrap:*` project sc
 
 Configure Email Routing for managed receiving addresses and a Resend-verified sending domain. Workspace messages use the selected managed sender. Keep the stable production Worker/account as the Email Routing destination and follow the management UI procedure for environments with a dedicated route target. Current PRE identity acceptance uses saved records. Enable inbound routing after verifying Owner, storage, authentication and outbound-provider setup. See [Preview identity acceptance](docs/PREVIEW.md).
 
-After deployment, `/api/health` proves liveness. Authenticated `/api/readiness` checks bindings/schema. Verify login, mailbox, owned HTML/CID attachments and authorization errors. HTTP checks do not prove `email()`, scheduled handling or real provider delivery; record separate authorized evidence. Rollback must consider code and data compatibility together; never restore D1 without a reviewed recovery target and separate authorization.
+After deployment, `/api/health` checks liveness. Owner-authenticated `/api/readiness?scope=system` checks schema, R2 access and required provider configuration. The default `/api/readiness` adds domain/provider health data from D1. Verify login, mailbox, owned HTML/CID attachments and authorization errors. Verify Worker `email()`, scheduled handling and provider delivery in separate authorized tests. Rollback must consider code and data compatibility together; never restore D1 without a reviewed recovery target and separate authorization.
 
 With single-Worker PRE inbound configured, verify the running production email handler as part of PRE storage changes. Select rollback code that keeps the reserved-address guard and pauses PRE delivery. See [Preview guide](docs/PREVIEW.md), [production checklist](docs/PRODUCTION_CHECKLIST.md) and [single-Worker PRE inbound SPEC](docs/specs/single-worker-pre-inbound.md).
 
 ## 中文操作说明
 
-统一使用全局 `cf`，不再直接调用 Wrangler。先安装 Node.js ≥ 22.18 和 `bun add --global cf`，用 `cf auth login` 登录。依赖、构建和测试仍通过 Bun 项目脚本执行。
+首次自托管按 [部署顺序](#first-self-hosted-deployment) 操作，也可 [复制提示词交给 agent](docs/DEPLOY_WITH_AGENT.md#简体中文)。按所选版本的文档与锁文件配置工具。本分支使用 Bun ≥ 1.4.0、Node.js ≥ 22.18 和 `bun install --global cf@1.0.0-rc.1`。只有远端操作需要 Cloudflare 凭据，可用 `cf auth login` 或受限 API Token。
 
 `bun run build` 会先构建 SvelteKit，再由全局 `cf` 原生打包 Worker。`bun run preview` 用于本地预览，`bun run deploy:pre -- --preview-name mail` 用于授权后的远程 PRE，`bun run deploy` 用于另行授权的生产发布。私有配置分别为 `cloudflare.preview.json` 和 `cloudflare.deploy.json`，由对应公开示例填写，禁止提交真实资源标识或密钥。
 

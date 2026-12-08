@@ -20,9 +20,7 @@ A personal, self-hosted mail workspace on Cloudflare Workers. Manage multiple do
 
 ## Get started
 
-Cloudflare commands use the globally installed `cf` CLI (Node.js ≥ 22.18). Install it with `bun add --global cf`; Wrangler is retired as a direct CLI. See [deployment](./DEPLOY.md) for the two-stage build and target migration.
-
-For self-hosting, follow the [deployment guide](./DEPLOY.md). You will need a Cloudflare account, a domain configured for Email Routing, and Resend for outbound mail.
+To self-host, follow the [first-deployment guide](./DEPLOY.md#first-self-hosted-deployment) or [copy a deployment prompt for Codex or another agent](./docs/DEPLOY_WITH_AGENT.md#english). You will need a Cloudflare account, a domain for Email Routing, and Resend for outbound mail. The guide includes the Bun, Node.js, and global `cf` versions for the selected revision.
 
 See the [development guide](./docs/DEVELOPMENT.md) for Bun, local fixtures and
 a demo mail provider. GitHub Actions runs release checks on stable version tag pushes.

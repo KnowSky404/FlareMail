@@ -13,7 +13,7 @@ git clone https://github.com/KnowSky404/FlareMail.wiki.git ../FlareMail.wiki
 python3 docs/wiki/render.py ../FlareMail.wiki
 git -C ../FlareMail.wiki add -- Home.md _Sidebar.md "User-Guide*.md" "Deployment*.md" \
   "Maintenance*.md" Integrations-zh-CN.md Production-Checklist.md AI.md Telegram.md \
-  Remote-MCP.md Development-Workflow.md Documentation-Maintenance.md
+  Remote-MCP.md Deploy-With-Agent.md Development-Workflow.md Documentation-Maintenance.md
 git -C ../FlareMail.wiki diff --cached --check
 git -C ../FlareMail.wiki diff --cached
 ```

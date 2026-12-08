@@ -20,9 +20,7 @@
 
 ## 开始使用
 
-Cloudflare 操作统一使用全局 `cf`（Node.js ≥ 22.18），可用 `bun add --global cf` 安装。项目已弃用直接 Wrangler 命令；构建及配置迁移见[部署指南](./DEPLOY.md)。
-
-自托管请按[部署指南](./DEPLOY.md)操作。需要 Cloudflare 账号、已配置 Email Routing 的域名，以及用于发件的 Resend。
+自托管可按 [首次部署指南](./DEPLOY.md#first-self-hosted-deployment) 操作，也可以 [复制提示词交给 Codex 等 agent](./docs/DEPLOY_WITH_AGENT.md#简体中文)。需要 Cloudflare 账号、用于 Email Routing 的域名和用于发信的 Resend。所选源码版本对应的 Bun、Node.js 和全局 `cf` 版本见部署指南。
 
 本地 Bun、测试数据和演示服务见[开发指南](./docs/DEVELOPMENT.md)。GitHub Actions 在推送稳定版本标签时执行发布检查。
 

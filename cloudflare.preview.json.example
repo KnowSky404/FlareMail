@@ -9,12 +9,10 @@
     "APP_ENV": "preview",
     "AUTH_MODE": "local",
     "OUTBOUND_PROVIDER": "resend",
-    "ALLOW_FAKE_SERVICES": "false",
     "AUTO_REPLY_ENABLED": "false",
     "INBOUND_NOTIFICATION_ENABLED": "false",
     "TELEGRAM_ENABLED": "false",
     "APP_BASE_URL": "https://mail.preview.example.com",
-    "MCP_PUBLIC_URL": "",
     "APP_VERSION": "preview+replace-with-commit"
   },
   "databaseId": "replace-with-preview-database-id",
@@ -23,10 +21,5 @@
   "cron": [],
   "observability": {
     "enabled": true
-  },
-  "secrets": [
-    "RESEND_API_KEY",
-    "RESEND_WEBHOOK_SECRET",
-    "AI_SETTINGS_KEY"
-  ]
+  }
 }

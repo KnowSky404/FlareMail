@@ -10,6 +10,7 @@ SOURCE = "https://github.com/KnowSky404/FlareMail/blob/main"
 MIRRORS = {
     "docs/USER_GUIDE.md": "User-Guide",
     "DEPLOY.md": "Deployment",
+    "docs/DEPLOY_WITH_AGENT.md": "Deploy-With-Agent",
     "docs/DEPLOYMENT.md": "Maintenance",
     "docs/PRODUCTION_CHECKLIST.md": "Production-Checklist",
     "docs/AI.md": "AI",
