@@ -83,7 +83,10 @@ function rows(value: unknown): D1RowUsage | null {
 }
 
 export async function loadCloudflareUsage(
-  env: CloudflareEnv, mode: CloudflarePlanMode, now = new Date(), fetcher: typeof fetch = fetch
+  env: CloudflareEnv,
+  mode: CloudflarePlanMode,
+  now = new Date(),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = fetch
 ): Promise<CloudflareUsage> {
   const checkedAt = now.toISOString();
   const day = checkedAt.slice(0, 10);
