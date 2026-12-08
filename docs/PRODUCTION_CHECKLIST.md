@@ -145,12 +145,7 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
 
 ## Next release worker variable cleanup
 
-Pending for the next authorized routine release of this project. The baseline
-was checked against the active production Worker version and the latest native
-`mail` PRE deployment, including Previews Base. The table shows public code
-defaults confirmed on both deployments. Recheck the equality on the active
-versions and the chosen release revision before using this list. Apply the
-checks independently to each environment.
+Completed for the maintained FlareMail deployment in [PR #59](https://github.com/KnowSky404/FlareMail/pull/59). The active builds `production+d310a90` and `preview+0c6c07d` were verified without the 12 production and 9 PRE variables below. The table records the previous values and corresponding code defaults. For a different installation or future cleanup, recheck the active versions, Previews Base and the chosen release revision independently for each environment.
 
 ### Omit from both targets (nine variables in each environment)
 
