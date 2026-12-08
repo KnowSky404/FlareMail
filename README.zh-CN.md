@@ -28,7 +28,7 @@ Cloudflare 操作统一使用全局 `cf`（Node.js ≥ 22.18），可用 `bun ad
 
 邮件地址是由同一工作区 Owner 管理的收发资源；登录凭据和资料邮箱单独配置。
 
-研发使用独立 worktree，按 [研发工作流](./docs/WORKFLOW.md) 确定本地检查、远端审查和 PRE 门禁。PRE 与生产部署分别授权。
+研发使用独立 worktree，按 [研发工作流](./docs/WORKFLOW.md) 确定本地检查、独立审查和 PRE 门禁。PRE 与生产部署分别授权。
 
 ## Remote MCP
 

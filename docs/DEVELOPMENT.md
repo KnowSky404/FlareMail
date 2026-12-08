@@ -34,7 +34,7 @@ rejects missing required bindings or secrets. See [Preview guide](./PREVIEW.md).
 
 Use the [risk-based workflow](./WORKFLOW.md) for all changes. Record scope,
 risk and acceptance criteria before starting. Follow its local, review and PRE
-requirements and the authorization boundaries in [AGENTS.md](../AGENTS.md).
+requirements and the [repository authorization](./WORKFLOW.md#仓库授权).
 
 Inspect the current directory, branch, upstream, status and existing worktrees
 before changing anything. For a new task, fetch and inspect the latest
@@ -70,16 +70,15 @@ Record task state in each worktree's ignored `.task/` directory. The
 An implementation task that resumes after a pause uses its saved scope and
 verifies its current branch, diff and remote PR before changing anything.
 
-When independent review is required, use a human review, GitHub review, or
-another review workflow that provides an independent assessment of the current
-diff. A GitHub Code Review or Security Review can supply this evidence when its
-scope covers the applicable risk. Record the reviewer or linked review, base and
-head SHAs, reviewed scope, findings, and how each finding was resolved. Use
-focused verification and review for follow-up changes within the risk policy.
+Use an independent human reviewer or review tool for the applicable code and
+security assessments. Record or link the evidence in the PR with the reviewer,
+base and head SHAs, coverage, findings, and resolutions. One review can cover
+both assessments when its scope includes both. Recheck affected findings after
+changes.
 
 ### Rebase merge and cleanup
 
-Verify the applicable local checks and required remote reviews for the exact PR
+Verify the applicable local checks and independent review evidence for the exact PR
 head under the [workflow gates](./WORKFLOW.md#review-边界与轮次). Record blocking
 and deferred findings, PRE acceptance when required, and any permitted
 alternative evidence. Ordinary PRs merge without GitHub Actions CI.

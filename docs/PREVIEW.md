@@ -1,6 +1,6 @@
 # 使用全局 cf 验收 PRE
 
-使用全局 `cf` 和原生 `cloudflare.config.ts`。本地类型生成和发布预检使用 CI 锁定的 `cf` 版本；本文的 PRE 控制面操作按 `cf 1.0.0-rc.6` 核对。Vite 插件保持锁定的 `2.0.0-rc.0`，要求 Node.js ≥ 22.18。旧配置和命令见[历史记录](archive/wrangler-preview.md)。
+使用全局 `cf` 和原生 `cloudflare.config.ts`。本地类型生成和发布预检使用 CI 锁定的 `cf` 版本；本文的 PRE 控制面操作按 `cf 1.0.0-rc.6` 核对。Vite 插件保持锁定的 `2.0.0-rc.0`，要求 Node.js ≥ 22.18。
 
 当前 `mail` 使用独立 D1 和 R2。独立 PRE 收信 Worker 已撤下，Cloudflare 禁用了关联的精确规则。旧测试地址仍可能命中生产 catch-all。首次切换的前置检查、规则恢复、停收探测和入箱验收按 [单 Worker 的 PRE 真实收信 SPEC](specs/single-worker-pre-inbound.md) 的完整顺序执行。
 

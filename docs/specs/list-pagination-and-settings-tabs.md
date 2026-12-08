@@ -4,7 +4,7 @@
 
 确认日期：2026-10-14。核查基线：`main@0961661b1bfb4a9ed2dc8ca2696dc80ed391988c`。
 
-[现状分析与源码依据](../analysis/list-pagination-and-settings-tabs.md) · [文档索引](../README.md)
+[文档索引](../README.md)
 
 ## 目标与覆盖范围
 

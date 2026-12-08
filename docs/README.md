@@ -32,7 +32,6 @@ Use [DEPLOY.md](../DEPLOY.md) for deployment order and the current checkout's `m
 | [Settings and reader spec](./specs/settings-reader-provider-routing.md) | 中文 | Settings hierarchy, reading toolbar, sender action and AI provider routing |
 | [Blocked senders spec](./specs/blocked-senders.md) | 中文 | Owner rules, recoverable quarantine, notification boundaries and release constraints |
 | [Inbound reliability spec](./specs/inbound-delivery-reliability.md) | 中文 | Ingest conflicts, plus-address identity mapping, routing scope and verification limits |
-| [Sidebar attention-count spec](./specs/sidebar-attention-counts.md) | 中文 | Attention badges, sending/exception states, identity scope and acceptance |
 | [Navigation and read-state spec](./specs/mailbox-navigation-and-read-state.md) | 中文 | Cache behavior, unread counters, partial state writes and acceptance |
 | [Domain refresh and settings spec](./specs/domain-refresh-and-settings.md) | 中文 | Batch checks, automatic health observations, quieter settings, and localized errors |
 | [Workspace API](./API.md) | English | Authentication, identity management, mailbox pagination, search, drafts, mutations, and delivery contracts |
@@ -52,9 +51,7 @@ Use [DEPLOY.md](../DEPLOY.md) for deployment order and the current checkout's `m
 
 | Document | Language | Purpose |
 | --- | --- | --- |
-| [List pagination and settings analysis](./analysis/list-pagination-and-settings-tabs.md) | 中文 | Baseline source audit, confirmed decisions, functional gaps, and verification limits |
 | [UI/UX review](./UI_UE_REVIEW.md) | 中文 | Implemented UI changes, acceptance scope, and verification records |
 | [Reading-space QA](./READING_SPACE_QA.md) | 中文 | Layout contracts, browser results, and evidence limits |
 | [September acceptance](./ACCEPTANCE_2026-09.md) | 中文 | Reliability fixes and verification for the recorded release |
 | [RC-1 record](./RC1_RELEASE.md) | English | Historical behavior, schema, and release risks |
-| [Refactor plan](../REFACTOR_PLAN.md) | 中文 | Implementation phases, rollback points, and acceptance boundaries |
