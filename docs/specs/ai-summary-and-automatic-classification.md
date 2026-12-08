@@ -71,7 +71,7 @@ Cron 增加独立任务，复用现有任务隔离模式。按租约领取有界
 | 后台 | 默认关闭；新邮件入队且不依赖 Telegram；历史不补队；撤销/重新授权；失败、限额、并发与租约恢复；不重复发起费用请求 |
 | 迁移 | 空库、legacy、31→32 人工分类和原始值保留、成功时间、删除清理、schema 快照一致 |
 | 浏览器 | Chromium 桌面/390px/320px；相关 WebKit/Firefox；键盘、axe、无溢出和 console 错误；截图存 /tmp |
-| 本地 | bun run test、check、build 串行；dry-run 打包；完整 origin/main 差异的 codex review |
+| 本地 | bun run test、check、build 串行；dry-run 打包；按[研发工作流](../WORKFLOW.md#review-边界与轮次)独立审查完整差异 |
 | PRE | 精确提交的设置页、阅读页、分类筛选和认证 API/readiness；记录部署 ID/URL，handler 用本地替代证据说明覆盖边界 |
 
 实施进度与准确命令、SHA、结果保存在任务验收记录；未完成项目不得标记通过。

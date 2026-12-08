@@ -92,7 +92,7 @@ AI 设置添加「摘要语言」：跟随界面（默认）、简体中文、En
 | 时序 | AI 不设置 Telegram external_started、预算不足延后、租约恢复与一次生成、发送状态未知仍沿用既有保守行为 |
 | 迁移 | 空库、legacy fixture、schema 快照一致，旧数据 AI 默认关闭 |
 | 浏览器 | Chromium 桌面/手机/320px、WebKit/Firefox、键盘、无横向溢出、axe、无相关 console 错误、截图 |
-| 本地门禁 | `bun run test`、`bun run check`、`bun run build`、`bun run deploy:dry-run`、完整差异的 `codex review --base origin/main` |
+| 本地门禁 | `bun run test`、`bun run check`、`bun run build`、`bun run deploy:dry-run`、按[研发工作流](../WORKFLOW.md#review-边界与轮次)独立审查完整差异 |
 | PRE | 对已提交 SHA 验收相关设置页、只读缓存 API、认证 readiness/绑定，记录 URL/版本；不使用真实邮件作 fixture |
 
 用户已选择沿用现有 AI 配置并先做 fake/local 验证，随后提出可使用已有 PRE。

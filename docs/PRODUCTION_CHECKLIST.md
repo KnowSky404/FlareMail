@@ -15,7 +15,7 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
 ## Release identity
 
 - [ ] Verify the [risk-based workflow](./WORKFLOW.md) evidence. The PR records
-  the applicable local checks, remote review results, blocking-finding resolutions
+  the applicable local checks, independent review results, blocking-finding resolutions
   and final PRE business acceptance or the permitted alternative. PRE evidence
   includes candidate SHA, tree, build inputs, URL and deployment/version ID.
 - [ ] Shared source and build inputs match the accepted candidate, including the

@@ -53,7 +53,7 @@ Keep production `APP_ENV=production`, the real provider (normally `resend`), the
 
 When a release candidate needs PRE, follow the
 [workflow](docs/WORKFLOW.md) and [Preview guide](docs/PREVIEW.md) after the
-applicable local checks and required remote reviews. Native PRE uses dedicated
+applicable local checks and required independent reviews. Native PRE uses dedicated
 storage and Owner mapping.
 Default acceptance is read-only. Writes, migrations and real provider actions
 require their own authorization.
@@ -121,8 +121,6 @@ With single-Worker PRE inbound configured, verify the running production email h
 本地与远程迁移脚本均支持 `-- --dry-run`，会透传给 cf，仅预检而不应用迁移；未知选项直接报错，避免拼错参数后意外执行写入。
 
 Telegram 交互需要迁移 0044。先核对读取该 D1 的所有 Worker 均兼容升级前后结构，或安排经授权的暂停与排空。核对认证后就绪和原通知后，再更新 Webhook 并由 Owner 按需授权。准备兼容 schema 44 的仅通知版本作为代码回退目标。[Telegram 升级](docs/TELEGRAM.md#schema-44-rollout-and-rollback)
-
-The [archived Wrangler guide](docs/archive/wrangler-deployment.md) preserves the former workflow for historical reference only. Current command authority is this guide and the [official cf documentation](https://developers.cloudflare.com/cf/).
 
 ## Optional Remote MCP
 

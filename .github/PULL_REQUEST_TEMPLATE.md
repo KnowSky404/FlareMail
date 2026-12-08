@@ -10,7 +10,7 @@ Task / base / head:
 ### Changes and verification
 
 - Local checks and test inputs:
-- Review types, reviewed head, results, and round:
+- Independent review evidence (reviewer, code/security coverage, base and head, results):
 - Blocking findings and disposition:
 - Deferred findings:
 

@@ -19,7 +19,11 @@ flowchart TD
   Merge -->|沿用产品版本| PRO
 ```
 
-提交前在本地验证受影响场景。初步验证完成即可开 PR，也可先用 Draft 保留任务状态。代码达到可审查状态再正式请求审查。实际执行步骤和安全清理命令见 [开发指南](DEVELOPMENT.md#worktree-and-pr-workflow)。远端操作按 [仓库授权](../AGENTS.md#默认开发工作流) 执行。
+提交前在本地验证受影响场景。初步验证完成即可开 PR，也可先用 Draft 保留任务状态。代码达到可审查状态再正式请求审查。实际执行步骤和安全清理命令见 [开发指南](DEVELOPMENT.md#worktree-and-pr-workflow)。
+
+## 仓库授权
+
+默认授权覆盖任务分支推送、PR、通过门禁后的 rebase 合并，以及经核对的分支和 worktree 清理。按用户明确限制执行。直接推送 `main`、改变仓库规则、PRE 或生产发布、远程迁移、数据写入和资源操作分别核对授权。保留原工作树、无关改动和未合并分支。
 
 ## 风险与质量门禁
 
@@ -27,7 +31,7 @@ flowchart TD
 
 | 风险 | 常见范围 | 定向及自动验证 | 独立 Review | PRE |
 | --- | --- | --- | --- | --- |
-| R0 | 普通文字、README、注释等非运行时改动 | 差异、必要链接或语法检查 | 通常无需 AI Review | 无需 |
+| R0 | 普通文字、README、注释等非运行时改动 | 差异、必要链接或语法检查 | 通常无需独立审查 | 无需 |
 | R1 | 局部样式、文案、只读展示 | 定向检查，按需类型和浏览器验证 | Code Review，本地独立审查可选，Security Review 按影响 | 按影响 |
 | R2 | 普通功能、API、邮箱状态、跨组件交互、性能 | 定向和相关集成测试、构建、相关 E2E，影响横跨分组时扩大套件 | Code Review，涉及安全影响时加 Security Review | 正式 PRE 业务验收 |
 | R3 | 认证、隐私、D1 结构或迁移、邮件收发及路由、Webhook、权限和绑定、发布与信任边界 | 完整相关测试、安全和异常路径、核心 E2E、迁移兼容和回滚 | 必要的独立审查、Code Review 和 Security Review | 业务验收，无法覆盖的路径需具体替代证据 |
@@ -36,8 +40,8 @@ flowchart TD
 
 ## Review 边界与轮次
 
-- 提交前差异自检是每次开发的一部分。R0–R2 按风险选择补充审查。R3 要有独立审查，人工审查或 GitHub 上由独立审查者完成的 Review 均可。若 GitHub 的 Code Review 或 Security Review 已覆盖对应风险，可引用该审查记录。记录审查者、基线和 head SHA、覆盖范围、发现与处置；高风险边界变化或大规模重写应扩大覆盖范围。修复后复核受影响的差异。源码状态、基线和验证输入等价的证据可以复用。
-- 代码达到可审查状态后并行观察所需的远端 Code Review 和 Security Review。优先使用 GitHub App 当前自动触发配置。汇集同一轮反馈再集中修复。运行中不重复触发同类审查，升级到新 head 后逐项重新核对必要证据。合并时需要实际作者 `chatgpt-codex-connector[bot]` 针对当前 head 的各类完成记录，同时检查提交评论、行内意见和未解决线程。仅有摘要总状态、表情、历史提交的结论或空检查列表都不足以证明完成。参见 [Codex GitHub 配置](https://developers.openai.com/codex/integrations/github/)。
+- 提交前差异自检是每次开发的一部分。R0–R2 按风险选择补充审查。R3 要有独立审查。人工、GitHub 或其他独立审查工具的记录均可，按实际覆盖范围用于 Code Review 或 Security Review。一次审查覆盖两类要求时可共用证据。记录审查者、基线和 head SHA、覆盖范围、发现与处置；高风险边界变化或大规模重写应扩大覆盖范围。修复后复核受影响的差异。源码状态、基线和验证输入等价的证据可以复用。
+- 代码达到可审查状态后发起适用的 Code Review 和 Security Review。合并前在 PR 中记录或链接当前 head 的审查结论，核对行内意见和未解决事项。修复后更新受影响的审查证据。
 - 审查聚焦本次引入或明显放大的正确性、安全、兼容、数据完整性和回归问题。意见说明具体触发条件与实际影响。样式偏好、无关历史问题和假设性架构建议不阻断。对误报、历史问题和延期项记录依据。修复范围以原任务验收要求为准。
 
 | 级别 | 处置 |
@@ -48,17 +52,15 @@ flowchart TD
 | P3 | 维护性或轻微优化，默认记录并延期 |
 | Suggestion | 需要时记为后续事项 |
 
-有效性与阻断性分别记录。验收、认证、隐私、数据完整性及生产稳定性风险按实质判断。R0 通常 0 轮完整 AI Review，R1 为 1–2 轮，R2 为 2–3 轮，R3 三轮未收敛时提交 Owner 仲裁。一次集中接收和修复周期计一轮，并行的两类 Review 不分别计数。超预算时停止自主扩修，保留 PR、分支和证据，列出阻断项、根因、影响及拆分或修复选择。合并前须处理阻断项并通过适用的本地检查、当前 head 的远端审查和 PRE 验收。
+有效性与阻断性分别记录。验收、认证、隐私、数据完整性及生产稳定性风险按实质判断。R0 通常 0 轮独立审查，R1 为 1–2 轮，R2 为 2–3 轮，R3 三轮未收敛时提交 Owner 仲裁。一次集中接收和修复周期计一轮，并行的两类 Review 不分别计数。超预算时停止自主扩修，保留 PR、分支和证据，列出阻断项、根因、影响及拆分或修复选择。合并前须处理阻断项并通过适用的本地检查、当前 head 的独立审查和 PRE 验收。
 
 ## CI 和仓库门禁
 
-- 普通 PR 和 `main` 分支推送无需 GitHub Actions CI。记录当前 head、base、适用的本地验证、远端审查和 PRE 证据。适用门禁通过且阻断项处理后，以 rebase 合并。基线变化时重新核对集成差异并补受影响的验证。
+- 普通 PR 和 `main` 分支推送无需 GitHub Actions CI。记录当前 head、base、适用的本地验证、独立审查和 PRE 证据。适用门禁通过且阻断项处理后，以 rebase 合并。基线变化时重新核对集成差异并补受影响的验证。
 - 向已核验的 `main` 合入提交推送获准的稳定版本标签 `vMAJOR.MINOR.PATCH` 时，GitHub Actions 运行 `Release CI`。稳定 Git 标签标识产品版本。`APP_VERSION` 标识 Worker 构建，依赖与工具版本更新沿用适用的本地检查。
 - `Release CI` 验证标签对应的提交和最高可达稳定版本，运行三组 Bun 测试、类型检查、生成声明校验、公开目标 Worker dry-run、Chromium、WebKit、Firefox、无障碍套件及锁定依赖审计。浏览器使用隔离状态和合成数据。记录标签、提交和 `Release CI gate` 的成功结果后，才可按独立授权发布该版本到生产。CI 使用只读仓库权限，不触发 PRE 或生产部署。本地生产预检和依赖审计仍适用。
 
 涉及 `.github/workflows/`、`.github/actions/`、测试分组或验证入口脚本的门禁改动均为 R3。合并前由 Owner 独立核对当前 head 的门禁差异并记录明确批准。未获批准时保留 PR。`Release CI gate` 用于版本发布。若现存 `main` 仓库规则仍强制旧 PR CI，由 Owner 按授权处理对应规则。合并遵守当前实际规则。[GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
-
-在 [Codex Code review 设置](https://chatgpt.com/codex/cloud/settings/general) 选择 FlareMail，核对 **Review code → Automatic review** 与 **Review security vulnerabilities → Auto security review**。选择适用的 PR 和触发条件，以真实 PR 的两类记录和 SHA 为准。若需要两类自动并发，可选择 **Trigger → Whenever code review runs**。合并前核对所需的实际审查记录。
 
 ## PRE、PRO 和证据复用
 

@@ -16,39 +16,17 @@ deployment plan or workload shape deliberately and record the evidence.
 
 ## Persisted text and object budgets
 
-- D1 `TEXT`/`BLOB` and row limits are treated as 2 MB hard ceilings. FlareMail
-  keeps mail-body projections far below them: 128 KiB text, 64 KiB HTML, and a
-  4 KiB snippet. Bounds use encoded UTF-8 bytes, not JavaScript `.length`.
-- Compose text is limited to 8 MiB UTF-8 so request parsing, canonical JSON,
-  hashing, and provider serialization remain below the 128 MiB Worker isolate
-  memory ceiling. The bounded JSON request reader also caps observed bytes.
-- Canonical large bodies are stored in R2 with a 32 MiB encoded-envelope cap;
-  D1 stores the pointer, byte counts, digest, and bounded projections.
-- Outbound attachments are streamed individually to R2 with a per-file 8 MiB
-  limit, a 10-file limit, and a 12 MiB raw total. Send/retry reads and hashes
-  the owned objects before building Resend's Base64 JSON payload. The 12 MiB
-  total stays below Resend's 40 MB encoded-email cap and leaves isolate-memory
-  headroom for the byte and Base64 copies; preview measurements must still
-  cover the upper bound before production enablement.
-- Inbound MIME parsing already materializes each accepted attachment within a
-  15 MiB per-file and 24 MiB aggregate attachment budget. Ingest hashes those
-  bounded bytes before R2/D1 finalization. A verified download reads at most one
-  15 MiB object into memory, checks actual size and SHA-256, and only then
-  returns bytes. This is intentionally below the 128 MiB isolate ceiling but
-  still requires the near-limit Preview measurement because parser, digest,
-  response, and runtime overhead coexist.
-- Mailbox list and SSR queries do not select body columns. Owned body routes
-  perform lazy R2 reads and integrity checks.
-- FTS5 indexes only bounded projections: 8 KiB from, 16 KiB To/CC, 4 KiB
-  subject, 64 KiB body text and 16 KiB labels per document. The projection
-  excludes BCC, raw MIME, attachment bytes, secrets and full R2 bodies.
-- Advanced search binds one parser-generated FTS expression and uses fixed
-  relational predicates for flags, dates, attachment existence and delivery
-  status. The first page computes an exact result total outside the FTS
-  `snippet()` query; later pages retain that total without another count.
-- R2 orphan deletion is disabled in ordinary maintenance runs. Apply mode also
-  requires a separately reviewed manifest and only recognizes repository-owned
-  key shapes.
+Keep mailbox pages independent of body size. D1 stores bounded projections in
+encoded UTF-8 bytes, while R2 keeps the canonical body and attachment objects.
+Size budgets leave headroom for parsing, hashing, and provider serialization
+to coexist within a Worker isolate. Near-limit behavior requires measurement
+in the target runtime.
+
+Use the [body bounds and integrity tests](../src/lib/server/body.test.ts),
+[attachment lifecycle tests](../src/lib/server/workspace/attachment.integration.test.ts),
+and [search projection migration](../migrations/0015_search_fts.sql) for
+current implementation limits. See [maintenance and recovery](DEPLOYMENT.md)
+for reviewed R2 cleanup.
 
 ## Manual preview measurement
 
