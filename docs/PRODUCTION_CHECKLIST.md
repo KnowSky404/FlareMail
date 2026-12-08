@@ -110,7 +110,25 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
   exact mail domain, Cloudflare zone, exact Worker rule and enabled identity
   in production D1. A reserved PRE address is verified under its PRE Owner and
   PRE D1. Mail identity ownership is independent of the login or profile email.
-- [ ] `FLAREMAIL_CLOUDFLARE_API_TOKEN` has only the [permissions for the enabled runtime features](../DEPLOY.md#cloudflare-runtime-token-permissions). Email Routing grants are restricted to the configured mail zones and the declared routing mode.
+- [ ] `FLAREMAIL_CLOUDFLARE_API_TOKEN` has only the [permissions for enabled runtime features](../DEPLOY.md#cloudflare-runtime-token-permissions).
+  Email Routing grants cover the configured mail zones and declared routing mode.
+  Use separate credentials for deployment. The production scheduler uses a
+  credential with read access to every PRE zone collecting unknown recipients.
+  The protection build verifies it can query the live ownership table before
+  upload. Wait for the active protection deployment to record
+  a fresh catch-all observation for each of these zones before activation.
+  Keep a recurring minute or hourly trigger with enough runs to refresh every
+  enabled PRE catch-all domain within the four-hour margin before verification
+  expires. The default `* * * * *` trigger checks one due domain per invocation.
+  Shared-inbound releases preserve the production Worker secret selected for
+  Cron and reject `--secrets-file`. Handle credential rotation separately and
+  verify PRE catch-all observations with the new credential.
+  Provision and verify the observer before onboarding the first PRE collector.
+  Mailbox-only installations using externally managed rules can cut over with
+  read-only PRE while the observer is absent. Enabling in-app PRE routing
+  management requires the live production credential and a recurring Cron trigger.
+  The PRE deployment derives its catch-all reservation limit from that trigger.
+  Changing production Cron must preserve the limit of the active writable PRE.
 - [ ] `AUTH_MODE` is explicitly selected. In `cloudflare-access` mode, the
   issuer, AUD, JWKS URL, single allowed `sub`, and stable Owner ID match the
   Cloudflare Access application and controlled bootstrap record.
