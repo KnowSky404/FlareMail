@@ -76,6 +76,7 @@ export default defineConfig({
         ...Object.fromEntries((target.secrets ?? []).map((name) => [name, bindings.secret()])),
         DB: bindings.d1({ name: target.databaseName, id: target.databaseId }),
         BUCKET: bindings.r2({ name: target.bucket }),
+        CLOUDFLARE_USAGE_RESOURCES: bindings.json({ databaseId: target.databaseId, bucketName: target.bucket }),
         ...(target.oauthKvId ? { OAUTH_KV: bindings.kv({ id: target.oauthKvId }) } : {}),
         ...(preInboundSettings ? { PRE_INBOUND_SETTINGS: bindings.json(preInboundSettings) } : {}),
         ...(target.preInbound ? {

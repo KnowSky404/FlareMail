@@ -7,6 +7,7 @@
   import Badge from '$lib/components/ui/Badge.svelte';
   import SettingsHeader from './settings/SettingsHeader.svelte';
   import SettingsSection from './settings/SettingsSection.svelte';
+  import CloudflareUsagePanel from './settings/CloudflareUsagePanel.svelte';
   import Switch from '$lib/components/ui/Switch.svelte';
   import TextArea from '$lib/components/ui/TextArea.svelte';
   import TextField from '$lib/components/ui/TextField.svelte';
@@ -48,6 +49,7 @@
     status = '',
     pending = false,
     onSave,
+    onOpenTrash,
     onOpenDomains,
     onOpenAddresses,
     onQuarantineRelease,
@@ -66,6 +68,7 @@
     status?: string;
     pending?: boolean;
     onSave: (next: UserProfile) => Promise<UserProfile | null>;
+    onOpenTrash: () => void;
     onOpenDomains?: () => void;
     onOpenAddresses?: () => void;
     onQuarantineRelease?: (id: string) => void;
@@ -295,6 +298,7 @@
         <p class="section-note">{t('settings.diagnosticsUnavailable')}</p>
       {/if}
     </SettingsSection>
+    <CloudflareUsagePanel disabled={authExpired} {onOpenTrash} />
     <SettingsSection title={t('settings.runtime')}>
       {#if diagnostics}
         <dl class="diagnostic-grid">
