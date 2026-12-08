@@ -9,8 +9,6 @@
     "APP_ENV": "production",
     "OUTBOUND_PROVIDER": "resend",
     "AUTH_MODE": "local",
-    "AUTO_REPLY_ENABLED": "false",
-    "INBOUND_NOTIFICATION_ENABLED": "false",
     "TELEGRAM_ENABLED": "false",
     "TELEGRAM_BOT_USERNAME": "replace_with_bot_username",
     "APP_BASE_URL": "https://mail.example.com"
