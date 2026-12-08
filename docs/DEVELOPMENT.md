@@ -164,14 +164,23 @@ bun run dev --host :: --port 5173
 ```
 
 ```bash
-bun run preview --ip :: --port 8787
+FLAREMAIL_DEV_HOST=:: FLAREMAIL_DEV_PORT=8787 bun run preview
 ```
 
-`::` enables IPv6 and, on systems with dual-stack sockets, IPv4. On this project's VPS, open `http://oc-de-fra-1.knowsky.uk:5173` or `http://oc-de-fra-1.knowsky.uk:8787`. Check the actual listener with `ss -lntp` if remote access fails; a local-only listener is insufficient for browser access from another machine. `bun run preview` is a local Worker process; it does not publish a remote Preview.
+`::` enables IPv6 and, on systems with dual-stack sockets, IPv4. Open `http://localhost:5173` for dev or `http://localhost:8787` for preview on the machine running the command. For a remote development machine, use its configured preview or SSH forwarding. `bun run preview` is a local Worker process; it does not publish a remote Preview.
 
 ### Test inbound mail locally
 
-The Worker preview runs `email()`; the SvelteKit development server alone does not. Configure a local test domain with `bun run mail:domain:configure`, then add an enabled address through mail identity settings or a test fixture. Follow the domain configuration inputs in `.dev.vars.example`.
+The Worker preview runs `email()`; the SvelteKit development server alone does not. Configure a local test domain with `bun run mail:domain:configure`, then add an enabled address through mail identity settings or a test fixture. Run the domain command with the following shell inputs from the same checkout and with the same `FLAREMAIL_STATE_DIR` as the Worker preview.
+
+```sh
+FLAREMAIL_MAIL_DOMAIN_NAME=example.test \
+FLAREMAIL_CLOUDFLARE_ZONE_ID=00000000000000000000000000000000 \
+FLAREMAIL_EMAIL_WORKER_NAME=flaremail \
+bun run mail:domain:configure
+```
+
+`FLAREMAIL_CLOUDFLARE_ACCOUNT_ID` is optional for this script. The local fixture defaults to `FLAREMAIL_UNKNOWN_RECIPIENT_POLICY=reject`.
 
 POST a complete RFC5322 message as the request body to `/cdn-cgi/local/email?from=...&to=...`. The body must be raw mail, rather than JSON. The envelope `to` must match an enabled managed address or a verified domain collection policy. Login usernames and profile emails do not determine inbound ownership.
 
@@ -299,7 +308,7 @@ page. See the [API contract](./API.md#html-safety-boundary) and the
 
 ## Global cf and Worker packaging
 
-Install Node.js >= 22.18 and `bun add --global cf`. Verify `command -v cf` and `cf --version`; no local cf executable should shadow the global installation. `cf` is executed by Node, even when Bun launches a project script.
+Install Node.js >= 22.18 and the [pinned global cf version](../DEPLOY.md). Verify `command -v cf` and `cf --version`; no local cf executable should shadow the global installation. `cf` is executed by Node, even when Bun launches a project script.
 
 `bun run build:app` builds SvelteKit 3. `bun run build` also invokes global `cf build` in the `worker` workspace, using the Cloudflare Vite plugin. `worker/index.ts` retains fetch/email/scheduled. Only filtered client assets are copied to `.cloudflare/assets`; `_worker.js` and source maps are excluded. The native Build Output is in `worker/.cloudflare/output`.
 

@@ -13,10 +13,8 @@ test-results
 .env.*
 .dev.vars
 .dev.vars.*
-!.dev.vars.example
 wrangler.deploy.toml
 wrangler.*.deploy.toml
-!wrangler.deploy.toml.example
 
 .cloudflare/
 worker/.cloudflare/

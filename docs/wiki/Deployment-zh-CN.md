@@ -1,13 +1,14 @@
 # FlareMail 部署手册
 
+需要自动操作时，可 [复制提示词交给 Codex 等 agent](Deploy-With-Agent#简体中文)。首次自托管从选定的 GitHub Release 或提交开始，按对应源码中的 [首次部署步骤](Deployment#first-self-hosted-deployment) 准备自己的 Cloudflare 账号、D1、R2、访问域名、收件域名和 Resend。已有部署先核对活动资源和迁移兼容性。
+
 ## 准备工具与本地验证
 
-准备 Bun 与 Node.js ≥ 22.18。Cloudflare 命令统一通过全局 `cf`，构建先由 SvelteKit 生成应用，再由 Cloudflare Vite 插件打包包含 `fetch`、`email` 和 `scheduled` 的 Worker。
+本源码版本使用 Bun ≥ 1.4.0、Node.js ≥ 22.18 和全局 `cf 1.0.0-rc.1`。Cloudflare 命令统一通过全局 `cf`，构建先由 SvelteKit 生成应用，再由 Cloudflare Vite 插件打包包含 `fetch`、`email` 和 `scheduled` 的 Worker。
 
 ```sh
-bun add --global cf
+bun install --global cf@1.0.0-rc.1
 cf --version
-cf auth login
 bun install --frozen-lockfile
 bun run db:migrate:local
 bun run test
@@ -18,7 +19,7 @@ bun run deploy:dry-run
 bun run audit:dependencies
 ```
 
-SSH 可用 `cf auth login --no-browser`。核对仓库部署文档中的兼容工具版本。使用 `bun run preview` 验证完整本地 Worker。公开目标的 dry-run 仅做构建和部署校验。
+使用 `bun run preview` 验证本地 Worker。公开目标的 dry-run 只做本地构建和部署校验。远端操作前用 `cf auth login`（SSH 可加 `--no-browser`）或经授权的 Cloudflare API Token 认证，并核对所选账号。
 
 ## 配置目标
 
@@ -28,7 +29,7 @@ SSH 可用 `cf auth login --no-browser`。核对仓库部署文档中的兼容�
 | PRE | `cloudflare.preview.json` | 验收候选，专用存储及 Owner 映射 |
 | 生产 | `cloudflare.deploy.json` | 真实绑定、Owner 认证及发信供应商 |
 
-从对应的公开示例创建私有目标，核对 Worker 名称、D1 UUID、R2 桶、`APP_BASE_URL`、认证和供应商变量。私有文件权限设为 `0600`。Secret 值通过批准的 Secret 路径管理。发布会用目标文件里的 `vars` 替换 Dashboard 普通变量，先把已有普通变量纳入目标配置。
+从对应的公开示例创建私有目标，核对 Worker 名称、D1 UUID、R2 桶、`APP_BASE_URL`、认证和供应商变量。私有文件权限设为 `0600`。Secret 值通过批准的 Secret 路径管理。发布会用目标文件里的 `vars` 替换 Dashboard 普通变量，先把要保留的已有普通变量纳入目标配置。生产使用 `RESEND_API_KEY` 和 `RESEND_WEBHOOK_SECRET`，新装默认关闭自动收信通知和自动回复。Telegram、AI、Remote MCP 及 Cloudflare 路由管理按需配置。保留已有部署的功能绑定和 AI 加密密钥。[变量说明](Deployment#deployment-variables)
 
 ## 迁移、PRE 与生产
 
@@ -38,7 +39,7 @@ SSH 可用 `cf auth login --no-browser`。核对仓库部署文档中的兼容�
 2. 首次部署时按 [英文部署手册](Deployment) 和 [生产发布清单](Production-Checklist) 初始化 Owner，核对登录、绑定与域名。使用 Resend 验证发信域名，为接收地址配置指向正确 Worker 的 Email Routing。
 3. PRE 候选通过适用的本地检查和必要审查后，经授权运行 `bun run deploy:pre -- --preview-name mail`。记录提交、源码树、部署 ID、URL 和验收结果。PRE 默认只读验收，远端写入和真实供应商请求需各自授权。 正式入口为 `https://mail.preview.ziteng.li/`。
 4. 生产从干净、已核对的 `origin/main` 提交构建。先获取标签，浅克隆须补齐历史。发布新稳定版本时，在核验的合入提交上创建 `v主版本.次版本.补丁版本` 标签。核对本地和 PRE 证据，推送获准的标签并等待该提交的 `Release CI gate` 通过。沿用产品版本时按同一生产清单核对适用的本地和 PRE 证据。
-5. 独立取得生产授权后运行 `bun run deploy`。生产脚本禁用资源自动预置。检查 `/api/health` 和登录后的 `/api/readiness`，再验收登录、邮箱、附件、权限及适用的邮件事件、定时任务和供应商链路。发布新稳定版本时，完成冒烟后再发布对应的 GitHub Release。
+5. 独立取得生产授权后运行 `bun run deploy`。生产脚本禁用资源自动预置。用 `/api/health` 检查存活，再以 Owner 检查 `/api/readiness?scope=system` 和构建版本。继续验收登录、邮箱、附件、权限及适用的邮件事件、定时任务和供应商链路。发布新稳定版本时，完成冒烟后再发布对应的 GitHub Release。
 
 Worker 回滚与 D1 恢复分别评估。选择兼容当前 schema 的 Worker，数据恢复前核对恢复点之后的写入并取得独立授权。启用单 Worker PRE 收信的环境要保留保留地址拒收保护，回滚时暂停 PRE 投递。进一步操作见 [运维与恢复](Maintenance-zh-CN)。
 

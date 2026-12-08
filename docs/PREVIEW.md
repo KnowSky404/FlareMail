@@ -2,7 +2,7 @@
 
 使用全局 `cf` 和原生 `cloudflare.config.ts`。本地类型生成和发布预检使用 CI 锁定的 `cf` 版本；本文的 PRE 控制面操作按 `cf 1.0.0-rc.6` 核对。Vite 插件保持锁定的 `2.0.0-rc.0`，要求 Node.js ≥ 22.18。
 
-当前 `mail` 使用独立 D1 和 R2。独立 PRE 收信 Worker 已撤下，Cloudflare 禁用了关联的精确规则。旧测试地址仍可能命中生产 catch-all。首次切换的前置检查、规则恢复、停收探测和入箱验收按 [单 Worker 的 PRE 真实收信 SPEC](specs/single-worker-pre-inbound.md) 的完整顺序执行。
+当前原生 PRE `mail` 使用独立邮件 D1 和 R2，收信按 [共享收信归属方案](specs/shared-inbound-routing.md) 验证。旧独立 Worker 到固定地址方案的切换记录见 [单 Worker PRE 收信 SPEC](specs/single-worker-pre-inbound.md)。日常发布沿用活动绑定，涉及路线、归属或存储的变更按对应切换流程核对。
 
 ## PRE 发布产物
 
@@ -47,7 +47,7 @@ Worker 的 `preview` 和 `production` 构建模式关闭 source map。核对 PRE
 
 生产建立保留地址后，普通 PRE 发布须在上传前检查生产部署完整版本清单，只接受一个占 100% 流量的活动版本，并比较候选地址及 D1/R2 与其 PRE 入站配置。发布后再核对实际生效值。经授权的暂停换绑窗口按 SPEC 执行。
 
-原生 Preview 不继承生产 secrets；新 Preview 从 Previews Base 获取 secrets。仅在 JSON 中声明 secret 名称不会复制其值，发布成功也不能证明密钥齐全。检查已安装 cf 帮助、Base 和实际部署绑定；不要为了缺少配置改用生产 `cf deploy`，也不要为验收重置密钥。
+只读 PRE 模板省略 Resend 和其他可选 secrets。验收应用与已保存状态时使用 Owner 会话访问默认 `/api/readiness`。启用 Resend 的独立供应商验收需要 PRE 自己的 `RESEND_API_KEY` 和 `RESEND_WEBHOOK_SECRET`，然后用 `/api/readiness?scope=system` 核对 R2 与供应商配置。原生 Preview 使用 Previews Base 和对应部署的 secrets。在 JSON 中只声明名称，实际值需经对应的 Secret 管理入口配置。发布前后核对 Base 和生效绑定。
 
 生产尚未建立 PRE 收信保护、且需要复用生产既有 secrets 时，可使用已有且获准的独立测试 D1/R2 上传版本供 HTTP 验收。两项资源都须与生产和 `mail` 的存储不同，缺少该测试目标时使用原生 PRE。为版本预览准备仓库外的私有目标，用 `FLAREMAIL_CF_CONFIG` 传入，保留 `APP_ENV=preview`，关闭自动动作和 Cron。目标省略邮件路由 Worker、账号和 Cloudflare 路由 Token，隔离测试数据的本地编辑另行授权。先运行 `bun run build:app`，再在 `worker/` 使用全局 `cf workers versions create --mode preview --preview-alias <alias>`。上传前核对已安装命令帮助、独立存储、实际将继承的 secrets 和版本域名，确认远端规则能力关闭。上传后复核实际存储、权限和生产 deployment 指针，通过后才访问预览 URL。仍使用旧存储的历史 URL 纳入对应环境的权限与存储清点。
 
@@ -56,6 +56,8 @@ Worker 的 `preview` 和 `production` 构建模式关闭 source map。核对 PRE
 本地隔离替代验证使用 `bun run preview`（全局 `cf dev`）及 `.cloudflare/state`。Owner 明确委托验收时，按[共享收信 SPEC](specs/shared-inbound-routing.md#兼容切换)记录实际绑定、HTTP 和自动化业务验证。其他情况下，环境缺少 Owner 登录方式、PRE 配置或运行权限时，保留本地提交/worktree 并说明阻塞；可提前创建 PR 保留证据。只有必要的替代证据经过确认，才可按研发工作流判断是否可以合并。
 
 ## 切换到 `mail.preview.ziteng.li`
+
+> 已完成的迁移记录。后续更新使用 [当前 PRE 发布流程](#默认验收顺序)。
 
 Cloudflare 用 Preview 的固定标识和已配置的基础域名生成预览 URL。迁移时，以新的原生 `mail` Preview 作为接收方，在私有目标中将 `APP_BASE_URL` 设为 `https://mail.preview.ziteng.li`，沿用已经核对的独立 PRE D1、R2、OAuth KV、归属库和保留地址。按上面的只读 PRE 补发流程，先确认新标识尚无部署，再生成 `previewName: "mail"`、`preview.deploymentId: null` 的预检记录。基础域名 `preview.ziteng.li` 继续提供 TLS 和预览路由。
 
@@ -108,7 +110,7 @@ scoped `CLOUDFLARE_API_TOKEN` in the process environment also works.
 
 ## 当前 `mail` 的邮箱身份验收
 
-当前 `mail` 使用已保存的身份记录进行网页验收。全量「同步 Cloudflare 配置」会把读取 Token 可见、指向配置 Worker 的规则导入 PRE D1。共用入站方案完成前，当前 PRE 不执行全量同步，模板省略 `MAIL_IDENTITY_WORKER_NAME`。原生 PRE 的父级 Worker 名称继续由目标文件中的 `name` 指定。
+当前 `mail` 的默认网页验收使用已保存的身份记录。全量「同步 Cloudflare 配置」会把读取 Token 可见、指向配置 Worker 的规则导入 PRE D1。默认只读验收模板省略 `MAIL_IDENTITY_WORKER_NAME`。原生 PRE 的父级 Worker 名称由目标文件中的 `name` 指定。经授权的共享收信管理验收按 [共享收信归属方案](specs/shared-inbound-routing.md) 配置。
 
 沿用旧私有配置时，先在独立授权的 PRE 发布中移除旧的 `MAIL_IDENTITY_WORKER_NAME`、`MAIL_IDENTITY_ACCOUNT_ID` 和 Cloudflare 规则读取、管理 Token 绑定。对照实际部署与 Previews Base，逐个核对稳定 URL、部署专属 URL 和版本预览 URL 的 D1、R2 和邮件规则能力。仍绑定生产存储的入口按 PRE 授权关闭。仍能读取或更改远端规则的入口关闭，或撤销确认只属于 PRE 的旧权限并重新核对。共享生产权限的处理另行授权。每个继续可访问的 PRE 入口须通过存储隔离和权限核对，对已授权的 Owner 会话使用只读 GET 检查保存的邮箱及域名。
 
