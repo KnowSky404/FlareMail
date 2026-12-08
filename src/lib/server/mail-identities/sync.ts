@@ -1,3 +1,4 @@
+import { emailRoutingAccountId, emailRoutingToken } from '$lib/server/cloudflare-credentials';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import {
   CloudflareEmailRoutingClient, CloudflareEmailRoutingError, isExactRecipientRule,
@@ -35,14 +36,15 @@ export async function syncCloudflareMailIdentities(env: CloudflareEnv, ownerUser
     throw new ApiError(403, 'MAIL_IDENTITY_SYNC_OWNER_REQUIRED', '仅工作区所有者可以同步邮件配置。', undefined, undefined, false);
   }
   const workerName = configuration.workerName;
+  const accountId = emailRoutingAccountId(env)!;
   const provider = client ?? new CloudflareEmailRoutingClient({
-    token: (env.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim())!,
+    token: emailRoutingToken(env)!,
     timeoutMs: 5_000, maxRulePages: 10, deadlineAt: Date.now() + 25_000
   });
   const result = { domainsCreated: 0, addressesCreated: 0, skippedRules: 0,
     warnings: [] as Array<{ domainName: string; code: string }> };
   let zones;
-  try { zones = await provider.listZones(env.MAIL_IDENTITY_ACCOUNT_ID!.trim()); } catch (error) {
+  try { zones = await provider.listZones(accountId); } catch (error) {
     if (error instanceof CloudflareEmailRoutingError) {
       const message = error.code === 'permission_denied'
         ? '无法读取 Cloudflare 域名，请检查 Token 的有效性和 Zone Read 权限后重试。'
@@ -62,7 +64,7 @@ export async function syncCloudflareMailIdentities(env: CloudflareEnv, ownerUser
     let zone;
     try {
       zone = { ...rawZone, id: normalizeCloudflareZoneId(rawZone.id), name: normalizeMailDomain(rawZone.name) };
-      if (zone.accountId !== env.MAIL_IDENTITY_ACCOUNT_ID!.trim()) throw new Error('account_mismatch');
+      if (zone.accountId !== accountId) throw new Error('account_mismatch');
     } catch { throw new ApiError(502, 'MAIL_IDENTITY_DISCOVERY_FAILED', 'Cloudflare 返回的域名信息无效。'); }
     let rules;
     let catchAll;

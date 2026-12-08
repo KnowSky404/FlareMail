@@ -1,9 +1,10 @@
+import { emailRoutingToken } from '$lib/server/cloudflare-credentials';
 import type { RequestHandler } from './$types';
 import { ApiError, apiSuccess, readJsonBody, withApiHandler } from '$lib/server/http/api';
 import { listManagedMailAddresses, listManagedMailDomains } from '$lib/server/db/mail-identities';
 import { createManagedMailAddress } from '$lib/server/mail-identities/routing';
 import { domainOnboardingConfiguration } from '$lib/server/mail-identities/domains';
-import { isMailRoutingReadOnly, isPreviewRoutingReadOnly } from '$lib/server/mail-identities/ownership';
+import { isMailRoutingReadOnly } from '$lib/server/mail-identities/ownership';
 import { getRequestEnv, requireWorkspaceSession } from '$lib/server/workspace-api';
 
 export const GET: RequestHandler = withApiHandler(async (event) => {
@@ -21,9 +22,9 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
     routingReadOnly: readOnly,
     domainOnboarding: domainOnboardingConfiguration(env),
     providerConfiguration: {
-      cloudflare: !isPreviewRoutingReadOnly(env) && Boolean(env.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim()),
+      cloudflare: Boolean(emailRoutingToken(env)),
       productionVerifiesCatchAll: env.INBOUND_ROUTING_SCOPE?.environment === 'preview',
-      cloudflareManagement: !readOnly && Boolean(env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim()),
+      cloudflareManagement: Boolean(emailRoutingToken(env, 'write')),
       resend: Boolean(env.RESEND_API_KEY?.trim())
     }
   });

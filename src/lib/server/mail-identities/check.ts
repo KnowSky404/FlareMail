@@ -1,3 +1,4 @@
+import { emailRoutingToken } from '$lib/server/cloudflare-credentials';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { mailHealthNextCheckAt } from '$lib/domain/mail/health';
 import {
@@ -255,7 +256,7 @@ export async function checkManagedMailDomain(
   const resendLeaseAcquired = resendKey
     ? await acquireProviderCheckLease(env.DB, 'resend', domain, resendCheckToken, resendLeaseAt)
     : false;
-  const routingToken = env.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim();
+  const routingToken = emailRoutingToken(env);
   const readOnly = isPreviewRoutingReadOnly(env);
   const cloudflare = readOnly ? null : dependencies?.cloudflareClient ?? (routingToken
     ? new CloudflareEmailRoutingClient({

@@ -1,3 +1,4 @@
+import { emailRoutingToken } from '$lib/server/cloudflare-credentials';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { hasWorkerMappingConflict, requireExistingMailboxOwnership, requireMailRoutingOwnership, requireMailRoutingWrites, reserveMailRoutingOwnership, workerMappingConflict } from './ownership';
 import { getManagedMailAddress, getManagedMailDomain, type ManagedMailAddressRow } from '$lib/server/db/mail-identities';
@@ -55,13 +56,13 @@ function isoNow(dependencies?: MailIdentityRoutingDependencies) {
 }
 
 function cloudflareClient(env: CloudflareEnv) {
-  const token = env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim();
+  const token = emailRoutingToken(env, 'write');
   if (!token) throw new CloudflareEmailRoutingError('token_missing');
   return new CloudflareEmailRoutingClient({ token });
 }
 
 function cloudflarePreviewClient(env: CloudflareEnv, deadlineAt = Date.now() + 12_000) {
-  const token = env.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim();
+  const token = emailRoutingToken(env);
   if (!token) throw new CloudflareEmailRoutingError('token_missing');
   return new CloudflareEmailRoutingClient({ token, timeoutMs: 4_000, maxRulePages: 10, deadlineAt });
 }
@@ -217,7 +218,7 @@ export async function previewManagedMailAddressDeletion(
   let catchAllLive = false;
   let errorCode: string | null = null;
   let providerVerified = false;
-  const token = env.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim();
+  const token = emailRoutingToken(env);
 
   if (!token) {
     errorCode = 'token_missing';

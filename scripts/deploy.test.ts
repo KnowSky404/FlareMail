@@ -566,6 +566,14 @@ test('allows only a verified, native read-only shared PRE build', async () => {
     await writeFile(file, JSON.stringify(candidate), { mode: 0o600 });
     await writeFile(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
     expect(assertSharedInboundPreview(readCloudflareTarget(file, true), receiptPath)).toMatchObject({ previewCommit, managementEnabled: false });
+    const diagnostics = { ...candidate, secrets: ['FLAREMAIL_CLOUDFLARE_API_TOKEN'], vars: {
+      ...candidate.vars, CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID, FLAREMAIL_CLOUDFLARE_ROUTING_MODE: 'off'
+    } };
+    const routing = { ...diagnostics, vars: { ...diagnostics.vars, FLAREMAIL_CLOUDFLARE_ROUTING_MODE: 'manage' } };
+    await writeFile(receiptPath, JSON.stringify({ ...receipt, targetHash: sharedInboundPreviewTargetHash(diagnostics) }));
+    expect(assertSharedInboundPreview(diagnostics, receiptPath)).toMatchObject({ managementEnabled: false });
+    await writeFile(receiptPath, JSON.stringify({ ...receipt, targetHash: sharedInboundPreviewTargetHash(routing) }));
+    expect(() => assertSharedInboundPreview(routing, receiptPath)).toThrow('INBOUND_PREVIEW_PREFLIGHT_INVALID');
     await writeFile(receiptPath, JSON.stringify({ ...receipt, previewName: 'mail-ai' }));
     expect(() => assertSharedInboundPreview(readCloudflareTarget(file, true), receiptPath)).toThrow('INBOUND_PREVIEW_PREFLIGHT_INVALID');
     const recovery = { ...receipt, preview: { ...receipt.preview, deploymentId: null }, production: {

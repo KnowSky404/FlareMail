@@ -374,8 +374,7 @@ success timestamps never advance on a timeout, 403, 429, invalid response, or
 unknown result. A real Resend state such as `pending`, `failed`, `missing`, or
 sending-disabled is stored as an observation with its actual check time and a
 degraded state. Cloudflare and Resend timestamps/errors do not block one another.
-Mail health refresh uses `CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN` when configured
-and falls back to `CLOUDFLARE_EMAIL_ROUTING_TOKEN` for existing deployments.
+Mail health refresh uses `FLAREMAIL_CLOUDFLARE_API_TOKEN` in routing mode `read` or `manage`. Existing deployments can retain their legacy routing credentials until they configure the shared runtime Secret.
 The former needs read-only zone/routing access; address create/delete
 operations still require the latter's edit permission.
 
