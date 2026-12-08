@@ -223,8 +223,8 @@ leases, errors, failure times, and retry counters to `mail_domains`. The
 existing one-minute scheduled entry remains for Telegram, while an independently
 caught task checks only due provider/domain rows, at most one per provider in
 one invocation. Provider refresh uses read-only APIs and never creates or
-deletes a Cloudflare rule. A separate `CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN` is
-preferred; `CLOUDFLARE_EMAIL_ROUTING_TOKEN` remains the management credential
+deletes a Cloudflare rule. Before the [shared runtime credential](../../DEPLOY.md#cloudflare-runtime-token-permissions) was introduced, a separate `CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN` was
+preferred; `CLOUDFLARE_EMAIL_ROUTING_TOKEN` was the management credential
 for address rule mutations and serves as a compatibility fallback for checks.
 
 A healthy provider check schedules another check 16–20 hours later. A valid

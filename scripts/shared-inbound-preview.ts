@@ -1,3 +1,4 @@
+import { cloudflareRoutingMode, cloudflareRuntimeSecret, usesSharedRoutingCredential } from '../src/lib/domain/cloudflare-credentials.ts';
 import { accessSync, constants, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -60,9 +61,12 @@ export function assertSharedInboundPreview(target: CloudflareTarget, receiptPath
       receipt.registryVerified !== true || receipt.previewBaseVerified !== true || target.cron.length !== 0 ||
       ['AUTO_REPLY_ENABLED', 'INBOUND_NOTIFICATION_ENABLED', 'TELEGRAM_ENABLED'].some(key => target.vars[key] !== 'false') ||
       Object.hasOwn(target.vars, 'CLOUDFLARE_EMAIL_ROUTING_TOKEN') ||
-      (!managementEnabled && target.secrets?.includes('CLOUDFLARE_EMAIL_ROUTING_TOKEN')) ||
+      (!managementEnabled && (target.secrets?.includes('CLOUDFLARE_EMAIL_ROUTING_TOKEN') ||
+        usesSharedRoutingCredential(target.vars[cloudflareRoutingMode]))) ||
       (managementEnabled && (delivery === null || legacyFixedDelivery || target.vars.MAIL_IDENTITY_WORKER_NAME !== target.name ||
-        target.vars.MAIL_IDENTITY_ACCOUNT_ID !== receipt.accountId))) {
+        (target.secrets?.includes(cloudflareRuntimeSecret)
+          ? target.vars.CLOUDFLARE_ACCOUNT_ID !== receipt.accountId || target.vars[cloudflareRoutingMode] !== 'manage'
+          : target.vars.MAIL_IDENTITY_ACCOUNT_ID !== receipt.accountId)))) {
     throw new Error('INBOUND_PREVIEW_PREFLIGHT_INVALID');
   }
   return {
@@ -462,7 +466,9 @@ export async function assertLiveNativePreview(
     const raw = env.INBOUND_ROUTING_SCOPE?.json;
     const scope = typeof raw === 'string' ? JSON.parse(raw) as Exclude<WorkerBindingMetadata['json'], string> : raw;
     if (scope?.environment === 'preview') {
-      if (scope.readOnly === true && !env.CLOUDFLARE_EMAIL_ROUTING_TOKEN && !baseEnv?.CLOUDFLARE_EMAIL_ROUTING_TOKEN) return 0;
+      if (scope.readOnly === true && !env.CLOUDFLARE_EMAIL_ROUTING_TOKEN && !baseEnv?.CLOUDFLARE_EMAIL_ROUTING_TOKEN &&
+          !baseEnv?.[cloudflareRuntimeSecret] && !usesSharedRoutingCredential(env[cloudflareRoutingMode]?.text) &&
+          !usesSharedRoutingCredential((baseEnv?.[cloudflareRoutingMode] as WorkerBindingMetadata | undefined)?.text)) return 0;
       const capacity = scope.previewCatchAllCapacity;
       if (!requireReadOnly && scope.readOnly !== true && typeof capacity === 'number' && Number.isSafeInteger(capacity) && capacity > 0) return capacity;
     }
@@ -477,6 +483,10 @@ export async function assertLivePreviewForPublish(
 ) {
   const { latest, baseEnv } = await readLiveNativePreview(target.name, projectRoot);
   if (baseEnv?.OAUTH_KV) throw new Error('PREVIEW_OAUTH_KV_NOT_ISOLATED');
+  if (baseEnv?.[cloudflareRuntimeSecret] ||
+      usesSharedRoutingCredential((baseEnv?.[cloudflareRoutingMode] as WorkerBindingMetadata | undefined)?.text)) {
+    throw new Error('INBOUND_PREVIEW_DEPLOYMENT_CHANGED');
+  }
   if (source.previewDeploymentId === null) {
     if (latest || source.managementEnabled || ['CLOUDFLARE_EMAIL_ROUTING_TOKEN', 'DB', 'BUCKET',
       'INBOUND_ROUTING_DB', 'INBOUND_ROUTING_SCOPE', 'PRE_INBOUND_DB', 'PRE_INBOUND_BUCKET', 'PRE_INBOUND_SETTINGS']
@@ -489,7 +499,8 @@ export async function assertLivePreviewForPublish(
     if (latest?.id !== source.previewDeploymentId || env?.APP_ENV?.text !== 'preview' ||
         routingD1Id(env?.DB?.database_id ?? env?.DB?.id) !== routingD1Id(target.databaseId) || env?.BUCKET?.bucket_name !== target.bucket ||
         (env?.INBOUND_ROUTING_DB && registry !== routingD1Id(target.inboundRouting?.databaseId)) ||
-        (!source.managementEnabled && (env?.CLOUDFLARE_EMAIL_ROUTING_TOKEN || baseEnv?.CLOUDFLARE_EMAIL_ROUTING_TOKEN))) {
+        (!source.managementEnabled && (env?.CLOUDFLARE_EMAIL_ROUTING_TOKEN || baseEnv?.CLOUDFLARE_EMAIL_ROUTING_TOKEN ||
+          usesSharedRoutingCredential(env?.[cloudflareRoutingMode]?.text)))) {
       throw new Error('INBOUND_PREVIEW_DEPLOYMENT_CHANGED');
     }
   }
@@ -588,10 +599,13 @@ export async function verifyProductionWorkerDev(target: CloudflareTarget, projec
   return subdomain.enabled;
 }
 
-const catchAllCredentialNames = ['CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN', 'CLOUDFLARE_EMAIL_ROUTING_TOKEN'];
+const legacyRoutingSecrets = ['CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN', 'CLOUDFLARE_EMAIL_ROUTING_TOKEN'];
 
 function currentCatchAllCredential(bindings: WorkerBindingMetadata[]) {
-  const name = catchAllCredentialNames.find(key => bindings.some(binding => binding.name === key));
+  const shared = bindings.find(binding => binding.name === cloudflareRuntimeSecret);
+  const mode = bindings.find(binding => binding.name === cloudflareRoutingMode)?.text;
+  if (shared || mode !== undefined) return usesSharedRoutingCredential(mode) ? shared : undefined;
+  const name = legacyRoutingSecrets.find(key => bindings.some(binding => binding.name === key));
   return bindings.find(binding => binding.name === name);
 }
 
@@ -680,9 +694,13 @@ export async function assertProductionCatchAllRelease(
       throw new Error('INBOUND_PRODUCTION_PREVIEW_CATCH_ALL_CRON_CAPACITY');
     }
     const current = currentCatchAllCredential(version.bindings);
-    const candidate = catchAllCredentialNames.find(key => target.secrets?.includes(key));
+    const shared = target.secrets?.includes(cloudflareRuntimeSecret);
+    const mode = target.vars[cloudflareRoutingMode];
+    const candidate = shared || mode !== undefined
+      ? (shared && usesSharedRoutingCredential(mode) ? cloudflareRuntimeSecret : undefined)
+      : legacyRoutingSecrets.find(key => target.secrets?.includes(key));
     if (current?.type !== 'secret_text' || candidate !== current.name ||
-        catchAllCredentialNames.some(key => Object.hasOwn(target.vars, key))) {
+        [cloudflareRuntimeSecret, ...legacyRoutingSecrets].some(key => Object.hasOwn(target.vars, key))) {
       throw new Error('INBOUND_PRODUCTION_PREVIEW_CATCH_ALL_CREDENTIAL_CHANGED');
     }
   }

@@ -22,7 +22,9 @@ declare global {
     ACCESS_ALLOWED_SUBJECT?: string;
     ACCESS_OWNER_USER_ID?: string;
     RESEND_API_KEY?: string;
-    /** Read-only token preferred by scheduled and manual health refreshes. */
+    FLAREMAIL_CLOUDFLARE_API_TOKEN?: string;
+    FLAREMAIL_CLOUDFLARE_ROUTING_MODE?: string;
+    /** Legacy runtime secrets for existing deployments. */
     CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?: string;
     CLOUDFLARE_EMAIL_ROUTING_TOKEN?: string;
     CLOUDFLARE_ACCOUNT_ID?: string;

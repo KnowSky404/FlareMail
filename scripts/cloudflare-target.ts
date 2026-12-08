@@ -1,3 +1,4 @@
+import { cloudflareRoutingMode, cloudflareRuntimeSecret, usesSharedRoutingCredential } from '../src/lib/domain/cloudflare-credentials.ts';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +71,13 @@ export function parseCloudflareTarget(source: string): CloudflareTarget {
   if ((value.oauthKvId !== undefined && (typeof value.oauthKvId !== 'string' || !/^[a-f0-9]{32}$/u.test(value.oauthKvId))) ||
       Object.hasOwn(value.vars, 'OAUTH_KV') || value.secrets?.includes('OAUTH_KV')) {
     throw new Error('MCP_OAUTH_KV_CONFIGURATION_INVALID');
+  }
+  const routingMode = value.vars[cloudflareRoutingMode];
+  if (Object.hasOwn(value.vars, cloudflareRuntimeSecret) || value.secrets?.includes(cloudflareRoutingMode) ||
+      (routingMode !== undefined && routingMode !== 'off' && !usesSharedRoutingCredential(routingMode)) ||
+      (usesSharedRoutingCredential(routingMode) && (!value.secrets?.includes(cloudflareRuntimeSecret) ||
+        !/^[a-f0-9]{32}$/u.test(value.vars.CLOUDFLARE_ACCOUNT_ID?.trim() ?? '')))) {
+    throw new Error('CLOUDFLARE_RUNTIME_CREDENTIAL_CONFIGURATION_INVALID');
   }
   const { PRE_INBOUND_RECIPIENT, PRE_INBOUND_ENABLED } = value.vars;
   const pre = value.preInbound;

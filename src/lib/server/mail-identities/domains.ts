@@ -1,3 +1,4 @@
+import { emailRoutingAccountId, emailRoutingToken } from '$lib/server/cloudflare-credentials';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { CloudflareEmailRoutingClient, CloudflareEmailRoutingError } from '$lib/server/cloudflare-email-routing';
 import { getManagedMailDomain } from '$lib/server/db/mail-identities';
@@ -13,12 +14,12 @@ export function domainOnboardingConfiguration(env: CloudflareEnv) {
   if (hasWorkerMappingConflict(env, workerName)) return { workerName: null, available: false, canManageRouting: false };
   let workerConfigured = false;
   try {
-    workerConfigured = Boolean(workerName && normalizeEmailWorkerName(workerName) && /^[a-f0-9]{32}$/u.test(env.MAIL_IDENTITY_ACCOUNT_ID?.trim() ?? ''));
+    workerConfigured = Boolean(workerName && normalizeEmailWorkerName(workerName) && /^[a-f0-9]{32}$/u.test(emailRoutingAccountId(env) ?? ''));
   } catch { /* Invalid deployment config. */ }
   return {
     workerName: workerConfigured ? workerName : null,
-    available: workerConfigured && Boolean(env.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim()),
-    canManageRouting: Boolean(env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim())
+    available: workerConfigured && Boolean(emailRoutingToken(env)),
+    canManageRouting: Boolean(emailRoutingToken(env, 'write'))
   };
 }
 
@@ -41,8 +42,9 @@ export async function enrollMailDomain(
     if (error instanceof MailIdentityValidationError) throw new ApiError(400, 'MAIL_DOMAIN_INPUT_INVALID', '请输入有效的域名和 Cloudflare Zone ID。', undefined, undefined, false);
     throw error;
   }
+  const accountId = emailRoutingAccountId(env);
   const provider = client ?? new CloudflareEmailRoutingClient({
-    token: (env.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim())!,
+    token: emailRoutingToken(env)!,
     timeoutMs: 5_000
   });
   let zone;
@@ -58,7 +60,7 @@ export async function enrollMailDomain(
     throw new ApiError(502, 'MAIL_DOMAIN_ZONE_CHECK_FAILED', 'Cloudflare 返回的域名信息无效。');
   }
   if (zone.id !== zoneId || !(domainName === zoneName || domainName.endsWith('.' + zoneName)) ||
-    !zone.accountId || (env.MAIL_IDENTITY_ACCOUNT_ID?.trim() && zone.accountId !== env.MAIL_IDENTITY_ACCOUNT_ID.trim())) {
+    !zone.accountId || zone.accountId !== accountId) {
     throw new ApiError(409, 'MAIL_DOMAIN_ZONE_MISMATCH', '域名与此 Cloudflare Zone 或部署账号不匹配。', undefined, undefined, false);
   }
   // Never replace an existing mapping, including a row owned by another user.

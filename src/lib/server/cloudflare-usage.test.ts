@@ -3,6 +3,7 @@ import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { d1FreeLimits, d1StorageLimit, usageLevel } from '$lib/domain/cloudflare-usage';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
+import { emailRoutingAccountId, emailRoutingToken, usageApiToken } from './cloudflare-credentials';
 import { inferWorkersPlan, loadCloudflareUsage, readPlanMode, savePlanMode } from './cloudflare-usage';
 import { GET, PATCH } from '../../routes/api/workspace/cloudflare-usage/+server';
 
@@ -40,7 +41,7 @@ test('uses Workers subscriptions and ignores unrelated Paid entries', () => {
 });
 
 test('reads account and project analytics separately and omits secrets and resource identifiers', async () => {
-  const env = { ...bindings(), CLOUDFLARE_API_TOKEN: 'test-usage-secret', CLOUDFLARE_ACCOUNT_ID: accountId };
+  const env = { ...bindings(), FLAREMAIL_CLOUDFLARE_API_TOKEN: 'test-usage-secret', CLOUDFLARE_ACCOUNT_ID: accountId };
   const requests: string[] = [];
   const result = await loadCloudflareUsage(env, 'auto', now, async (url, init) => {
     expect(new URL(String(url)).origin).toBe('https://api.cloudflare.com');
@@ -82,6 +83,44 @@ test('supports manual Paid and local storage when the token lacks analytics perm
     plan: 'paid', analytics: 'unavailable', d1Bytes: 450_000_000, d1Account: null, d1Database: null,
     r2: { bytes: 4_000, partial: true, source: 'binding' }
   });
+});
+
+test('uses the shared token only for explicitly enabled Email Routing capabilities', () => {
+  const old = {
+    ...bindings(),
+    CLOUDFLARE_API_TOKEN: 'legacy-analytics',
+    CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN: 'legacy-read',
+    CLOUDFLARE_EMAIL_ROUTING_TOKEN: 'legacy-manage',
+    MAIL_IDENTITY_ACCOUNT_ID: 'b'.repeat(32),
+    CLOUDFLARE_ACCOUNT_ID: accountId
+  };
+  expect(usageApiToken(old)).toBe('legacy-analytics');
+  expect(emailRoutingToken(old)).toBe('legacy-read');
+  expect(emailRoutingToken(old, 'write')).toBe('legacy-manage');
+  expect(emailRoutingAccountId(old)).toBe(old.MAIL_IDENTITY_ACCOUNT_ID);
+
+  const shared = { ...old, FLAREMAIL_CLOUDFLARE_API_TOKEN: 'shared-token' };
+  expect(usageApiToken(shared)).toBe('shared-token');
+  expect(emailRoutingAccountId(shared)).toBe(accountId);
+  expect(emailRoutingToken(shared)).toBeUndefined();
+  expect(emailRoutingToken({ ...shared, FLAREMAIL_CLOUDFLARE_ROUTING_MODE: 'unknown' })).toBeUndefined();
+
+  const read = { ...shared, FLAREMAIL_CLOUDFLARE_ROUTING_MODE: 'read' };
+  expect(emailRoutingToken(read)).toBe('shared-token');
+  expect(emailRoutingToken(read, 'write')).toBeUndefined();
+  expect(emailRoutingToken({ ...old, FLAREMAIL_CLOUDFLARE_ROUTING_MODE: 'read' }, 'write')).toBeUndefined();
+  expect(emailRoutingToken({ ...read, FLAREMAIL_CLOUDFLARE_API_TOKEN: '' }, 'write')).toBeUndefined();
+
+  const manage = { ...shared, FLAREMAIL_CLOUDFLARE_ROUTING_MODE: 'manage' };
+  expect(emailRoutingToken(manage, 'write')).toBe('shared-token');
+  const preview = { ...manage, INBOUND_ROUTING_SCOPE: { environment: 'preview' as const, readOnly: true as const } };
+  expect(usageApiToken(preview)).toBe('shared-token');
+  expect(emailRoutingToken(preview)).toBeUndefined();
+  expect(emailRoutingToken(preview, 'write')).toBeUndefined();
+
+  const cutover = { ...manage, INBOUND_ROUTING_SCOPE: { environment: 'production' as const, readOnly: true as const } };
+  expect(emailRoutingToken(cutover)).toBe('shared-token');
+  expect(emailRoutingToken(cutover, 'write')).toBeUndefined();
 });
 
 test('validates Owner settings writes and preserves existing settings', async () => {

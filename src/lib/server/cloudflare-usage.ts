@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
+import { usageApiToken } from './cloudflare-credentials';
 import { cloudflarePlanModes, type CloudflarePlanMode, type CloudflareUsage, type D1RowUsage, type WorkersPlan } from '$lib/domain/cloudflare-usage';
 
 const planMode = z.enum(cloudflarePlanModes);
@@ -92,7 +93,7 @@ export async function loadCloudflareUsage(
   const day = checkedAt.slice(0, 10);
   const resetsAt = new Date(Date.parse(day) + 86_400_000).toISOString();
   const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
-  const token = env.CLOUDFLARE_API_TOKEN?.trim();
+  const token = usageApiToken(env);
   const configured = Boolean(token && accountId && /^[a-f0-9]{32}$/iu.test(accountId));
   const resources = env.CLOUDFLARE_USAGE_RESOURCES;
 

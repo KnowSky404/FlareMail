@@ -1,3 +1,4 @@
+import { emailRoutingToken } from '$lib/server/cloudflare-credentials';
 import { json } from '@sveltejs/kit';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { validateEnvironment } from '$lib/server/config/env';
@@ -136,7 +137,7 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
           catchAllTarget: domain.catch_all_target,
           cloudflare: {
             state: mailHealthState({
-              configured: Boolean(env?.CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN?.trim() || env?.CLOUDFLARE_EMAIL_ROUTING_TOKEN?.trim()),
+              configured: Boolean(emailRoutingToken(env)),
               checkedAt: domain.cloudflare_checked_at,
               leaseExpiresAt: domain.cloudflare_check_expires_at,
               errorCode: domain.cloudflare_error_code,

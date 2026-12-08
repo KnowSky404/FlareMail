@@ -122,13 +122,13 @@ scoped `CLOUDFLARE_API_TOKEN` in the process environment also works.
 
 下列流程适用于拥有独占邮件路由目标的环境。当前 `mail` 的验收使用上一节。
 
-获准写入身份记录后，管理员可配置 `MAIL_IDENTITY_WORKER_NAME` 和
-`MAIL_IDENTITY_ACCOUNT_ID`，并添加限于目标邮件 Zone 的 Cloudflare Token：
-
-- `CLOUDFLARE_EMAIL_ROUTING_READ_TOKEN`：Zone Read、Email Routing Rules Read。
-- `CLOUDFLARE_EMAIL_ROUTING_TOKEN`：创建/删除规则需要 Email Routing Rules Edit。
-  若不提供单独读取 Token，管理 Token 还需包含 Zone Read 和规则读取权限。
-- `RESEND_API_KEY`：发信与域名发信状态检查使用生产 Resend 账号所需的 Key。
+获准写入身份记录后，管理员可配置 `MAIL_IDENTITY_WORKER_NAME`、
+`CLOUDFLARE_ACCOUNT_ID` 和 `FLAREMAIL_CLOUDFLARE_ROUTING_MODE`。用量与邮件路由共用
+`FLAREMAIL_CLOUDFLARE_API_TOKEN` Worker Secret。模式 `read` 使用 Zone Read 和
+Email Routing Rules Read；模式 `manage` 使用 Zone Read 和 Email Routing Rules Edit。
+将域名权限限定在目标邮件 Zone。只读 `mail` PRE 使用 `off`，用量配置见
+[运行时 Token 最小权限](../DEPLOY.md#cloudflare-runtime-token-permissions)。
+发信及发信域名状态仍使用该环境的 `RESEND_API_KEY`。
 
 在 Cloudflare Dashboard 的对应 Preview 中配置和核对所需 secret 名称。当前全局 cf 的 Preview secret 能力以已安装帮助为准，不把父 Worker 的 secret 写入命令用于 Preview。Token 不写入 JSON target、命令参数或版本控制；密钥文件保持 `0600`，不要输出值。重新部署后检查实际绑定和读取能力。
 
