@@ -3592,6 +3592,7 @@
                     } : null}
                     status={profileStatus}
                     onSave={saveProfile}
+                    onOpenTrash={() => setSection('trash')}
                     onOpenDomains={() => setManagementView('domains')}
                     onOpenAddresses={() => setManagementView('addresses')}
                     onQuarantineRelease={(id) => {

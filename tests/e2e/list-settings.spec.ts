@@ -1762,3 +1762,46 @@ for (const recovery of ['refresh', 'reload', 'late'] as const) {
     }
   });
 }
+
+test('Cloudflare usage saves the Workers plan, warns on D1 and opens Trash', async ({ page }) => {
+  await login(page);
+  await selectSettings(page);
+  await page.getByRole('tab', { name: '诊断', exact: true }).click();
+
+  const panel = page.locator('#settings-cloudflare-usage');
+  const plan = panel.getByLabel('Workers 套餐');
+  await expect(plan).toHaveValue('auto');
+  await plan.selectOption('free');
+  await panel.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(plan).toBeEnabled();
+  await expect(panel.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(plan).toHaveValue('free');
+  await expect(panel.getByText(/500 MB/)).toBeVisible();
+
+  await page.route('**/api/workspace/cloudflare-usage', async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.data.d1Bytes = 450_000_000;
+    payload.data.d1Account = { reads: 4_000_000, writes: 90_000 };
+    payload.data.analytics = 'available';
+    payload.data.r2 = { bytes: 9_000_000_000, measuredAt: payload.data.checkedAt, partial: false, source: 'analytics' };
+    await route.fulfill({ response, json: payload });
+  });
+  await panel.getByRole('button', { name: '刷新用量', exact: true }).click();
+  await expect(panel.getByText(/80%.*接近上限/)).toBeVisible();
+  await expect(panel.getByText(/90%.*即将用完/)).toHaveCount(2);
+  await expect(panel.getByText(/暂缓批量清理/)).toBeVisible();
+  await expect(panel.getByText(/可能接近或超过 R2 Standard/)).toBeVisible();
+  await panel.getByRole('button', { name: '查看垃圾箱' }).click();
+  await expect(page).toHaveURL(/folder=trash/u);
+  await page.unroute('**/api/workspace/cloudflare-usage');
+
+  await selectSettings(page);
+  const diagnostics = page.getByRole('tab', { name: '诊断', exact: true });
+  if (await diagnostics.getAttribute('aria-selected') !== 'true') await diagnostics.click();
+  await plan.selectOption('auto');
+  await panel.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(plan).toBeEnabled();
+  await expect(panel.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+});

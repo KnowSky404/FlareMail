@@ -43,6 +43,8 @@ bun run audit:dependencies
 4. 生产从干净、已核对的 `origin/main` 提交构建。先获取标签，浅克隆须补齐历史。发布新稳定版本时，在核验的合入提交上创建 `v主版本.次版本.补丁版本` 标签。核对本地和 PRE 证据，推送获准的标签并等待该提交的 `Release CI gate` 通过。沿用产品版本时按同一生产清单核对适用的本地和 PRE 证据。
 5. 独立取得生产授权后运行 `bun run deploy`。生产脚本禁用资源自动预置。用 `/api/health` 检查存活，再以 Owner 检查 `/api/readiness?scope=system` 和构建版本。继续验收登录、邮箱、附件、权限及适用的邮件事件、定时任务和供应商链路。发布新稳定版本时，完成冒烟后再发布对应的 GitHub Release。
 
+如需在「设置 → 诊断 → Cloudflare 用量」查看账号统计，在部署目标的 `vars` 设置 `CLOUDFLARE_ACCOUNT_ID`，将环境中的 `CLOUDFLARE_API_TOKEN` 作为同名 Worker Secret 提供。用量统计需要 `Account Analytics Read`，自动识别 Workers 套餐需要 `Billing Read`。Token 仅授权当前部署账号。终端导出的 CLI 变量与 Worker 运行时绑定分别配置。
+
 Worker 回滚与 D1 恢复分别评估。选择兼容当前 schema 的 Worker，数据恢复前核对恢复点之后的写入并取得独立授权。启用单 Worker PRE 收信的环境要保留保留地址拒收保护，回滚时暂停 PRE 投递。进一步操作见 [运维与恢复](Maintenance-zh-CN)。
 
 Telegram 交互升级先确认所有 D1 消费者兼容迁移 0044，并准备可在 schema 44 上运行的通知回退版本。迁移后在设置更新 Webhook，再按需开启权限。仅使用独立测试 Bot 验收新的回调。[Telegram 升级](Integrations-zh-CN#已有部署升级)
