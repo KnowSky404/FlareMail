@@ -87,6 +87,30 @@ describe('release preflight', () => {
     expect(JSON.stringify(report)).not.toMatch(/CLOUDFLARE_API_TOKEN|RESEND_API_KEY|COOKIE|mail\.example\.com|@example\.com/iu);
   });
 
+  test('rejects real resources, populated secrets and compatibility drift in an example target', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'flaremail-public-targets-'));
+    try {
+      const paths = ['cloudflare.local.json', 'cloudflare.deploy.json.example', 'cloudflare.preview.json.example'];
+      for (const path of paths) await writeFile(join(root, path), await readFile(new URL('../' + path, import.meta.url)));
+      const path = join(root, 'cloudflare.preview.json.example');
+      const example = JSON.parse(await readFile(path, 'utf8'));
+      const mutations = [
+        { databaseId: '11111111-1111-4111-8111-111111111111' },
+        { bucket: 'example-active-bucket' },
+        { compatibilityFlags: [] },
+        { vars: { ...example.vars, RESEND_API_KEY: 'synthetic-unexpected-value' } },
+      ];
+      for (const change of mutations) {
+        await writeFile(path, JSON.stringify({ ...example, ...change }));
+        const report = await runPreflight({ projectRoot: root, runCommands: false, gitInspector: cleanGit });
+        expect(report.checks.find(({ category }) => category === 'config')).toMatchObject({ status: 'FAIL' });
+        expect(JSON.stringify(report)).not.toContain('synthetic-unexpected-value');
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test('fails a required command gate and keeps the human output classified', async () => {
     const report = await runPreflight({
       runCommands: true,

@@ -60,6 +60,10 @@ jobs:
           fi
           if [[ -n "$base" ]]; then
             git diff --check "$base" "$head"
+            if ! git diff --no-renames --diff-filter=DMT --name-status --exit-code "$base" "$head" -- migrations/ routing-migrations/; then
+              printf '%s\n' 'Published migrations are immutable. Add a new migration instead.'
+              exit 1
+            fi
           fi
 
   unit:
