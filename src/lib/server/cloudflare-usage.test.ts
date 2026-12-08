@@ -45,6 +45,7 @@ test('reads account and project analytics separately and omits secrets and resou
   const requests: string[] = [];
   const result = await loadCloudflareUsage(env, 'auto', now, async (url, init) => {
     expect(new URL(String(url)).origin).toBe('https://api.cloudflare.com');
+    expect(init?.redirect).toBe('manual');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-usage-secret');
     if (!init?.body) return Response.json({ success: true, result: [] });
     const { query, variables } = JSON.parse(String(init.body));
@@ -69,6 +70,22 @@ test('reads account and project analytics separately and omits secrets and resou
     r2: { bytes: 9_000_000_000, partial: false, source: 'analytics' }
   });
   expect(JSON.stringify(result)).not.toMatch(/test-usage-secret|project-database|project-bucket/);
+});
+
+test('rejects provider redirects without forwarding the token or trusting their bodies', async () => {
+  const env = { ...bindings(), FLAREMAIL_CLOUDFLARE_API_TOKEN: 'test', CLOUDFLARE_ACCOUNT_ID: accountId };
+  const urls: string[] = [];
+  const result = await loadCloudflareUsage(env, 'auto', now, async (url, init) => {
+    urls.push(url);
+    expect(init.redirect).toBe('manual');
+    return new Response(JSON.stringify({ success: true, result: [] }), {
+      status: 302,
+      headers: { location: 'https://other.example.test/' }
+    });
+  });
+  expect(urls).toHaveLength(3);
+  expect(urls.every((url) => new URL(url).origin === 'https://api.cloudflare.com')).toBe(true);
+  expect(result).toMatchObject({ plan: null, analytics: 'unavailable', d1Account: null, r2: { source: 'binding' } });
 });
 
 test('supports manual Paid and local storage when the token lacks analytics permissions', async () => {

@@ -103,7 +103,8 @@ export async function loadCloudflareUsage(
       method: body ? 'POST' : 'GET',
       headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      redirect: 'error',
+      // Workers' native fetch supports manual redirects; the status check rejects them.
+      redirect: 'manual',
       signal: AbortSignal.timeout(5_000)
     });
     if (!response.ok) {
