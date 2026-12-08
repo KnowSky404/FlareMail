@@ -12,6 +12,8 @@ Worker 的 `preview` 和 `production` 构建模式关闭 source map。核对 PRE
 
 ## 默认验收顺序
 
+下一次授权的常规 PRE 发布按 [变量清理清单](PRODUCTION_CHECKLIST.md#next-release-worker-variable-cleanup) 复核拟删除项、Previews Base 和上线后的实际绑定。共享收信预检要求自动回复、入站邮件通知及 Telegram 三项开关显式为 `false`。
+
 按 [研发工作流](./WORKFLOW.md) 在当前候选通过适用的本地检查和必要审查、且阻断项已处理后做正式验收。提前的远程调试需有理由及授权，单独记录。共享 `mail` 发布和验收串行进行，确认当前无其他候选占用。操作者记录占用起止，在业务测试前后重新核对运行中的部署 ID、SHA、代码树和构建输入。
 
 1. 在独立 worktree 从最新 `origin/main` 开发，完成[受影响范围的本地验证](./DEVELOPMENT.md#verify-changes)和 `bun run deploy:dry-run`，创建干净原子提交。

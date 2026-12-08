@@ -33,6 +33,8 @@ bun run audit:dependencies
 
 ## 迁移、PRE 与生产
 
+维护本项目时，下一次授权的常规发布见 [变量清理清单](Production-Checklist#next-release-worker-variable-cleanup)。生产和 PRE 分别核对活动变量、候选默认值、绑定与回滚条件。两边共用九项默认变量的删除清单，生产另有三项。PRE 在共享收信预检中仍须显式关闭自动回复、入站邮件通知和 Telegram。
+
 正式 PRE 和生产构建均关闭 Worker source map。上传前核对轻量产物只包含编译后的 Worker 模块、运行所需的静态资产和部署元数据，排除未编译仓库源码、源码归档及独立或内联的 source map。按各环境现有授权和预检流程发布。
 
 1. 以 `migrations/` 的追加顺序为准。评估当前 Worker、新 Worker 和目标 schema 的兼容性，核对 D1 UUID、待应用迁移及恢复点。获准后才运行 `bun run db:migrate:remote`。迁移命令可加 `-- --dry-run` 预检。

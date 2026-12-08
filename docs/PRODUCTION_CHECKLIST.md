@@ -143,6 +143,94 @@ Use global cf and the native build/target workflow in [DEPLOY.md](../DEPLOY.md).
 - [ ] Browser mutations are same-origin on every intended Worker hostname;
   cross-origin and missing-`Origin` mutations are rejected.
 
+## Next release worker variable cleanup
+
+Pending for the next authorized routine release of this project. The baseline
+was checked against the active production Worker version and the latest native
+`mail` PRE deployment, including Previews Base. The table shows public code
+defaults confirmed on both deployments. Recheck the equality on the active
+versions and the chosen release revision before using this list. Apply the
+checks independently to each environment.
+
+### Omit from both targets (nine variables in each environment)
+
+| Variable | Verified value and reason for omission |
+| --- | --- |
+| `RESEND_API_BASE_URL` | `https://api.resend.com`. The [Resend gateway](../src/lib/server/outbound/gateway.ts) selects this official origin when the variable is absent. |
+| `ALLOW_FAKE_SERVICES` | `false`. The [runtime parser](../src/lib/server/config/env.ts) defaults to false. Verify the Resend provider remains selected and there is no enabled legacy fake-service flag. |
+| `AI_ENABLED` | `false`. Both the [server AI config](../src/lib/server/ai/config.ts) and [legacy settings fallback](../src/lib/server/ai/legacy-settings.ts) default to false. Preserve the existing Owner settings and `AI_SETTINGS_KEY`. |
+| `OUTBOUND_FROM_NAME` | `FlareMail`. The [system sender](../src/lib/server/outbound/system.ts) uses that name by default. Workspace identities supply their own sender information. |
+| `AUTO_REPLY_SUBJECT_PREFIX` | `Re:`. The [system auto-reply](../src/lib/server/outbound/system.ts) uses this prefix by default if automatic replies are enabled later. |
+| `INBOUND_MAX_RAW_BYTES` | `26214400` (25 MiB). This is the [Worker's default raw-message limit](../src/lib/server/email.ts). |
+| `INBOUND_MAX_ATTACHMENT_COUNT` | `50`. This is the [Worker's default attachment count limit](../src/lib/server/email.ts). |
+| `INBOUND_MAX_ATTACHMENT_BYTES` | `15728640` (15 MiB). This is the [Worker's default per-attachment limit](../src/lib/server/email.ts). |
+| `INBOUND_MAX_ATTACHMENT_TOTAL_BYTES` | `25165824` (24 MiB). This is the [Worker's default combined attachment limit](../src/lib/server/email.ts). |
+
+### Production only (three more variables)
+
+| Variable | Verified value and reason for omission |
+| --- | --- |
+| `TELEGRAM_TIMEOUT_MS` | `5000`. [Telegram config](../src/lib/server/telegram/config.ts) defaults to 5 seconds. Keep the production Telegram enable flag and Bot credentials. The native PRE deployment already omits the timeout. |
+| `AUTO_REPLY_ENABLED` | `false`. The [runtime parser and auto-reply handler](../src/lib/server/outbound/system.ts) default to off. |
+| `INBOUND_NOTIFICATION_ENABLED` | `false`. The [runtime parser and email notification handler](../src/lib/server/outbound/system.ts) default to off. |
+
+For PRE, keep `AUTO_REPLY_ENABLED=false`, `INBOUND_NOTIFICATION_ENABLED=false`
+and `TELEGRAM_ENABLED=false` explicitly in the target. The
+[shared-inbound PRE release guard](../scripts/shared-inbound-preview.ts)
+requires all three strings. Preserve intentional overrides such as
+`NOTIFICATION_SUBJECT_PREFIX`, existing sender and reply text, and all
+functional routing, provider, authentication, storage and Secret bindings.
+
+### Verification and recovery
+
+- [ ] **Before editing private targets.** Read the active production version
+  bindings and the latest native `mail` PRE bindings, including Previews Base.
+  Compare each candidate's type and value with the table and the selected
+  revision's fallback. Keep a protected copy of both private targets and
+  record the prior deployment/version pointers. Record only variable names and
+  equality results in shared evidence. Skip any key that drifted or needs an
+  explicit operator override.
+- [ ] **Candidate.** Remove the verified keys only from the respective private
+  targets' `vars`. Compare the remaining maps with the reviewed active bindings,
+  accounting for the intended `APP_VERSION`. Verify that Previews Base cannot
+  reintroduce an omitted key. Diff the candidate's Secret names, D1/R2, OAuth
+  KV, routing bindings, Cron and observability against the baseline. Regenerate
+  the applicable private release receipts and target hashes from the edited
+  targets. Run the public-target `bun run deploy:dry-run` for packaging and use
+  isolated D1/R2, synthetic mail, and mocked providers to compare fallback and
+  explicit values for inbound limits, Resend origin, system sender and reply
+  prefix, disabled automatic mail and legacy AI, and the Telegram timeout. The
+  public dry-run validates the package, so use the private target diff and the
+  deployed binding inventories to verify omission.
+- [ ] **PRE first.** Follow the [native PRE workflow](PREVIEW.md#默认验收顺序).
+  Re-read the active PRE binding names and confirm that the nine keys are
+  absent, the required switches are explicit, storage and read-only routing
+  match the baseline, and the production deployment pointer is unchanged.
+  Check liveness, Owner login, default `/api/readiness`, and read an already-read
+  message and attachment. Use system readiness only when the PRE has its own
+  required Resend secrets. The production `email()` handler delivers shared
+  inbound mail into PRE storage and takes its inbound limits from production.
+  PRE HTTP checks cover the application and bindings. Verify SMTP limits in the
+  isolated handler and the separately authorized production smoke.
+- [ ] **Production.** Apply removals during the shared-inbound routine
+  `maintain` release. The pause, resume and activation guards require exact
+  active configuration parity. If a release is performing one of those
+  operations, defer cleanup to a routine release. After the authorized upload,
+  confirm the intended version serves 100% of production traffic and the
+  twelve names are absent. Check `/api/health` and Owner
+  `/api/readiness?scope=system`, including the expected build label. Follow the
+  [production smoke](#production-smoke) for authorized send/receive and signed
+  Resend delivery. Check the enabled Telegram path and Cron under the normal
+  smoke authorization. Confirm that automatic replies and notification mail
+  stay off. Use isolated fixtures for size-limit rejection tests.
+- [ ] **Recovery.** If either environment differs from the approved binding
+  diff or behavior, stop before advancing the release. Restore the affected
+  environment's saved target values in an authorized release or use its
+  reviewed compatible recovery version. Rebuild the shared-inbound receipts
+  against current deployment pointers and use the
+  [rollback checklist](#rollback-readiness-and-incident-recovery) for production.
+  This cleanup changes Worker variables only and requires no D1 restore.
+
 ## Browser authentication smoke
 
 - [ ] In a dedicated browser session, confirm same-origin `/api` requests carry
