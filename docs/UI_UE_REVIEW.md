@@ -26,7 +26,7 @@
 
 API、D1 schema/migrations、环境变量、绑定和依赖均未变化。本轮仅完成隔离本地/mock 验证；未执行 push、PR、CI、PRE、生产发布、远程迁移或真实供应商变更，未验证真实邮件投递、实体 Safari、人工屏幕阅读器、真实软键盘或手动浏览器缩放。
 
-详细的旧操作盘点、列/菜单/Dialog 状态、URL 与同步边界、文案 key 及逐项证据清单见 [邮件资源表格管理 Spec](./specs/mail-resource-management.md)。下方既有记录保留原日期、提交和结论，不改写为本轮证据。
+详细的旧操作盘点、列/菜单/Dialog 状态、URL 与同步边界、文案 key 及逐项证据清单见 [邮件资源表格管理 Spec](https://github.com/KnowSky404/FlareMail/blob/382f50eccaeb539ebd532f813e52f96aac003141/docs/specs/mail-resource-management.md)。下方既有记录保留原日期、提交和结论，不改写为本轮证据。
 
 ## 现状与问题
 

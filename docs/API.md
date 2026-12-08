@@ -128,8 +128,8 @@ browser view cache is in memory and is cleared on logout/authentication expiry.
 Authenticated requests on these paths expose available phase durations and
 `total` through `Server-Timing`; timing logs omit mail identifiers and content.
 
-See the [navigation and read-state spec](./specs/mailbox-navigation-and-read-state.md)
-for cache keys, failure behavior, regression cases and verification boundaries.
+See the [mailbox controller tests](../src/lib/client/mailbox-controller.test.ts) and
+[navigation browser tests](../tests/e2e/navigation-attention.ts) for timing and regression cases.
 
 ## Blocked senders and quarantine
 
@@ -866,7 +866,7 @@ The endpoint uses the same authentication, CSRF, inbox eligibility, Provider rou
 
 ### Owner AI settings
 
-`GET /api/workspace/ai/settings/providers` lists the sanitized provider settings. `PATCH` at the same path accepts one revision-checked action. Use `save-settings` for the AI enablement, language, classification, default provider and `default-only` or `round-robin` strategy. Use `save-provider` for an individual provider configuration, with an optional new or cleared key. Use `delete-provider` with a provider ID to remove it. Both methods return the updated public settings view. See [the configuration contract](specs/settings-reader-provider-routing.md#ai-配置与路由) for shapes.
+`GET /api/workspace/ai/settings/providers` lists the sanitized provider settings. `PATCH` at the same path accepts one revision-checked action. Use `save-settings` for the AI enablement, language, classification, default provider and `default-only` or `round-robin` strategy. Use `save-provider` for an individual provider configuration, with an optional new or cleared key. Use `delete-provider` with a provider ID to remove it. Both methods return the updated public settings view. See [the provider settings implementation](../src/lib/server/ai/provider-settings.ts) for shapes.
 
 The compatibility endpoint can still read the default provider. Legacy single-provider writes cannot replace multi-provider settings.
 
