@@ -14,6 +14,7 @@
 
   let {
     category,
+    identityFilterActive = false,
     fullWidth = false,
     pending = false,
     onArchive,
@@ -49,6 +50,7 @@
     onToggleSelect
   }: {
     category?: InboxCategoryFilter;
+    identityFilterActive?: boolean;
     fullWidth?: boolean;
     pending?: boolean;
     onArchive?: (message: MailMessage) => void | Promise<void>;
@@ -119,7 +121,8 @@
     return threads.map((value) => ({ kind: 'thread', value }));
   });
 
-  const isFiltered = $derived(Boolean(query.trim()) || filter !== 'all');
+  const filterActive = $derived(filter !== 'all' || identityFilterActive || (category ?? 'all') !== 'all');
+  const isFiltered = $derived(Boolean(query.trim()) || filterActive);
   const emptyTitle = $derived(isFiltered ? t('mail.noMatch') : t('mail.empty', { section: sectionLabels[activeSection] }));
   const emptyDescription = $derived(
     isFiltered
@@ -185,7 +188,7 @@
       title={emptyTitle}
       description={emptyDescription}
       searchActive={Boolean(query.trim())}
-      filterActive={filter !== 'all'}
+      {filterActive}
       onClear={onClearFilters || (() => { onQueryChange?.(''); onFilterChange?.('all'); })}
       onRefresh={isFiltered ? undefined : onRefresh}
     />

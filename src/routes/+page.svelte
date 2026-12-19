@@ -3805,6 +3805,7 @@
                   {/if}
                   <MessageList
                     category={activeSection === 'inbox' ? inboxCategory : undefined}
+                    identityFilterActive={activeSection !== 'trash' && mailIdentityFilter !== null}
                     fullWidth={readingLayout === 'list' && desktopWorkspace.current}
                     {pending}
                     onArchive={activeSection !== 'trash' ? handleRowArchive : undefined}

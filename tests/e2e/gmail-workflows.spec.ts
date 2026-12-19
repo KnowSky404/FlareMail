@@ -225,6 +225,20 @@ test('keeps category navigation in one horizontal accessible tab strip', async (
   await assertNoConsoleErrors(consoleErrors);
 });
 
+for (const scope of ['category=promotions', `identity=address%3A${supportAddressId}`] as const) {
+  test(`offers a reset for an empty inbox filtered only by ${scope.split('=')[0]}`, async ({ page, consoleErrors }) => {
+    await login(page);
+    await page.goto(`/?folder=inbox&${scope}`);
+    const panel = page.getByRole('tabpanel');
+    await expect(panel.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
+    await panel.getByRole('button', { name: '清除搜索和筛选' }).click();
+    await expect(page).not.toHaveURL(/category=|identity=/u);
+    await expect(page.getByRole('tab', { name: '全部', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(row(page, 'E2E Inbox Welcome')).toBeVisible();
+    await assertNoConsoleErrors(consoleErrors);
+  });
+}
+
 test('loads categories from the server and preserves deep links, history, pagination, and reset', async ({ page, consoleErrors }) => {
   test.setTimeout(75_000);
   await login(page);
