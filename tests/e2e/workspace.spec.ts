@@ -23,6 +23,30 @@ test.beforeEach(async ({ page }) => {
 });
 
 
+test('preserves browser shortcuts on inbox category tabs', async ({ page, consoleErrors }) => {
+  await login(page);
+  const tabs = page.getByRole('tablist', { name: '收件箱分类' });
+  const all = tabs.getByRole('tab', { name: '全部', exact: true });
+  await all.focus();
+  await all.press('Control+End');
+  await expect(all).toBeFocused();
+  await expect(all).toHaveAttribute('aria-selected', 'true');
+
+  const allowed = await all.evaluate((tab) => tab.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true
+  })));
+  expect(allowed).toBe(true);
+  await expect(all).toBeFocused();
+  await expect(page).not.toHaveURL(/category=/u);
+
+  await all.press('ArrowRight');
+  const primary = tabs.getByRole('tab', { name: '主要往来', exact: true });
+  await expect(primary).toBeFocused();
+  await expect(primary).toHaveAttribute('aria-selected', 'true');
+  await expect(page).toHaveURL(/category=primary/u);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test('shows icon guidance on pointer and keyboard focus', async ({ page, consoleErrors }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'Desktop toolbar exposes the icon-first refresh control.');
   await login(page);
