@@ -38,8 +38,8 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 - Use the text and code-document icons on the reading toolbar to switch between Plain text and Safe HTML. Hover or focus either icon to see its name. Use Display options to control remote images.
 - When mail AI is enabled, open **Mail AI → Translation** in an inbox message. Choose a target language, then select **Translate body** and confirm the provider disclosure. The AI translation appears above the original. [AI guide](./AI.md#translate-a-message--翻译邮件)
 - Select **Unsubscribe** beside the sender on eligible inbound mail. For newly received mail with verified one-click headers, confirm to send a request from your browser. The sender can see your IP address. A sender may process the request without letting your browser read the response. In that case, FlareMail shows that the result is unconfirmed. Older messages and messages without verified one-click headers can still offer the sender’s HTTPS unsubscribe page.
-- Inbox tabs include **All**, **Primary**, **Promotions**, **Social**, **Updates**, and **Forums**. Automatic categories use local sender/subject matching. Select messages to change their category or reset automatic classification.
-- Filter by domain/address, search, or change pages. The selected identity applies to messages, drafts, counts, and search results.
+- Inbox tabs include **All**, **Correspondence**, **Transactions**, **Account security**, **Service notifications**, **Subscriptions**, and **Promotions**. Automatic categories use local sender/subject matching. Select messages to change their category or reset automatic classification.
+- Filter by domain/address, search, or change pages. The selected identity applies to messages, drafts, counts, and search results. If no messages match, select **Clear search and filters** to show all categories and identities in the current folder.
 - Opening received mail marks it read, including the reading pane and direct links.
   Marking it unread while reading keeps it unread until you close and reopen it.
   The Inbox badge shows unread received mail in the selected domain/address,
