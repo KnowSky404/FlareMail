@@ -1003,6 +1003,63 @@ returns `searchTotal` and `searchHitFields`; each result can include a bounded
 `searchSnippet` whose private-use delimiters are rendered as text highlights,
 never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 
+### Active search proofs v1
+
+`GET /api/workspace/mailbox/search?folder=sent&query=subject%3Ainvoice`
+is an opt-in metadata page for clients that need to open a specific current
+search result. Existing mailbox search and cursor contracts remain available.
+
+- Require one explicit `folder` (inbox, sent or drafts) and a nonempty
+  `query` of at most 200 UTF-16 units without surrounding whitespace.
+  Encode a literal plus as `%2B`. Use the search language above except for
+  `is:trash` and `is:archived`, including quoted and escaped forms.
+  Optional criteria are the existing `filter`, canonical `category`,
+  `identity` and Sent `status`. Reject duplicate, empty or unknown parameters.
+- Only active, unarchived records with an exact current managed address and
+  enabled domain belonging to the Owner qualify. The stored mailbox and FTS
+  address must match that identity. For inbound mail use the stored envelope
+  and managed recipient mapping. For workspace Inbox use the recipient, and
+  for Sent and Drafts use the sender. Exclude deleted and quarantined mail.
+  Attachment predicates check only ready files on that exact typed relation.
+  Unmapped history can still appear in the original mailbox.
+- Page parameters are `limit` (1–100, default 40) and optional `cursor`.
+  The v3 cursor has a separate signing scope. Do not exchange cursors with
+  the original mailbox. `data.page` returns `version: 1`, `folder`, `query`,
+  `filter`, `category`, `identityFilter`, `deliveryStatus`, `limit`, `messages`,
+  `hasMore` and `nextCursor`. This page omits totals, snippets, recipients,
+  provider details and message bodies.
+- Each row has `ownerUserId`, public `id`, `entityKind`, `folder`, `domainId`,
+  `addressId`, `status: "active"`, `subject`, `sentAt` (draft update time for
+  drafts), `read`, `starred`, `deliveryStatus`, opaque `revision`, `expiresAt`
+  (Unix seconds) and a 102-character `proof`. The session HMAC binds the
+  exact effective criteria, typed identity, revision and expiry. The
+  revision covers the indexed generation, displayed fields, parent state,
+  address, domain and body pointer and digest. Proofs last at most five
+  minutes, capped by the issuing session. Keep queries, cursors and proofs
+  out of logs. Store proofs only with the current in-memory selection.
+
+On explicit opening, GET `/api/workspace/mailbox/search/body` with the same
+criteria and exact `id`, `entityKind`, `domainId` and `addressId` from that
+row. Omit `limit` and `cursor`. Send the original proof only in
+`X-Search-Proof`. The ordinary typed body route rejects this header.
+Compare the returned `data.version`, Owner, typed identity, active status,
+revision and expiry against the selection before showing `body`.
+`bodyState` is `text` or `empty`. Discard late replies after a selection,
+search or session change.
+
+The server authenticates the proof, reruns the original search restricted to
+one typed row, verifies any canonical body object and checks the result again
+after object I/O. It checks session currency before returning. This proves
+membership at the observed read, without freezing the mailbox or page
+position. A repeated read must still pass all checks. The proof grants no
+write, attachment access or delivery action. The routes never mark mail read.
+
+Malformed or mismatched requests return 400, unavailable sessions 401,
+unknown identity filters on page requests 404, and expired, changed,
+incomplete or inaccessible selections 409. Storage failures may return
+503. Stop on failure and require a fresh search and selection. Never
+automatically retry with another kind or a weaker URL.
+
 ## Delivery attention
 
 - `GET /api/workspace/attention/summary` returns `{ pendingCount, snapshot: { version, asOf } }`.

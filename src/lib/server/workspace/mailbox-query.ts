@@ -98,7 +98,7 @@ function invalidCursor() {
 }
 
 // D1 compares the stored text. Only expand whole seconds for calendar validation.
-function cursorTimestamp(value: unknown): string {
+export function cursorTimestamp(value: unknown): string {
   if (typeof value !== 'string' || value.length > 27) throw invalidCursor();
   const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)
     ? value.slice(0, -1) + '.000Z'
@@ -164,6 +164,12 @@ export function decodeMailboxCursor(
   }
 }
 
+export function verifyMailboxCursor(query: MailboxQuery, binding: CursorBinding) {
+  if (!query.cursor) return;
+  const expected = cursorMac(binding, cursorPayload(query, query.cursor));
+  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(query.cursor.mac))) throw invalidCursor();
+}
+
 /** Use the existing active-session capability, only when consuming or issuing a cursor. */
 export async function mailboxPager(db: D1Database, workspace: WorkspaceContext, query: MailboxQuery) {
   async function getBinding() {
@@ -172,10 +178,7 @@ export async function mailboxPager(db: D1Database, workspace: WorkspaceContext, 
     return { userId: workspace.userId, sessionId: workspace.id, tokenHash: session.token_hash };
   }
   const binding = query.cursor ? await getBinding() : null;
-  if (query.cursor && binding) {
-    const expected = cursorMac(binding, cursorPayload(query, query.cursor));
-    if (!timingSafeEqual(Buffer.from(expected), Buffer.from(query.cursor.mac))) throw invalidCursor();
-  }
+  if (binding) verifyMailboxCursor(query, binding);
   return async (position: MailboxPosition) =>
     encodeMailboxCursor({ ...query, ...position }, binding ?? await getBinding());
 }

@@ -7,6 +7,7 @@ import { parseMailRead, readMailBody } from '$lib/server/workspace/mail-read';
 
 export const GET: RequestHandler = withApiHandler(async (event) => {
   const session = await requireWorkspaceMailboxSession(event);
+  if (event.request.headers.has('x-search-proof')) throw new ApiError(400, 'INVALID_ACTIVE_SEARCH', '请使用搜索正文接口。');
   const env = getRequestEnv(event);
   if (!env?.DB) throw new ApiError(503, 'BODY_STORAGE_UNAVAILABLE', '正文存储服务暂不可用。');
   const id = requirePathParam(event, 'id');

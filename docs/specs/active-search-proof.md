@@ -1,0 +1,10 @@
+# Active search proof v1
+
+Batch 3 follows the v3 cursor and typed body reader. The current mailbox can include trash and archive searches. Keep that API intact. A new opt-in reader must establish that a particular managed result is still current for its original active search. It cannot mark mail read, restore, edit, send, authorize attachment access or silently replay another lookup.
+
+## Acceptance
+
+- Provide an authenticated, bounded results page for a nonempty query in one explicit Inbox, Sent or Drafts folder. Match the existing parsed FTS, metadata and filter language. Reject archived or trash scopes including quoted and escaped operators. Require the current singleton Owner, active session, enabled owned domain, exact active owned address, matching stored address and typed active entity. Unmapped mail stays on existing paths. Keep canonical Unicode, mixed-source ties and separate signed pagination.
+- Use a domain-separated session HMAC over the exact effective query, Owner, session, actual kind, public ID, folder, domain, address, revision and expiry. Five minutes maximum, capped at session expiry. No token in URLs or logs. The revision covers the FTS document generation, parent state and timestamps, displayed metadata, identity and canonical body pointer and digest. Search triggers replace the document on inline text changes, including same-time edits.
+- Explicitly request one plain-text body with the original criteria, typed identity and proof. Authenticate the proof before any message lookup. Reapply the same search SQL to that exact row. Recheck after R2 I/O and verify session currency before responding. Missing or changed matches refuse disclosure. Never infer type from a bare ID, substitute another source or return a projection for an invalid object.
+- Exercise the actual local Worker and synthetic D1/R2, including filters, duplicate IDs, pagination, expiry, tampering, owner and session changes, identity drift, deleted or quarantined rows and concurrent edits. No release, deployment, auth or schema changes. Rollback removes both routes. Clients must stop if proof validation is unavailable.
