@@ -65,7 +65,7 @@ function scope(query: CollectionQuery) {
 async function signer(env: CloudflareEnv, workspace: WorkspaceContext, query: CollectionQuery) {
   const secret = env.SEARCH_PROOF_SIGNING_KEY;
   if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/u.test(secret) || /^(..)(?:\1){31}$/u.test(secret)
-    || !await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=46").first()) {
+    || !await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (46,47)").first()) {
     throw new ApiError(503, 'COLLECTION_PROOF_UNAVAILABLE', '当前版本暂不支持集合详情。', undefined, undefined, false);
   }
   const session = await currentSearchSession(env.DB, workspace.id);

@@ -685,7 +685,8 @@ describe('versioned D1 migrations', () => {
       '0043_mcp_integration.sql',
       '0044_telegram_interactive_mail.sql',
       '0045_draft_text_operations.sql',
-      '0046_trash_restore.sql'
+      '0046_trash_restore.sql',
+      '0047_typed_organization.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1100,4 +1101,29 @@ test('0046 backfills historical Trash and rotates null-ID state generations acro
   expect(revision()).not.toBe(before);
   expect(database.query('SELECT bcc_json,length(trash_revision) AS n FROM workspace_drafts').get()).toEqual({ bcc_json: '[opaque', n: 32 });
   expect(database.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 46 });
+});
+
+test('0047 preserves links and identity write counts while detecting same-time label and link ABA', () => {
+  using db = createDatabase();
+  applyMigrationsThrough(db,'0046_trash_restore.sql');
+  db.exec(`INSERT INTO workspace_users(id,name,role) VALUES('owner','Ada','owner');
+    INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+      VALUES('zone','owner','example.test','zone','worker');
+    INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,display_name)
+      VALUES('addr','owner','zone','ada@example.test','ada','Ada');
+    INSERT INTO mail_labels VALUES('a','owner','A','a','now','now');
+    INSERT INTO mail_message_labels VALUES('owner','a','draft','d','now')`);
+  db.exec(readFileSync(join(migrationsDirectory,'0047_typed_organization.sql'),'utf8'));
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 47 });
+  expect(tableCount(db,'mail_message_labels')).toBe(1);
+  db.exec(`UPDATE mail_labels SET name='B',name_key='b'; UPDATE mail_labels SET name='A',name_key='a';
+    DELETE FROM mail_message_labels; INSERT INTO mail_message_labels VALUES('owner','a','draft','d','now')`);
+  expect(db.query('SELECT catalog FROM workspace_organization_clock').get()).toEqual({ catalog: 4 });
+  const total = () => db.query<{n:number},[]>('SELECT total_changes() AS n').get()!.n;
+  for (const sql of ["UPDATE mail_addresses SET routing_state='active' WHERE id='addr'",
+    "UPDATE mail_domains SET enabled=0 WHERE id='zone'"]) {
+    const before = total();
+    db.exec(sql);
+    expect(total()-before).toBe(1);
+  }
 });

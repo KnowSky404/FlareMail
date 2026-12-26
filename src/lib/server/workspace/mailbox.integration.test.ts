@@ -1,3 +1,4 @@
+import { lookupOrganization, organize, previewOrganization } from './organization';
 import { randomBytes } from 'node:crypto';
 import { hashSessionToken } from '$lib/server/auth/token';
 import { collectionDetail, collectionPage } from './collection-detail';
@@ -2207,4 +2208,226 @@ describe('read-only collection proof v1', () => {
       mode = 'race';
       await expect(detail(label,item)).rejects.toMatchObject({ status: 409 });
     });
+});
+
+describe('typed organization v1', () => {
+  const actor = { id: 'session-1', userId: 'user-1', tokenHash: 'synthetic-hash' };
+  const ownerUserId = actor.userId;
+  const bytes = (value: unknown) => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value));
+  const op = (offset = 0) => (Math.floor(Date.now()/1000)+offset)+'.'+crypto.randomUUID();
+  const target = (entityKind: string, id: string, folder: string) =>
+    ({ entityKind, id, folder, addressId: 'addr', domainId: 'zone' });
+  const message = target('message','inbox-z','inbox');
+  const inbound = target('inbound','email:incoming-1','inbox');
+  const draft = target('draft','draft-1','drafts');
+  const sent = target('message','sent-1','sent');
+
+  function setup() {
+    const { env: { DB }, database } = fixture();
+    database.exec(`INSERT INTO workspace_schema_metadata VALUES('flaremail',47,'now');
+      INSERT INTO workspace_users(id,name,role) VALUES('user-1','Ada','owner'),('other','Other','owner');
+      INSERT INTO workspace_owner VALUES(1,'user-1');
+      INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+        VALUES('zone','user-1','example.test','zone','worker');
+      INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,display_name,receive_enabled,send_enabled,routing_state)
+        VALUES('addr','user-1','zone','ada@example.test','ada','Ada',1,1,'active');
+      INSERT INTO mail_labels VALUES('work','user-1','项目','项目','then','then'),
+        ('other','user-1','Other','other','then','then'),('private','other','Other','other','then','then');
+      UPDATE workspace_messages SET recipient_address_id='addr',direction='inbound' WHERE folder='inbox';
+      UPDATE workspace_messages SET sender_address_id='addr' WHERE folder='sent';
+      UPDATE email_messages SET mail_address_id='addr',mail_domain_id='zone',recipient_status='managed';
+      UPDATE workspace_drafts SET sender_address_id='addr',from_email='ada@example.test',bcc_json='[private-bcc]'`);
+    const preview = (targets?: typeof draft[]) => previewOrganization(DB,actor,targets ? bytes({ ownerUserId,targets }) : undefined);
+    const command = async (action: string, targets?: typeof draft[], name: string|null=null) => {
+      const result = await preview(targets);
+      const label = action.endsWith('Label') ? result.labels.find(l => l.id === 'work') : null;
+      return { ownerUserId, action, operationId: op(), labelId: label?.id ?? null, labelRevision: label?.revision ?? null,
+        name, targets: result.items.map(({ entityKind,id,folder,addressId,domainId,revision }) =>
+          ({ entityKind,id,folder,addressId,domainId,revision })) };
+    };
+    const count = (table: string) => database.query('SELECT count(*) AS n FROM '+table).get();
+    const post = (input: unknown) => organize(DB,actor,bytes(input));
+    return { DB,database,preview,command,post,count,db: DB as unknown as TestD1 };
+  }
+
+  test('applies exact typed links to three colliding raw IDs, then deletes only the specified label', async () => {
+    const { database,preview,command,post,count } = setup();
+    database.exec(`INSERT INTO workspace_drafts(id,user_id,sender_address_id,from_email,subject)
+      VALUES('inbox-z','user-1','addr','ada@example.test','Same ID');
+      INSERT INTO email_messages(id,owner_user_id,"from","to","timestamp",subject,raw_key,mail_address_id,mail_domain_id,recipient_status)
+      VALUES('inbox-z','user-1','x@example.test','ada@example.test','2026-08-13T13:00:00Z','Same','unused','addr','zone','managed');
+      INSERT INTO mail_message_labels VALUES('user-1','other','workspace','inbox-z','then')`);
+    const group = [message,{ ...draft,id: 'inbox-z' },{ ...inbound,id: 'email:inbox-z' }];
+    const before = await preview(group);
+    expect(before.labels.map(l => l.id)).toEqual(['other','work']);
+    expect(JSON.stringify(before)).not.toMatch(/private|synthetic-hash|raw_key|snapshot|bodyId|token/iu);
+    expect((await post(await command('addLabel',group))).affected).toBe(3);
+    expect(count('mail_message_labels')).toEqual({ n: 4 });
+    await post(await command('removeLabel',[group[1]]));
+    expect((await preview(group)).items.map(t => t.labelIds)).toEqual([['other','work'],[],['work']]);
+    await post(await command('deleteLabel'));
+    expect(count('mail_message_labels')).toEqual({ n: 1 });
+    expect(count('mail_labels')).toEqual({ n: 2 });
+    expect((await preview(group)).items.map(t => t.labelIds)).toEqual([['other'],[],[]]);
+  });
+
+  test('normalizes only canonical names, rejects duplicate keys, bad sizes, selectors and unknown fields', async () => {
+    const { preview,command,post } = setup();
+    const save = await command('renameLabel',undefined,'É😀');
+    for (const name of ['', ' ', 'a  b', 'x\u200b', 'e\u0301', '\ud800','a'.repeat(49),'😀'.repeat(25)]) {
+      await expect(post({ ...save,name })).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(post({ ...save,name: 'OTHER' })).rejects.toMatchObject({ status: 409 });
+    await expect(post({ ...save,labelId: 'private' })).rejects.toMatchObject({ status: 409 });
+    await expect(post(JSON.stringify(save).replace('{','{"na\\u006de":"a",'))).rejects.toMatchObject({ status: 400 });
+    for (const input of [{ action: 'trash' },{ ownerUserId: 'other' },{ thread: 'all' },{ operationId: op(120) }]) {
+      await expect(post({ ...save,...input })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const targets of [[],[draft,draft],Array.from({ length: 9 },(_,i) => ({ ...draft,id: 'd'+i })),
+      [{ ...inbound,id: 'incoming-1' }],[{ ...inbound,id: 'email:email:x' }],[{ ...message,id: 'email:incoming-1' }]]) {
+      await expect(preview(targets)).rejects.toMatchObject({ status: 400 });
+    }
+    await post(save);
+    expect((await preview()).labels.find(l => l.id === 'work')).toMatchObject({ name: 'É😀',nameKey: 'é😀' });
+    await post(await command('renameLabel',undefined,'😀'.repeat(24)));
+    await post(await command('renameLabel',undefined,'x'.repeat(48)));
+  });
+
+  test('uses exact transitions and leaves unrelated state, body and recipient data intact', async () => {
+    const { database,preview,command,post } = setup();
+    await post(await command('read',[inbound,message]));
+    await post(await command('archive',[inbound,message]));
+    expect((await preview([inbound,message])).items.every(t => t.read && t.archivedAt)).toBe(true);
+    await post(await command('unarchive',[inbound,message]));
+    await post(await command('unread',[message,inbound,sent]));
+    await post(await command('star',[inbound,sent]));
+    await post(await command('unstar',[inbound,message,draft,sent]));
+    expect((await preview([inbound,message,sent])).items.every(t => !t.starred && !t.read && !t.archivedAt)).toBe(true);
+    expect(database.query('SELECT body,bcc_json,is_starred FROM workspace_drafts').get()).toEqual({
+      body: 'draft body', bcc_json: '[private-bcc]',is_starred: 0 });
+    await expect(post(await command('archive',[message,sent]))).rejects.toMatchObject({ status: 409 });
+    await expect(post(await command('read',[draft]))).rejects.toMatchObject({ status: 409 });
+    await expect(post(await command('unstar',[inbound]))).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('compares current session, exact Owner, membership, managed identity, and document inside the batch', async () => {
+    for (const sql of [
+      "UPDATE workspace_sessions SET revoked_at='now'", "UPDATE workspace_sessions SET token_hash='replacement'",
+      "UPDATE workspace_owner SET user_id='other'", "UPDATE mail_domains SET enabled=0",
+      "UPDATE mail_addresses SET receive_enabled=0", "UPDATE mail_addresses SET send_enabled=0",
+      "UPDATE mail_addresses SET owner_user_id='other'", "UPDATE email_messages SET recipient_status='unregistered'",
+      "UPDATE workspace_drafts SET deleted_at='now'", "UPDATE workspace_messages SET archived_at='now'",
+      "UPDATE workspace_messages SET subject='replaced' WHERE id='inbox-z'",
+      "INSERT INTO workspace_email_states(user_id,email_message_id,quarantined_at) VALUES('user-1','incoming-1','now')",
+      "INSERT INTO mail_message_labels VALUES('user-1','work','draft','draft-1','then'); DELETE FROM mail_message_labels",
+      "UPDATE mail_labels SET name='X' WHERE id='work'; UPDATE mail_labels SET name='项目' WHERE id='work'"
+    ]) {
+      const { db,database,command,post,count } = setup();
+      const batch = await command('addLabel',[inbound,message,draft]);
+      db.beforeBatch = () => database.exec(sql);
+      await expect(post(batch)).rejects.toMatchObject({ status: 409 });
+      expect(count('workspace_organization_operations')).toEqual({ n: 0 });
+      expect(count('mail_message_labels')).toEqual({ n: 0 });
+    }
+  });
+
+  test('rejects swapped types, revisions, foreign sessions and wrong underlying identities', async () => {
+    const { DB,post,preview,command } = setup();
+    for (const target of [{ ...draft,addressId: 'bad' },{ ...inbound,domainId: 'other' },
+      { ...message,folder: 'sent' },{ ...draft,id: message.id }]) await expect(preview([target])).rejects.toMatchObject({ status: 409 });
+    await expect(previewOrganization(DB,{ ...actor,userId: 'other' })).rejects.toMatchObject({ status: 409 });
+    const input = await command('addLabel',[message,draft]);
+    input.targets[1].revision = input.targets[0].revision;
+    await expect(post(input)).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('racing rename and delete have one winner and invalidate the old membership selection', async () => {
+    const { command,post,count } = setup();
+    const link = await command('addLabel',[inbound]);
+    const rename = await command('renameLabel',undefined,'Changed');
+    const results = await Promise.allSettled([post(rename),post(await command('deleteLabel'))]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    await expect(post(link)).rejects.toMatchObject({ status: 409 });
+    expect(count('workspace_organization_operations')).toEqual({ n: 1 });
+  });
+
+  test('legacy rename, delete and bulk prechecks cannot overwrite intervening label changes', async () => {
+    for (const change of [
+      (db: D1Database) => renameMailLabel(db,ownerUserId,'work','Later'),
+      (db: D1Database) => deleteMailLabel(db,ownerUserId,'work'),
+      (db: D1Database) => setManyMailMessageLabels(db,ownerUserId,'work',[{ kind: 'draft',id: draft.id }],true)
+    ]) {
+      const { DB,db,database,count } = setup();
+      db.beforeBatch = () => database.exec("UPDATE mail_labels SET name='First',name_key='first' WHERE id='work'");
+      await expect(change(DB)).rejects.toMatchObject({ status: 409 });
+      expect(database.query("SELECT name FROM mail_labels WHERE id='work'").get()).toEqual({ name: 'First' });
+      expect(count('mail_message_labels')).toEqual({ n: 0 });
+    }
+    const { DB,database } = setup();
+    database.exec('DROP TABLE workspace_organization_clock');
+    for (const op of ['insert','update','delete']) {
+      for (const tbl of ['label','link']) database.exec('DROP TRIGGER organization_'+tbl+'_'+op);
+    }
+    await renameMailLabel(DB,ownerUserId,'work','Legacy');
+    await setManyMailMessageLabels(DB,ownerUserId,'work',[{ kind: 'draft',id: draft.id }],true);
+    await deleteMailLabel(DB,ownerUserId,'work');
+    expect(await listMailLabels(DB,ownerUserId)).toEqual([{ id: 'other',name: 'Other' }]);
+  });
+
+  test('caps live receipts atomically and refuses an unknown outcome without replay', async () => {
+    const { db,database,command,post,count } = setup();
+    const cmd = await command('addLabel',[message]);
+    database.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1024)
+      INSERT INTO workspace_organization_operations SELECT printf('%047d',i),'user-1',printf('%064d',i),
+        'addLabel',1,'now',4102444800 FROM n`);
+    await expect(post(cmd)).rejects.toMatchObject({ status: 409 });
+    expect(count('mail_message_labels')).toEqual({ n: 0 });
+    database.exec('UPDATE workspace_organization_operations SET expires_at=0');
+    const batch = db.batch.bind(db);
+    let calls = 0;
+    db.batch = async statements => {
+      calls++;
+      await batch(statements);
+      db.beforePrepare = () => { throw new Error('read unavailable'); };
+      throw new Error('lost acknowledgment');
+    };
+    await expect(post(cmd)).rejects.toMatchObject({ status: 503 });
+    expect(calls).toBe(1);
+    expect(count('mail_message_labels')).toEqual({ n: 1 });
+    expect(count('workspace_organization_operations')).toEqual({ n: 1009 });
+  });
+
+  test('rolls back a partially applied batch, including clock and receipt, on zero row and late failure', async () => {
+    for (const sql of ["SELECT RAISE(IGNORE)", "SELECT RAISE(ABORT,'fixture')"]) {
+      const { database,command,post,count } = setup();
+      const cmd = await command('addLabel',[message,inbound,draft]);
+      const clock = () => database.query('SELECT * FROM workspace_organization_clock').get();
+      const before = clock();
+      database.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON mail_message_labels
+        WHEN NEW.message_kind='draft' BEGIN ${sql}; END`);
+      await expect(post(cmd)).rejects.toMatchObject({ status: sql.includes('IGNORE') ? 409 : 503 });
+      expect(count('mail_message_labels')).toEqual({ n: 0 });
+      expect(count('workspace_organization_operations')).toEqual({ n: 0 });
+      expect(clock()).toEqual(before);
+    }
+  });
+
+  test('one effect, exact read-only recovery after lost acknowledgement, payload conflicts and expired IDs', async () => {
+    const { DB,db,command,post,count } = setup();
+    const cmd = await command('addLabel',[draft,message]);
+    const batch = db.batch.bind(db);
+    db.batch = async statements => { await batch(statements); throw new Error('lost reply'); };
+    const [first,second] = await Promise.all([post(cmd),post(cmd)]);
+    expect(first).toEqual(second);
+    expect(first).toMatchObject({ outcome: 'committed',affected: 2 });
+    expect(count('workspace_organization_operations')).toEqual({ n: 1 });
+    expect(count('mail_message_labels')).toEqual({ n: 2 });
+    const lookup = (id: string, digest = first.requestSha256) => lookupOrganization(DB,actor,id,digest);
+    expect(await lookup(cmd.operationId)).toEqual(first);
+    await expect(lookup(op())).rejects.toMatchObject({ status: 404 });
+    await expect(lookup(cmd.operationId,'0'.repeat(64))).rejects.toMatchObject({ status: 409 });
+    await expect(post({ ...cmd,targets: cmd.targets.reverse() })).rejects.toMatchObject({ status: 409 });
+    await expect(post({ ...cmd,operationId: op(-86401) })).rejects.toMatchObject({ status: 410 });
+    await expect(lookupOrganization(DB,{ ...actor,userId: 'other' },cmd.operationId,first.requestSha256)).rejects.toMatchObject({ status: 404 });
+  });
 });

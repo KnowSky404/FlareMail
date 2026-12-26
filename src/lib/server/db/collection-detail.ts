@@ -21,7 +21,7 @@ export const collectionObjectLimit = 2 * collectionTextLimit;
 
 // Each branch uses fixed table identifiers. The list, single-item read and
 // final confirmation share all predicates, including the typed label link.
-function branch(kind: MailboxEntityKind, query: CollectionQuery, target: CollectionTarget | undefined, text: boolean) {
+function branch(kind: MailboxEntityKind, query: CollectionQuery | null, target: CollectionTarget | undefined, text: boolean) {
   const inbound = kind === 'inbound';
   const draft = kind === 'draft';
   const message = kind === 'message';
@@ -39,7 +39,7 @@ function branch(kind: MailboxEntityKind, query: CollectionQuery, target: Collect
   const archive = draft ? 'NULL' : state + '.archived_at';
   const timestamp = inbound ? 'm."timestamp"' : draft ? 'm.updated_at' : 'm.sent_at';
   const body = inbound ? 'm.text_body' : 'm.body';
-  const label = query.section === 'label';
+  const label = query?.section === 'label';
   // Migration 0002 copied snippets into text_body. Only the ingest writer
   // records both matching keys. Never return those private values.
   const inlineSource = inbound ? "coalesce(length(m.dedupe_key)>0 AND m.idempotency_key=m.dedupe_key,0)" : '1';
@@ -54,9 +54,9 @@ function branch(kind: MailboxEntityKind, query: CollectionQuery, target: Collect
   ];
   if (inbound) clauses.push(`m.direction='inbound' AND m.recipient_status='managed' AND m.mail_domain_id=d.id AND s.quarantined_at IS NULL`);
   if (message) clauses.push(`((m.direction='outbound' AND m.folder='sent') OR (m.direction='inbound' AND m.folder='inbox'))`);
-  if (query.section === 'archive') clauses.push(archive + ' IS NOT NULL');
-  if (query.section === 'starred') clauses.push(state + '.is_starred=1');
-  if (query.identityFilter) clauses.push((query.identityFilter.kind === 'domain' ? 'd.id' : 'a.id') + '=actor.filterId');
+  if (query?.section === 'archive') clauses.push(archive + ' IS NOT NULL');
+  if (query?.section === 'starred') clauses.push(state + '.is_starred=1');
+  if (query?.identityFilter) clauses.push((query.identityFilter.kind === 'domain' ? 'd.id' : 'a.id') + '=actor.filterId');
   if (target) clauses.push(`m.id=? AND ${folder}=? AND a.id=? AND d.id=?`);
 
   return `SELECT '${kind}' AS entityKind, ${publicId} AS id, m.id AS entityId, ${folder} AS folder,
@@ -96,6 +96,12 @@ function branch(kind: MailboxEntityKind, query: CollectionQuery, target: Collect
     LEFT JOIN mail_body_objects b ON b.id=m.body_object_id AND b.owner_user_id=actor.owner
       AND b.entity_id=m.id AND b.entity_type='${objectKind}' AND b.state='active' AND b.delete_after IS NULL
     WHERE ${clauses.join(' AND ')}`;
+}
+
+// Explicit active targets share the exact typed mapping, with no collection
+// membership assumption or body fetch. Caller supplies the authenticated actor.
+export function activeTargetSql(target: CollectionTarget) {
+  return branch(target.entityKind, null, target, false);
 }
 
 export function collectionRows(db: D1Database, session: ActiveSessionCapabilityRow, workspace: WorkspaceContext,

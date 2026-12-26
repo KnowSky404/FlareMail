@@ -73,6 +73,8 @@ to:hello@example.com date:2026-10-01
 
 Supported filters include `from:`, `to:`, `subject:`, `date:`, and `attachment:yes|no`. A date selects that UTC day. Address scope and pagination still apply. See the [search API contract](./API.md#mailbox-search) for syntax and searchable content.
 
+Clients supporting verified organization can rename or remove an existing label, or apply one change to up to eight selected items. Removing a label keeps the mail. Confirm the individual messages and addresses shown in the preview. If any item changed, refresh and select again. If a response is lost, check the saved operation receipt before making another change. The Web sidebar and its existing selection limits are unchanged.
+
 Supporting clients can open verified plain text from Archive, Starred and label lists without marking mail read. The list requires a current managed address. If a message moves or the selection expires, refresh and choose it again. HTML-only messages, older unverified text and oversized bodies may be unavailable in this reader. Existing Web detail and HTML views keep their normal behavior.
 
 When the server enables active search proofs, supporting clients can open current results for a managed address in Inbox, Sent or Drafts. The selection expires within five minutes. If the message, address or search changes, search again and select the result. This reader excludes archived, trashed and quarantined mail. Existing Web search is unchanged.

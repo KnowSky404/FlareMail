@@ -2173,3 +2173,83 @@ test('reads verified collection details without marking read on the local Worker
     await mutateLocal(page, '/api/workspace/trash/' + draftId, 'DELETE');
   }
 });
+
+test('commits a frozen typed organization on local Worker D1, retaining Web and receipt compatibility', async ({ page,baseURL },info) => {
+  test.skip(info.project.name !== 'desktop','Local Worker organization contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const endpoint = '/api/workspace/organization/v1';
+  const post = (data: unknown,path = endpoint) => page.request.post(path,{ headers: { origin },data });
+  expect((await page.request.get(endpoint)).status()).toBe(401);
+  expect((await post({})).status()).toBe(401);
+  await login(page);
+  const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+  const sql = async (statement: string, params: string[]) => {
+    const response = await page.request.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',
+      { data: { batch: [{ sql: statement,params }] } });
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  const catalog = async () => (await (await page.request.get(endpoint)).json()).data;
+  const { ownerUserId } = await catalog();
+  const id = 'e2e-organization';
+  const labelId = (await mutateLocal(page,'/api/workspace/labels','POST',{ name: '合成组织' })).data.label.id;
+  const targets = Array.from({ length: 8 },(_,i) => ({ entityKind: 'draft',id: id+'-'+i,folder: 'drafts',
+    addressId: primaryAddressId,domainId: '00000000-0000-4000-8000-000000000011' }));
+  const operations: string[] = [];
+  const op = () => {
+    const key = Math.floor(Date.now()/1000)+'.'+crypto.randomUUID();
+    operations.push(key);
+    return key;
+  };
+  try {
+    await sql(`INSERT INTO workspace_drafts(id,user_id,sender_address_id,from_email,subject,bcc_json)
+      SELECT t.value,a.owner_user_id,a.id,a.email,'整理草稿','opaque-bcc' FROM mail_addresses a,json_each(?) t WHERE a.id=?`,
+      [JSON.stringify(targets.map(t => t.id)),primaryAddressId]);
+    const preview = async () => {
+      const response = await post({ ownerUserId,targets },endpoint+'/selection');
+      expect(response.status(),await response.text()).toBe(200);
+      expect(await response.text()).not.toMatch(/opaque-bcc|token_hash|snapshot|bodyId/u);
+      return (await response.json()).data;
+    };
+    const before = await preview();
+    const revision = (data: typeof before) => data.labels.find((l: { id: string }) => l.id === labelId).revision;
+    const frozen = targets.map((t,i) => ({ ...t,revision: before.items[i].revision }));
+    const operationId = op();
+    const request = { ownerUserId,operationId,action: 'addLabel',labelId,labelRevision: revision(before),name: null,targets: frozen };
+    const digest = createHash('sha256').update(JSON.stringify(['organization-v1',operationId,ownerUserId,
+      'addLabel',labelId,request.labelRevision,null,frozen.map(t => [t.entityKind,t.id,t.folder,t.addressId,t.domainId,t.revision])])).digest('hex');
+    const lookup = () => page.request.get(endpoint,{ headers: {
+      'x-organization-operation-id': operationId,'x-organization-request-sha256': digest } });
+    expect((await lookup()).status()).toBe(404);
+    // Force a zero-row final link after earlier links have been inserted.
+    // The real Worker must roll back the whole batch and the generation.
+    await sql(`CREATE TRIGGER e2e_organization_stop BEFORE INSERT ON mail_message_labels
+      WHEN NEW.message_id='e2e-organization-7' BEGIN SELECT RAISE(IGNORE); END`,[]);
+    const blocked = await post({ ...request,operationId: op() });
+    expect(blocked.status(),await blocked.text()).toBe(409);
+    expect((await preview()).items.every((t: { labelIds: string[] }) => !t.labelIds.includes(labelId))).toBe(true);
+    await sql('DROP TRIGGER e2e_organization_stop',[]);
+    const [a,b] = await Promise.all([post(request),post(request)]);
+    for (const response of [a,b,await lookup()]) {
+      expect(response.status(),await response.text()).toBe(200);
+      expect((await response.json()).data.operation).toMatchObject({ outcome: 'committed',operationId,requestSha256: digest,affected: 8 });
+    }
+    expect((await post({ ...request,operationId: op() })).status()).toBe(409);
+    const after = await preview();
+    expect(after.items.every((t: { labelIds: string[] }) => t.labelIds.includes(labelId))).toBe(true);
+    const rename = { ...request,targets: [],action: 'renameLabel',operationId: op(),labelRevision: revision(after),name: '新标签😀' };
+    expect((await post(rename)).status()).toBe(200);
+    const web = await page.request.get('/api/workspace/labels');
+    expect((await web.json()).data.labels).toContainEqual({ id: labelId,name: rename.name });
+    const remove = { ...rename,action: 'deleteLabel',operationId: op(),name: null };
+    expect((await post(remove)).status()).toBe(409);
+    expect((await post({ ...remove,operationId: op(),labelRevision: revision(await catalog()) })).status()).toBe(200);
+    expect((await preview()).items.every((t: { labelIds: string[] }) => t.labelIds.length === 0)).toBe(true);
+    expect((await lookup()).status()).toBe(200);
+  } finally {
+    await sql('DROP TRIGGER IF EXISTS e2e_organization_stop',[]);
+    await sql('DELETE FROM workspace_drafts WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(targets.map(t => t.id))]);
+    await sql('DELETE FROM mail_labels WHERE id=?',[labelId]);
+    await sql('DELETE FROM workspace_organization_operations WHERE operation_id IN (SELECT value FROM json_each(?))',[JSON.stringify(operations)]);
+  }
+});
