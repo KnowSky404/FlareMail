@@ -80,6 +80,8 @@ Use the delivery timeline to review submission, delivery, and failure events. Su
 
 Mail folders, categories, search, Starred, and label views show up to 40 mail records per page. Conversation grouping can produce fewer rows or show the same conversation on adjacent pages. Previous page restores a visited page; Next page replaces the current list. Bulk selection and default actions apply to the current page. Explicit filtered-conversation or Owner-conversation expansion remains available; turning a page clears both selection and the expansion choice. Trash also shows 40 records per page. A refresh or change of query restarts server pagination at the first page.
 
+You can page through search results containing Chinese text, emoji or a literal plus sign. If a saved page fails to load after you sign in again or the server is upgraded, refresh the list and repeat the search.
+
 ## Delivery issues
 
 Use **Notifications** in the top bar to view delivery issues across all of your

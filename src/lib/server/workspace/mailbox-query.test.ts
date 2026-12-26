@@ -3,9 +3,14 @@ import { ApiError } from '$lib/server/http/api';
 import {
   buildD1LikeSearchPattern,
   decodeMailboxCursor,
-  encodeMailboxCursor,
+  encodeMailboxCursor as encode,
   parseMailboxQuery
 } from './mailbox-query';
+
+const binding = { userId: 'owner-a', sessionId: 'session-a', tokenHash: 'synthetic-hash' };
+function encodeMailboxCursor(input: Omit<Parameters<typeof encode>[0], 'entityKind'>) {
+  return encode({ ...input, entityKind: 'message' }, binding);
+}
 
 describe('mailbox query contract', () => {
   test('applies bounded defaults', () => {
@@ -25,8 +30,8 @@ describe('mailbox query contract', () => {
     });
     expect(decodeMailboxCursor(encoded, 'sent', 'sent', {
       query: '', filter: 'all', deliveryStatus: null
-    })).toEqual({
-      version: 2,
+    })).toMatchObject({
+      version: 3, entityKind: 'message', section: 'sent',
       folder: 'sent',
       timestamp: '2026-08-13T12:00:00.000Z',
       id: 'sent-live-2',
@@ -149,4 +154,50 @@ test('legacy inbox category parameters normalize before cursor and scope validat
   for (const category of ['social', 'forums']) {
     expect(parseMailboxQuery(new URLSearchParams({ category })).category).toBe('updates');
   }
+});
+
+describe('mailbox cursor v3', () => {
+  const base = {
+    folder: 'inbox', timestamp: '2026-09-01T12:00:00.000Z', id: 'message-1',
+    query: '', filter: 'all', deliveryStatus: null
+  } as const;
+  const parse = (cursor: string, q = '') => parseMailboxQuery(new URLSearchParams({ cursor, q }));
+
+  for (const query of ['中文', '😀', 'e\u0301', 'a+b', 'é', '中'.repeat(200)]) {
+    test(`preserves the exact UTF-8 query for ${query.slice(0, 4)}`, () => {
+      const cursor = encodeMailboxCursor({ ...base, query });
+      expect(cursor).toMatch(/^[A-Za-z0-9_-]{1,4096}$/u);
+      expect(parse(cursor, query).cursor).toMatchObject({ version: 3, query });
+      expect(Buffer.from(cursor, 'base64url').toString('utf8')).not.toContain(binding.tokenHash);
+    });
+  }
+
+  test('rejects stale v2, noncanonical, malformed, oversize and incomplete tokens', () => {
+    const valid = encodeMailboxCursor(base);
+    const json = Buffer.from(valid, 'base64url').toString();
+    const raw = JSON.parse(json);
+    const pack = (text: string) => Buffer.from(text).toString('base64url');
+    const v2 = (query: string) => Buffer.from(JSON.stringify({ version: 2, ...base, query }), 'latin1').toString('base64url');
+    for (const cursor of [
+      '', 'AA', 'a'.repeat(4097), valid + '=', valid + ' ', valid + '/', valid + '+', valid.slice(0, -1),
+      v2(''), v2('é'), '_w', pack('null'), pack('[]'), pack('{"version":3,' + json.slice(1)),
+      ...[{ version: 4 }, { timestamp: '2026' }, { id: '' }, { entityKind: 'unknown' }, { mac: null },
+        { section: undefined }, { identityFilter: {} }, { category: null }, { extra: true }]
+        .map((change) => pack(JSON.stringify({ ...raw, ...change })))
+    ]) {
+      expect(() => parse(cursor)).toThrow(expect.objectContaining({ status: 400, code: 'INVALID_CURSOR' }));
+    }
+  });
+
+  test('rejects conflicting folder/section, duplicate or ambiguous parameters and status changes', () => {
+    for (const params of ['folder=archive&section=inbox', 'folder=sent&section=inbox', 'folder=drafts&section=sent',
+      'folder=inbox&section=drafts', 'q=a&query=b', 'cursor=&cursor=x', 'identity=&identity=domain:a', 'filter=all&filter=unread']) {
+      expect(() => parseMailboxQuery(new URLSearchParams(params))).toThrow(ApiError);
+    }
+    const cursor = encodeMailboxCursor({ ...base, folder: 'sent', deliveryStatus: 'failed' });
+    expect(() => parseMailboxQuery(new URLSearchParams({ folder: 'sent', status: 'delivered', cursor }))).toThrow(ApiError);
+    const archive = encodeMailboxCursor({ ...base, section: 'archive' });
+    expect(() => parse(archive)).toThrow(ApiError);
+    expect(parseMailboxQuery(new URLSearchParams({ folder: 'archive', cursor: archive })).folder).toBe('inbox');
+  });
 });

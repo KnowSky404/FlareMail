@@ -34,6 +34,7 @@ export interface MailboxMetricsScope {
   /** `null` means the complete Owner workspace. */
   identityFilter: MailboxIdentityFilter | null;
 }
+export type MailboxEntityKind = 'message' | 'inbound' | 'draft';
 export type MailSource = 'workspace' | 'inbound';
 export interface MailUserLabel { id: string; name: string; }
 export type MailLabelMessageKind = 'workspace' | 'draft' | 'inbound';
@@ -148,6 +149,9 @@ export interface InboundMessageDetail {
 }
 
 export interface MailMessage extends MailRfcHeaders {
+  /** Present on server mailbox rows. An ID alone need not be unique across sources. */
+  entityKind?: MailboxEntityKind;
+  ownerUserId?: string;
   id: string;
   folder: MailFolder;
   source: MailSource;
@@ -283,6 +287,7 @@ export interface WorkspacePayload {
 export type MailboxFilter = 'all' | 'unread' | 'starred' | 'attention';
 
 export interface MailboxPage {
+  section?: MailboxSection;
   category?: InboxCategoryFilter;
   folder: MailboxSection;
   messages: MailMessage[];

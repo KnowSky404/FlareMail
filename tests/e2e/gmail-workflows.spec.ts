@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { verifyNavigationAttention } from './navigation-attention';
 import type { Page, Response } from '@playwright/test';
 import {
@@ -1613,5 +1614,60 @@ test('keeps scoped attention counts after undoing a draft trash action', async (
     await assertNoConsoleErrors(consoleErrors);
   } finally {
     await mutateLocal(page, `/api/workspace/messages/${id}`, 'DELETE');
+  }
+});
+
+test('paginates a Unicode search through the local Worker without accepting a changed cursor', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'One Worker contract run covers all viewports.');
+  const origin = new URL(baseURL!);
+  expect(origin.protocol).toBe('http:');
+  const target = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+  const sqlEndpoint = `/cdn-cgi/local/explorer/api/d1/database/${target.databaseId}/raw`;
+  const query = '分页验证 🚀 e\u0301 a+b';
+  const owner = 'e2e-admin-user';
+  const prefix = 'e2e-unicode-cursor-';
+  const seed = await page.request.post(sqlEndpoint, { data: { batch: Array.from({ length: 42 }, (_, index) => ({
+    sql: `INSERT INTO workspace_messages
+      (id, user_id, folder, from_name, from_email, to_name, to_email, subject, body, sent_at)
+      VALUES (?, ?, 'inbox', 'Sender', 'from@example.test', 'Owner', 'to@example.test', ?, 'private fixture', '2026-09-01T00:00:00.000Z')`,
+    params: [prefix + String(index).padStart(2, '0'), index === 41 ? 'foreign-owner' : owner, query.normalize('NFC')]
+  })) } });
+  try {
+    expect(seed.ok()).toBe(true);
+    expect((await seed.json()).result.filter((item: { success: boolean }) => item.success)).toHaveLength(42);
+    await login(page);
+    const mailbox = (params: Record<string, string>) => page.request.get('/api/workspace/mailbox', { params });
+    const firstResponse = await mailbox({ folder: 'inbox', q: query });
+    expect(firstResponse.status()).toBe(200);
+    const first = (await firstResponse.json()).data.page;
+    expect(first).toMatchObject({ query, section: 'inbox', folder: 'inbox', filter: 'all', category: 'all',
+      limit: 40, searchTotal: 41, hasMore: true, identityFilter: null, labelId: null, deliveryStatus: null });
+    expect(first.messages).toHaveLength(40);
+    expect(first.nextCursor).toMatch(/^[A-Za-z0-9_-]{1,4096}$/u);
+    const secondResponse = await mailbox({ folder: 'inbox', query, cursor: first.nextCursor });
+    expect(secondResponse.status()).toBe(200);
+    const second = (await secondResponse.json()).data.page;
+    expect(second).toMatchObject({ hasMore: false, nextCursor: null, query });
+    expect(second.messages).toHaveLength(1);
+    const rows = [...first.messages, ...second.messages];
+    expect(rows.map((row) => row.id)).toEqual(Array.from({ length: 41 }, (_, i) => prefix + String(40 - i).padStart(2, '0')));
+    for (const row of rows) expect(row).toMatchObject({ ownerUserId: owner, entityKind: 'message', folder: 'inbox', body: '' });
+
+    const changed = JSON.parse(Buffer.from(first.nextCursor, 'base64url').toString());
+    changed.id = prefix + '30';
+    for (const [q, cursor] of [
+      [query, Buffer.from(JSON.stringify(changed)).toString('base64url')],
+      [query.normalize('NFC'), first.nextCursor], [query, ''], [query, 'A'.repeat(4097)]
+    ]) {
+      const response = await mailbox({ q, cursor });
+      expect(response.status()).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'INVALID_CURSOR' } });
+      expect(await response.text()).not.toContain('分页验证');
+    }
+  } finally {
+    const cleanup = await page.request.post(sqlEndpoint, { data: { batch: [
+      { sql: 'DELETE FROM workspace_messages WHERE id GLOB ? AND user_id IN (?, ?)', params: [prefix + '[0-9][0-9]', owner, 'foreign-owner'] }
+    ] } });
+    expect((await cleanup.json()).result[0].success).toBe(true);
   }
 });
