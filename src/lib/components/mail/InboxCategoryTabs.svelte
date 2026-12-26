@@ -18,6 +18,7 @@
   ] as const;
 
   function navigate(event: KeyboardEvent, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const next = event.key === 'ArrowRight' ? (index + 1) % categories.length
       : event.key === 'ArrowLeft' ? (index - 1 + categories.length) % categories.length
       : event.key === 'Home' ? 0 : event.key === 'End' ? categories.length - 1 : null;
