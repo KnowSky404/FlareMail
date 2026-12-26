@@ -135,6 +135,14 @@ describe('/api/readiness', () => {
     expect(await incomplete.json()).toMatchObject({ error: { code: 'SCHEMA_NOT_READY' } });
   });
 
+  test('keeps schema 44 ready and requires the operation table at 45', async () => {
+    using database = new Database(':memory:');
+    applyMigrations(database, '0044_telegram_interactive_mail.sql');
+    expect((await health(database)).status).toBe(200);
+    database.exec('UPDATE workspace_schema_metadata SET schema_version = 45');
+    expect((await health(database)).status).toBe(503);
+  });
+
   test('checks the configured shared registry and reports the read-only preview scope', async () => {
     using database = new Database(':memory:');
     using registry = new Database(':memory:');

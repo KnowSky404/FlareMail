@@ -45,6 +45,22 @@ serve against schema 44. Preserve the new tables and delivery history. A token
 rotation requires a reviewed secret update, `getMe`, `setWebhook`, and
 `getWebhookInfo` sequence. [Telegram rollout and rollback](./TELEGRAM.md#schema-44-rollout-and-rollback)
 
+## Schema 45 draft text receipts
+
+Migration 0045 adds a receipt table and indexes without modifying existing
+drafts. Core Web flows still support schema 42–44. Verify all D1 consumers
+and a rollback build that accepts 45 before any separately authorized migration.
+A 44-only Worker will reject a database marked 45. Keep receipts during rollback.
+Review the [draft text API](./API.md#draft-text-operations-v1-schema-45)
+for logical expiry, read-only recovery and delayed physical pruning.
+
+Large edits reserve unique body metadata with a 24-hour cleanup delay before
+upload. Only a successful D1 transaction activates a new pointer. Leave unknown
+outcomes alone. Review maintenance dry-run and the R2 inventory before any
+authorized cleanup. Reconciliation includes up to 500 expired pending draft
+body keys per run so a failed upload with no object can be cleared. Active
+and unexpired reservations remain protected.
+
 ## Historical mail identity backfill
 
 `bun run mail:identity:dry-run` remains read-only. The separate

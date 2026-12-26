@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readDraftText, patchDraftText, lookupDraftText, requireTextSchema } from './draft-text';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
@@ -10,7 +12,8 @@ class Statement {
   bind(...values: unknown[]) { this.values = values as SQLQueryBindings[]; return this as unknown as D1PreparedStatement; }
   async first<T>() { return (this.db.query(this.sql).get(...this.values) as T | null) ?? null; }
   async all<T>() { return { success: true, results: this.db.query(this.sql).all(...this.values) as T[] }; }
-  async run() { const results = this.db.query(this.sql).all(...this.values); return { success: true, results, meta: { changes: Number((this.db.query('SELECT changes() AS changes').get() as { changes: number }).changes) } }; }
+  async run() { return this.runSync(); }
+  runSync() { const results = this.db.query(this.sql).all(...this.values); return { success: true, results, meta: { changes: Number((this.db.query('SELECT changes() AS changes').get() as { changes: number }).changes) } }; }
 }
 
 class D1 {
@@ -23,7 +26,8 @@ class D1 {
     this.database.exec('BEGIN');
     try {
       const results = [];
-      for (const statement of statements) results.push(await statement.run());
+      // D1 serializes each batch. Do not yield midway through a single SQLite transaction.
+      for (const statement of statements) results.push((statement as unknown as Statement).runSync());
       this.database.exec('COMMIT');
       this.afterCommit?.();
       return results;
@@ -37,7 +41,7 @@ class D1 {
 class Bucket {
   readonly objects = new Set<string>();
   readonly values = new Map<string, Uint8Array>();
-  async put(key: string, value?: Uint8Array) { this.objects.add(key); if (value) this.values.set(key, new Uint8Array(value)); }
+  async put(key: string, value?: Uint8Array) { this.objects.add(key); if (value) this.values.set(key, new Uint8Array(value)); return { size: value?.byteLength }; }
   async get(key: string) {
     const bytes = this.values.get(key);
     if (!bytes) return null;
@@ -246,5 +250,258 @@ describe('active draft version contract', () => {
     expect(bucket.objects.has(row.r2_key)).toBe(true);
     expect(database.query("SELECT state FROM mail_body_objects WHERE id = ?").get(receipt.bodyRevision)).toEqual({ state: 'delete_pending' });
     await expect(saveWorkspaceDraft(env, session, update, true)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+  });
+});
+
+describe('narrow draft text operations', () => {
+  const bytes = (edit: object) => new TextEncoder().encode(JSON.stringify(edit));
+  const digest = (edit: object) => createHash('sha256').update(bytes(edit)).digest('hex');
+  const operation = (offset = 0) => Math.floor(Date.now() / 1000) + offset + '.' + crypto.randomUUID();
+  const large = '测试🙂'.repeat(30000);
+
+  async function setup() {
+    const f = fixture();
+    f.database.exec(`
+      INSERT INTO workspace_schema_metadata VALUES ('flaremail',45,'now');
+      INSERT INTO workspace_owner VALUES (1,'user-1');
+      INSERT INTO mail_domains (id, owner_user_id, domain_name, cloudflare_zone_id, worker_name)
+        VALUES ('dom','user-1','example.test','zone','worker');
+      INSERT INTO mail_addresses (id,owner_user_id,domain_id,email,local_part,display_name)
+        VALUES ('addr','user-1','dom','mail@example.test','mail','Original');
+      INSERT INTO workspace_drafts (id,user_id,subject,body,sender_address_id,from_name,from_email,to_json,
+        cc_json,bcc_json,reply_to_json,thread_key,idempotency_key,message_id,in_reply_to,"references",is_starred,attachment_revision)
+      VALUES ('id','user-1','before','text','addr','Original','mail@example.test',
+        '[ {"name":"To","email":"to@example.test"} ]','[  ]','[unparseable private','["hidden"]','thread','never-rebuild',
+        'message','parent','ref',1,3);
+      INSERT INTO workspace_attachments (id,user_id,message_id,relation_type,filename,r2_key)
+        VALUES ('att','user-1','id','draft','a','draft/fixture');
+    `);
+    const read = () => readDraftText(f.env, 'user-1', 'id');
+    const patch = (edit: object) => patchDraftText(f.env, 'user-1', 'id', bytes(edit));
+    const prepare = async () => {
+      const { editRevision, receipt } = await read();
+      return { operationId: operation(), ownerUserId: receipt.ownerUserId, expectedUpdatedAt: receipt.updatedAt,
+        editRevision, bodyRevision: receipt.bodyRevision, attachmentRevision: receipt.attachmentRevision,
+        subject: 'after', body: ' changed\n' };
+    };
+    const lookup = <T extends { operationId: string }>(edit: T, owner = 'user-1', id = 'id') =>
+      lookupDraftText(f.DB as unknown as D1Database, owner, id, edit.operationId, digest(edit));
+    return { ...f, read, patch, lookup, prepare, edit: await prepare() };
+  }
+
+  test('preserves every other stored column and attachment, even with malformed Bcc', async () => {
+    const { database, patch, read, edit, lookup } = await setup();
+    const draft = () => database.query('SELECT * FROM workspace_drafts').get() as Record<string, unknown>;
+    const files = () => database.query('SELECT * FROM workspace_attachments').all();
+    const before = draft(), attachments = files();
+    expect(JSON.stringify(await read())).not.toContain('private');
+    const saved = await patch(edit);
+    expect(draft()).toEqual({ ...before, subject: edit.subject, body: edit.body, updated_at: saved.updatedAt });
+    expect(files()).toEqual(attachments);
+    expect(saved.updatedAt).not.toEqual(before.updated_at);
+    expect(await lookup(edit)).toEqual(saved);
+    expect(JSON.stringify(saved)).not.toContain('private');
+    expect((await read()).body).toBe(edit.body);
+  });
+
+  test('one durable effect for identical races, rejects conflicting keys and stale versions', async () => {
+    const { patch, edit, lookup, database, prepare } = await setup();
+    const [a,b] = await Promise.all([patch(edit),patch(edit)]);
+    expect(a).toEqual(b);
+    await expect(patch({ ...edit, body: 'other' })).rejects.toMatchObject({ status: 409 });
+    await expect(patch({ ...edit, operationId: operation() })).rejects.toMatchObject({ status: 409 });
+    await expect(lookup({ ...edit, body: 'other' })).rejects.toMatchObject({ status: 409 });
+    await expect(lookup(edit,'user-2')).rejects.toMatchObject({ status: 404 });
+    await expect(lookup(edit,'user-1','wrong')).rejects.toMatchObject({ status: 404 });
+    const next = await prepare();
+    const attempts = await Promise.allSettled(['one','two'].map(body => patch({ ...next, operationId: operation(), body })));
+    expect(attempts.filter(x => x.status === 'fulfilled')).toHaveLength(1);
+    expect(await lookup(edit)).toEqual(a);
+    expect(await patch(edit)).toEqual(a);
+    expect(database.query('SELECT * FROM workspace_draft_text_operations').all()).toHaveLength(2);
+  });
+
+  test.each([
+    "UPDATE mail_addresses SET display_name='renamed'",
+    "UPDATE mail_addresses SET email='MAIL@example.test'",
+    "UPDATE mail_domains SET owner_user_id='other'",
+    "UPDATE mail_domains SET enabled=0",
+    "UPDATE mail_addresses SET lifecycle_status='deleted'",
+    "UPDATE workspace_owner SET user_id='other'",
+    "UPDATE workspace_drafts SET from_name='other'",
+    "UPDATE workspace_drafts SET user_id='other'",
+    "UPDATE workspace_drafts SET attachment_revision=4",
+    "UPDATE workspace_drafts SET updated_at='later'",
+    "UPDATE workspace_drafts SET deleted_at='now'",
+    "UPDATE workspace_drafts SET body_object_id='changed'",
+    "UPDATE workspace_drafts SET body='concurrent'",
+    "DELETE FROM workspace_drafts",
+    "CREATE TRIGGER no_op BEFORE UPDATE ON workspace_drafts BEGIN SELECT RAISE(IGNORE); END",
+    "CREATE TRIGGER no_receipt BEFORE INSERT ON workspace_draft_text_operations BEGIN SELECT RAISE(IGNORE); END"
+  ])('rolls back when the final SQL observes %s', async sql => {
+    const { patch, DB, database, edit } = await setup();
+    DB.beforeBatch = () => database.exec(sql);
+    await expect(patch(edit)).rejects.toMatchObject({ code: 'DRAFT_TEXT_CONFLICT' });
+    expect(database.query("SELECT id FROM workspace_drafts WHERE subject='after'").get()).toBeNull();
+    expect(database.query('SELECT * FROM workspace_draft_text_operations').all()).toHaveLength(0);
+  });
+
+  test('rejects no-op, wrong owner, stale, unsupported, expired or over-scoped input', async () => {
+    const { database, patch, edit, lookup, DB } = await setup();
+    for (const change of [{ overwrite: false }, { senderAddressId: 'a' }, { bcc: [] }, { html: '' },
+      { ownerUserId: 'other' }, { operationId: 'invalid' }, { operationId: operation(120) },
+      { subject: 'inject\n' }, { bodyRevision: undefined }, { body: '\uD800' }, { attachmentRevision: -1 }]) {
+      await expect(patch({ ...edit, ...change })).rejects.toMatchObject({ status: 400 });
+    }
+    const duplicate = new TextEncoder().encode('{"subject":"extra",' + JSON.stringify(edit).slice(1));
+    await expect(patchDraftText({ DB } as never, 'user-1', 'id', duplicate)).rejects.toMatchObject({ status: 400 });
+    await expect(patch({ ...edit, subject: 'before', body: 'text' })).rejects.toMatchObject({ code: 'DRAFT_TEXT_UNCHANGED' });
+    for (const change of [{ attachmentRevision: 0 }, { bodyRevision: 'other' }, { editRevision: '0'.repeat(64) }]) {
+      await expect(patch({ ...edit, ...change })).rejects.toMatchObject({ status: 409 });
+    }
+    await expect(patch({ ...edit, operationId: operation(-86401) })).rejects.toMatchObject({ status: 410 });
+    await expect(lookup(edit)).rejects.toMatchObject({ code: 'DRAFT_OPERATION_UNCONFIRMED' });
+    database.exec('UPDATE workspace_schema_metadata SET schema_version=44');
+    await expect(requireTextSchema(DB as unknown as D1Database)).rejects.toMatchObject({ status: 503 });
+  });
+
+  test('keeps a committed R2 object through lost acknowledgement, then replaces only its own pointer', async () => {
+    const { patch, DB, database, edit, lookup, read, prepare, bucket } = await setup();
+    const big = { ...edit, body: large };
+    DB.afterCommit = () => { throw new Error('ack lost'); };
+    await expect(patch(big)).rejects.toMatchObject({ code: 'DRAFT_OPERATION_UNKNOWN', retryable: false });
+    DB.afterCommit = undefined;
+    const proof = await lookup(big);
+    expect(proof.bodyRevision).toBeTruthy();
+    expect(await patch(big)).toEqual(proof);
+    expect((await read()).body).toBe(large);
+    expect(bucket.objects.size).toBe(1);
+    const renamed = await patch({ ...await prepare(), subject: 'rename', body: large });
+    expect(renamed.bodyRevision).toEqual(proof.bodyRevision);
+    const small = await patch(await prepare());
+    expect(small.bodyRevision).toBeNull();
+    expect(database.query('SELECT state FROM mail_body_objects').all()).toEqual([{ state: 'delete_pending' }]);
+  });
+
+  test('stale R2 writer cannot promote its bytes or retire the original', async () => {
+    const { patch, DB, database, edit, prepare, lookup, read } = await setup();
+    const original = await patch({ ...edit, body: large });
+    const next = { ...await prepare(), body: large + 'other' };
+    DB.beforeBatch = () => database.exec("UPDATE mail_body_objects SET updated_at='changed' WHERE state='active'");
+    await expect(patch(next)).rejects.toMatchObject({ status: 409 });
+    await expect(lookup(next)).rejects.toMatchObject({ status: 404 });
+    expect((await read()).receipt.bodyRevision).toBe(original.bodyRevision);
+    expect(database.query("SELECT state FROM mail_body_objects ORDER BY state").all())
+      .toEqual([{ state: 'active' }, { state: 'delete_pending' }]);
+  });
+
+  test('a duplicate delayed in R2 GET reconciles after another request commits', async () => {
+    const { bucket, edit, patch, prepare, lookup } = await setup();
+    await patch({ ...edit, body: large });
+    const next = { ...await prepare(), body: 'inline' };
+    const original = bucket.get.bind(bucket);
+    let winner: Awaited<ReturnType<typeof patch>> | undefined;
+    bucket.get = async key => {
+      bucket.get = original;
+      winner = await patch(next);
+      return original(key);
+    };
+    expect(await patch(next)).toEqual(winner!);
+    expect(await lookup(next)).toEqual(winner!);
+  });
+
+  test('reconciles a zero-row reservation after a concurrent winner, with no second upload', async () => {
+    const { DB, bucket, patch, edit } = await setup();
+    const next = { ...edit, body: large };
+    const original = DB.prepare.bind(DB);
+    let winner: Awaited<ReturnType<typeof patch>> | undefined;
+    DB.prepare = sql => {
+      const statement = original(sql);
+      if (sql.includes('INSERT INTO mail_body_objects')) {
+        DB.prepare = original;
+        const reserve = statement.run.bind(statement);
+        statement.run = async () => {
+          winner = await patch(next);
+          return reserve();
+        };
+      }
+      return statement;
+    };
+    expect(await patch(next)).toEqual(winner!);
+    expect(bucket.objects.size).toBe(1);
+  });
+
+  test('rejects different bytes, draft or owner under a committed key before staging', async () => {
+    const { database, env, patch, edit, bucket } = await setup();
+    await patch(edit);
+    await expect(patchDraftText(env, 'user-1','id',new TextEncoder().encode(JSON.stringify(edit) + ' ')))
+      .rejects.toMatchObject({ status: 409 });
+    database.exec("INSERT INTO workspace_drafts(id,user_id) VALUES('other','user-1')");
+    for (const owner of ['user-1','user-2']) {
+      database.query('UPDATE workspace_owner SET user_id=?').run(owner);
+      database.query("UPDATE workspace_drafts SET user_id=? WHERE id='other'").run(owner);
+      const other = await readDraftText(env,owner,'other');
+      await expect(patchDraftText(env, owner, 'other', bytes({ ...edit, ownerUserId: owner, body: large,
+        expectedUpdatedAt: other.receipt.updatedAt, editRevision: other.editRevision,
+        attachmentRevision: 0 }))).rejects.toMatchObject({ status: 409 });
+    }
+    expect(bucket.objects.size).toBe(0);
+  });
+
+  test('blocks uploads at capacity and prunes only expired receipts on successful writes', async () => {
+    const { database, patch, edit, bucket } = await setup();
+    database.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1024)
+      INSERT INTO workspace_draft_text_operations SELECT printf('%047d',i),'user-1','id',
+      printf('%064d',i),'now',NULL,0,4102444800 FROM n`);
+    await expect(patch({ ...edit, body: large })).rejects.toMatchObject({ status: 409 });
+    expect(bucket.objects.size).toBe(0);
+    database.exec('UPDATE workspace_draft_text_operations SET expires_at=1');
+    await patch(edit);
+    expect(database.query('SELECT count(*) AS n FROM workspace_draft_text_operations').get()).toEqual({ n: 1009 });
+  });
+
+  test('never adopts rich, foreign, mismatched or quarantined inbound bodies as drafts', async () => {
+    const { database, patch, edit, read } = await setup();
+    await patch({ ...edit, body: large });
+    for (const change of ["html_bytes=1", "owner_user_id='other'", "entity_type='email_message'", "state='delete_pending'"]) {
+      database.exec('SAVEPOINT test; UPDATE mail_body_objects SET ' + change);
+      await expect(read()).rejects.toMatchObject({ status: 404 });
+      database.exec('ROLLBACK TO test; RELEASE test');
+    }
+    database.exec(`DELETE FROM workspace_drafts;
+      INSERT INTO email_messages(id, owner_user_id, "from", "to", "timestamp", raw_key)
+      VALUES('id','user-1','a@example.test','b@example.test','now','inbound/key');
+      INSERT INTO workspace_email_states(id,user_id,email_message_id,quarantined_at)
+      VALUES('s','user-1','id','now')`);
+    await expect(read()).rejects.toMatchObject({ status: 404 });
+    await expect(patch(edit)).rejects.toMatchObject({ status: 404 });
+  });
+
+  test('ambiguous transport before the final batch yields no proof and never retries', async () => {
+    const { DB, database, patch, edit, lookup, bucket } = await setup();
+    let calls = 0;
+    DB.beforeBatch = () => { calls++; throw new Error('network unavailable'); };
+    const big = { ...edit, body: large };
+    await expect(patch(big)).rejects.toMatchObject({ code: 'DRAFT_OPERATION_UNKNOWN', retryable: false });
+    expect(calls).toBe(1);
+    await expect(lookup(big)).rejects.toMatchObject({ status: 404 });
+    expect(bucket.objects.size).toBe(1);
+    expect(database.query('SELECT state FROM mail_body_objects').get()).toEqual({ state: 'delete_pending' });
+    expect(database.query('SELECT subject FROM workspace_drafts').get()).toEqual({ subject: 'before' });
+  });
+
+  test('a delayed final batch can still commit after unknown without any automatic replay or key deletion', async () => {
+    const { DB, patch, edit, lookup, read, bucket } = await setup();
+    const big = { ...edit, body: large };
+    const run = DB.batch.bind(DB);
+    let delayed: D1PreparedStatement[] = [];
+    DB.batch = async statements => { delayed = statements; throw new Error('lost transport'); };
+    await expect(patch(big)).rejects.toMatchObject({ code: 'DRAFT_OPERATION_UNKNOWN' });
+    await expect(lookup(big)).rejects.toMatchObject({ status: 404 });
+    expect((await read()).body).toBe('text');
+    await run(delayed);
+    expect((await lookup(big)).outcome).toBe('committed');
+    expect((await read()).body).toBe(large);
+    expect(bucket.objects.size).toBe(1);
   });
 });

@@ -164,6 +164,10 @@ export function maintenanceSql(cutoffs: { sessions: string; webhookEvents: strin
     approachingExpiryCandidates: `SELECT COUNT(*) AS count FROM workspace_delivery_attempts WHERE status IN ('submitting', 'delayed', 'failed') AND datetime(started_at) > datetime('now', '-24 hours') AND datetime(started_at) <= datetime('now', '-23 hours')`,
     expiredReviewCandidates: `SELECT COUNT(*) AS count FROM workspace_delivery_attempts WHERE status IN ('submitting', 'delayed', 'failed') AND datetime(started_at) <= datetime('now', '-24 hours')`,
     expiredAttachmentKeys: `SELECT r2_key AS key FROM workspace_attachments WHERE state IN ('uploading', 'failed', 'delete_pending') AND delete_after IS NOT NULL AND datetime(delete_after) <= datetime('now')`,
+    // An upload can fail after D1 reservation, leaving metadata with no R2 object.
+    expiredDraftBodyKeys: `SELECT r2_key AS key FROM mail_body_objects
+      WHERE state = 'delete_pending' AND entity_type = 'draft' AND delete_after IS NOT NULL
+        AND datetime(delete_after) <= datetime('now') ORDER BY delete_after LIMIT 500`,
     cleanupQueueKeys: `SELECT r2_key AS key FROM workspace_r2_cleanup_queue`,
     references: `SELECT raw_key AS key FROM email_messages WHERE raw_key <> '' UNION SELECT r2_key AS key FROM workspace_attachments WHERE r2_key <> '' AND (state = 'ready' OR (state IN ('uploading', 'failed', 'delete_pending') AND (delete_after IS NULL OR datetime(delete_after) > datetime('now')))) UNION SELECT r2_key AS key FROM mail_body_objects WHERE state = 'active' OR (state = 'delete_pending' AND (delete_after IS NULL OR datetime(delete_after) > datetime('now')))`,
     apply: `DELETE FROM workspace_sessions WHERE (revoked_at IS NOT NULL AND datetime(revoked_at) <= datetime(${sessionCutoff})) OR (expires_at IS NOT NULL AND datetime(expires_at) <= datetime(${sessionCutoff})); DELETE FROM workspace_outbound_events WHERE datetime(created_at) <= datetime(${webhookCutoff}); DELETE FROM workspace_inbound_ingest_claims WHERE status = 'processing' AND datetime(updated_at) <= datetime('now', '-15 minutes');`
@@ -263,7 +267,7 @@ export function metadataDeleteSql(keys: string[]) {
   const statements: string[] = [];
   for (let index = 0; index < bodyKeys.length; index += 50) {
     const values = bodyKeys.slice(index, index + 50).map(sqlLiteral).join(', ');
-    statements.push(`DELETE FROM mail_body_objects WHERE state = 'delete_pending' AND r2_key IN (${values})`);
+    statements.push(`DELETE FROM mail_body_objects WHERE state = 'delete_pending' AND datetime(delete_after) <= datetime('now') AND r2_key IN (${values})`);
   }
   for (let index = 0; index < attachmentKeys.length; index += 50) {
     const values = attachmentKeys.slice(index, index + 50).map(sqlLiteral).join(', ');
@@ -529,11 +533,12 @@ export async function runMaintenance(options: MaintenanceOptions) {
       sql.expiredReviewCandidates,
       sql.references,
       sql.expiredAttachmentKeys,
+      sql.expiredDraftBodyKeys,
       sql.cleanupQueueKeys
     ]),
     listR2Objects(options)
   ]);
-  const [sessionCount, webhookCount, trashCount, staleClaimCount, staleSubmittingCount, approachingExpiryCount, expiredReviewCount, referencesResult, expiredAttachmentResult, cleanupQueueResult] = stateResults;
+  const [sessionCount, webhookCount, trashCount, staleClaimCount, staleSubmittingCount, approachingExpiryCount, expiredReviewCount, referencesResult, expiredAttachmentResult, expiredDraftBodyResult, cleanupQueueResult] = stateResults;
   const references = referencedKeys(referencesResult);
   const expiredAttachmentKeys = referencedKeys(expiredAttachmentResult);
   const cleanupQueueKeys = referencedKeys(cleanupQueueResult);
@@ -548,7 +553,7 @@ export async function runMaintenance(options: MaintenanceOptions) {
   const deletedKeys = new Set(r2DeleteResult.deletedKeys);
   const reconciledLifecycleKeys = r2Inventory.inventory === 'unavailable'
     ? []
-    : [...new Set([...expiredAttachmentKeys, ...cleanupQueueKeys])]
+    : [...new Set([...expiredAttachmentKeys, ...referencedKeys(expiredDraftBodyResult), ...cleanupQueueKeys])]
       .filter((key) => !inventoryKeys.has(key) || deletedKeys.has(key));
   const metadataDeletes = options.apply
     ? await executeD1Batch(options, metadataDeleteSql([...r2DeleteResult.deletedKeys, ...reconciledLifecycleKeys]), true)

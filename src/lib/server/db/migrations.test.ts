@@ -138,6 +138,18 @@ describe('versioned D1 migrations', () => {
     expect(database.query('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
+  test('adds receipt storage without rewriting schema 44 drafts', () => {
+    using database = createDatabase();
+    applyMigrationsThrough(database, '0044_telegram_interactive_mail.sql');
+    database.exec("INSERT INTO workspace_drafts(id,user_id,bcc_json,reply_to_json) VALUES('draft','owner','[bad','[opaque')");
+    const before = database.query('SELECT * FROM workspace_drafts').all();
+    expect(isWorkspaceRuntimeSchemaVersion(44)).toBe(true);
+    database.exec(readFileSync(join(migrationsDirectory, '0045_draft_text_operations.sql'), 'utf8'));
+    expect(database.query('SELECT * FROM workspace_drafts').all()).toEqual(before);
+    expect(tableCount(database, 'workspace_draft_text_operations')).toBe(0);
+    expect(database.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 45 });
+  });
+
   test('keeps schema.sql aligned with the versioned migration result', () => {
     const migrated = createDatabase();
     const snapshot = createDatabase();
@@ -671,7 +683,8 @@ describe('versioned D1 migrations', () => {
       '0041_recover_terminal_outcomes_across_retries.sql',
       '0042_correct_stale_legacy_failure_receipts.sql',
       '0043_mcp_integration.sql',
-      '0044_telegram_interactive_mail.sql'
+      '0044_telegram_interactive_mail.sql',
+      '0045_draft_text_operations.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
