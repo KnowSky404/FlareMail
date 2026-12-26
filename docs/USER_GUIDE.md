@@ -76,6 +76,8 @@ Start a new message, reply, forward, or open a draft to continue editing. Receiv
 
 For new mail, FlareMail prefers a ready sender matching the selected exact address, otherwise the ready global default. Replies and drafts retain their saved identity. Check the sender and its signature before sending.
 
+If another tab changes a draft, load the saved version, save your text as a separate copy, or explicitly confirm an overwrite. A copy does not carry attachments. Recheck the files before sending. Restore a trashed draft and reopen it before editing. If a save or upload might have completed, keep the editor open and check Drafts in another tab before trying again.
+
 The editor supports To/Cc/Bcc recipients, attachment uploads, and autosaved drafts. Recent-contact suggestions come from mail already loaded in the current session. Desktop compose can be moved, resized, minimized, or maximized; mobile compose uses the full screen. The HTML source option starts collapsed.
 
 Use the delivery timeline to review submission, delivery, and failure events. Submission to Resend is separate from confirmed delivery. If the login session expires, keep the compose tab open, sign in again, and review the action before retrying.

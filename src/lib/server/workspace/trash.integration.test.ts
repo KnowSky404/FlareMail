@@ -185,3 +185,13 @@ describe('workspace trash', () => {
       .toEqual({ entity_id: 'in-1', source_id: 'in-1', status: 'completed', object_kind: 'raw' });
   });
 });
+
+test('draft trash and restore advance both versions even ahead of the server clock', async () => {
+  const { db, DB, bucket } = fixture();
+  const env = { DB, BUCKET: bucket } as never;
+  db.exec("UPDATE workspace_drafts SET updated_at = '2099-12-31T23:59:59.999Z' WHERE id = 'draft-1'");
+  await moveWorkspaceMessageToTrash(env, session, 'draft-1');
+  await restoreWorkspaceTrash(env, session, 'draft-1');
+  expect(db.query("SELECT updated_at, deleted_at, attachment_revision FROM workspace_drafts WHERE id = 'draft-1'").get())
+    .toEqual({ updated_at: '2100-01-01T00:00:00.001Z', deleted_at: null, attachment_revision: 2 });
+});

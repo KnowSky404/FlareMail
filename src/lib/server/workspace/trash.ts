@@ -1,3 +1,4 @@
+import { advanceDraftTime } from '$lib/server/db/drafts';
 import type { SqlWritePredicate } from '$lib/server/db/write-predicate';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { decodeListCursor, encodeListCursor } from './list-cursor';
@@ -172,7 +173,8 @@ export async function moveWorkspaceMessageToTrash(env: CloudflareEnv | undefined
     `).bind(crypto.randomUUID(), session.userId, id.slice(6), current.message.read ? 1 : 0, current.message.starred ? 1 : 0, current.message.archivedAt ?? null, timestamp, timestamp, timestamp).run();
   } else {
     const table = current.kind === 'draft' ? 'workspace_drafts' : 'workspace_messages';
-    await db.prepare(`UPDATE ${table} SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND id = ? AND deleted_at IS NULL`).bind(timestamp, timestamp, session.userId, id).run();
+    const version = current.kind === 'draft' ? `${advanceDraftTime}, attachment_revision = attachment_revision + 1` : '?';
+    await db.prepare(`UPDATE ${table} SET deleted_at = ?, updated_at = ${version} WHERE user_id = ? AND id = ? AND deleted_at IS NULL`).bind(timestamp, timestamp, session.userId, id).run();
   }
   return { trashedId: id, deletedAt: timestamp, folder: current.message.folder, idempotent: false };
 }
@@ -222,7 +224,8 @@ export async function applyWorkspaceTrashRestore(
     }
   } else {
     const table = current.kind === 'draft' ? 'workspace_drafts' : 'workspace_messages';
-    await db.prepare(`UPDATE ${table} SET deleted_at = NULL, updated_at = ? WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL`).bind(new Date().toISOString(), session.userId, id).run();
+    const version = current.kind === 'draft' ? `${advanceDraftTime}, attachment_revision = attachment_revision + 1` : '?';
+    await db.prepare(`UPDATE ${table} SET deleted_at = NULL, updated_at = ${version} WHERE user_id = ? AND id = ? AND deleted_at IS NOT NULL`).bind(new Date().toISOString(), session.userId, id).run();
   }
   return { restoredId: id, originalFolder: current.message.archivedAt ? 'archive' : current.message.folder, idempotent: false };
 }

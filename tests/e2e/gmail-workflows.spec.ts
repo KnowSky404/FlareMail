@@ -1749,3 +1749,63 @@ test('verifies typed and Web attachment and raw exports against the local Worker
     else expect(bytes.subarray(1, 4).toString()).toBe('PNG');
   }
 });
+
+test('fences active draft CAS and attachment edits across concurrent local Worker requests', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'One local Worker contract run covers all viewports.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const drafts = '/api/workspace/drafts';
+  const scope = '?entityKind=draft&folder=drafts';
+  const post = (data: object, query = scope) => page.request.post(drafts + query, { data, headers: { origin } });
+  expect((await post({})).status()).toBe(401);
+  await login(page);
+  const create = await post({ subject: 'E2E draft CAS', body: 'Inline' }, '');
+  expect(create.status()).toBe(200);
+  const { receipt } = (await create.json()).data;
+  expect(receipt).toMatchObject({ version: 1, entityKind: 'draft', folder: 'drafts', status: 'active', bodyRevision: null, attachmentRevision: 0 });
+  const url = drafts + '/' + encodeURIComponent(receipt.id);
+  const original = { subject: 'E2E draft CAS', body: '', draftId: receipt.id, expectedUpdatedAt: receipt.updatedAt, bodyRevision: null, attachmentRevision: 0 };
+  for (const query of ['?entityKind=draft', '?entityKind=draft&folder=archive', scope + '&folder=drafts', scope + '&ownerUserId=other']) {
+    expect((await page.request.get(url + query)).status()).toBe(400);
+    expect((await post(original, query)).status()).toBe(400);
+  }
+  for (const extra of [{ subject: undefined }, { body: undefined }, { bodyRevision: undefined }, { attachmentRevision: '0' }, { overwrite: true }, { saveAsCopy: true }]) {
+    expect((await post({ ...original, ...extra })).status()).toBe(400);
+  }
+  const race = await Promise.all(['first', 'second'].map((name) => post({ ...original, subject: name, html: `<p>${name}</p>` })));
+  expect(race.map((response) => response.status()).sort()).toEqual([200, 409]);
+  const winner = (await race.find((response) => response.ok())!.json()).data;
+  expect(winner.receipt.bodyRevision).toBeTruthy();
+  expect((await post({ ...original, overwrite: true }, '')).status()).toBe(409);
+  expect((await post(original)).status()).toBe(409);
+  const read = async () => (await (await page.request.get(url + scope)).json()).data;
+  expect(await read()).toMatchObject({ receipt: winner.receipt, html: winner.html });
+  const file = url + '/attachments/019d1234-5678-4abc-8def-9123456789ab';
+  const version = (r: typeof receipt) => scope + '&' + new URLSearchParams({
+    expectedUpdatedAt: r.updatedAt, bodyRevision: r.bodyRevision ?? 'null'
+  });
+  const upload = await page.request.put(file + version(winner.receipt) + '&filename=test.txt&size=3&attachmentRevision=0', {
+    data: Buffer.from('abc'), headers: { origin, 'content-type': 'text/plain',
+      'x-flaremail-sha256': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }
+  });
+  expect(upload.status()).toBe(200);
+  const attached = (await upload.json()).data.receipt;
+  expect(attached.attachmentRevision).toBe(1);
+  const patch = (query: string) => page.request.patch(file + query, {
+    headers: { origin }, data: { filename: 'changed.txt', attachmentRevision: 1 }
+  });
+  expect((await patch(version(winner.receipt))).status()).toBe(409);
+  const renamed = await patch(version(attached));
+  expect(renamed.status()).toBe(200);
+  const changed = (await renamed.json()).data.receipt;
+  expect((await page.request.delete(file + version(changed) + '&attachmentRevision=', { headers: { origin } })).status()).toBe(400);
+  const removed = await page.request.delete(file + version(changed) + '&attachmentRevision=2', { headers: { origin } });
+  expect(removed.status()).toBe(200);
+  const final = (await removed.json()).data.receipt;
+  expect(await read()).toMatchObject({ receipt: final, attachments: [] });
+  expect(final.attachmentRevision).toBe(3);
+  const trash = await page.request.delete('/api/workspace/messages/' + receipt.id, { headers: { origin } });
+  expect(trash.ok()).toBe(true);
+  for (const query of ['', '?active=1', scope]) expect((await page.request.get(url + query)).status()).toBe(404);
+  expect((await post({ ...original, expectedUpdatedAt: final.updatedAt, attachmentRevision: 3, bodyRevision: final.bodyRevision })).status()).toBe(404);
+});

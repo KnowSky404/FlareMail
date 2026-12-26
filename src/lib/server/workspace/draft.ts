@@ -1,10 +1,12 @@
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { getMailboxMetrics } from '$lib/server/db/mailbox';
-import { deleteBodyObjectRow, findBodyObject, insertBodyObject, markBodyObjectDeletePending } from '$lib/server/db/body';
+import { findBodyObject, insertBodyObject, markBodyObjectDeletePending } from '$lib/server/db/body';
 import { prepareBodyObject, projectBody, putBodyObject, readBodyObject } from '$lib/server/body';
-import { findOwnedDraft, insertDraft, overwriteDraft, updateDraftIfVersion } from '$lib/server/db/drafts';
+import { findOwnedDraft, insertDraft, assertOneDraftChange, draftGuardFailed, updateDraftIfVersion } from '$lib/server/db/drafts';
 import { createDraftMessage, mapDraftRow, serializeDraftForInsert, type ComposeInput, type WorkspaceContext } from '$lib/server/workspace/shared';
-import { draftAttachmentSnapshot } from '$lib/server/workspace/attachment';
+import { draftReceipt, draftOutcomeUnknown, nextDraftTime, validateDraftVersion } from './draft-version';
+import { draftAttachmentsQuery, type StoredAttachmentRow } from '$lib/server/db/attachments';
+import { visibleAttachments } from '$lib/server/workspace/attachment';
 import { sanitizeComposeInput } from '$lib/server/workspace/compose-body';
 import { getManagedMailAddress } from '$lib/server/db/mail-identities';
 import { ApiError } from '$lib/server/http/api';
@@ -33,32 +35,29 @@ export class DraftBodyReloadRequiredError extends Error {
   }
 }
 
-export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session: WorkspaceContext, input: ComposeInput) {
+export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session: WorkspaceContext, input: ComposeInput, typed = false) {
   if (session.storage !== 'd1' || !env?.DB) throw new Error('工作区存储未配置，无法保存草稿。');
+  validateDraftVersion(input, typed);
   const normalizedInput = sanitizeComposeInput(input);
   const requestedId = normalizedInput.saveAsCopy ? undefined : normalizedInput.draftId;
-  const currentRow = requestedId ? await findOwnedDraft(env.DB, session.userId, requestedId) : null;
+  const currentRow = requestedId ? await findOwnedDraft(env.DB, session.userId, requestedId, { activeOnly: true }) : null;
   if (requestedId && !currentRow) throw new DraftNotFoundError();
-  if (
-    currentRow
-    && normalizedInput.attachmentRevision !== undefined
-    && Number(currentRow.attachment_revision ?? 0) !== normalizedInput.attachmentRevision
-    && !normalizedInput.overwrite
-  ) {
-    throw new DraftConflictError(mapDraftRow(currentRow, session.profile));
-  }
   const currentBodyRevision = currentRow?.body_object_id ?? null;
-  const requestedBodyRevision = normalizedInput.bodyRevision?.trim() || null;
-  const preserveCanonicalBody = Boolean(
-    currentBodyRevision && !requestedBodyRevision && normalizedInput.body === currentRow?.body
-    && (!normalizedInput.html || !normalizedInput.html.trim())
-  );
-  if (currentBodyRevision && requestedBodyRevision && requestedBodyRevision !== currentBodyRevision && !normalizedInput.overwrite) {
-    throw new DraftConflictError(mapDraftRow(currentRow!, session.profile));
-  }
-  if (currentBodyRevision && !requestedBodyRevision && !preserveCanonicalBody) {
+  const requestedBodyRevision = normalizedInput.bodyRevision;
+  const attachmentRevision = currentRow?.attachment_revision ?? 0;
+  if (currentRow && (
+    normalizedInput.expectedUpdatedAt !== currentRow.updated_at
+    || (normalizedInput.attachmentRevision ?? 0) !== attachmentRevision
+    || (requestedBodyRevision !== undefined && requestedBodyRevision !== currentBodyRevision)
+  )) throw new DraftConflictError(mapDraftRow(currentRow, session.profile));
+  const preserveCanonicalBody = currentBodyRevision !== null && requestedBodyRevision === undefined;
+  if (preserveCanonicalBody && (normalizedInput.body !== currentRow?.body || normalizedInput.html?.trim())) {
     throw new DraftBodyReloadRequiredError();
   }
+  const previousObject = currentRow && currentBodyRevision
+    ? await findBodyObject(env.DB, currentBodyRevision, session.userId, 'draft', currentRow.id)
+    : null;
+  if (currentBodyRevision && !previousObject) throw new DraftBodyReloadRequiredError();
 
   const defaultSender = !currentRow && normalizedInput.senderAddressId === undefined
     ? await env.DB.prepare(`
@@ -85,24 +84,18 @@ export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session
       }
     : { ...session.profile, name: '', email: '', signature: '' };
 
-  const now = new Date().toISOString();
-  const timestamp = currentRow && now <= currentRow.updated_at
-    ? new Date(Date.parse(currentRow.updated_at) + 1).toISOString()
-    : now;
+  const timestamp = nextDraftTime(currentRow?.updated_at);
   const draft = createDraftMessage({ id: requestedId, from, senderAddressId, replyTo: [], to: normalizedInput.to, toEmail: normalizedInput.toEmail, cc: normalizedInput.cc, bcc: normalizedInput.bcc,
     subject: normalizedInput.subject, body: normalizedInput.body, html: normalizedInput.html, starred: Boolean(currentRow?.is_starred), updatedAt: timestamp,
     messageId: normalizedInput.messageId, inReplyTo: normalizedInput.inReplyTo, references: normalizedInput.references });
   const serialized = serializeDraftForInsert(session.userId, draft);
   serialized.createdAt = currentRow?.created_at ?? timestamp;
   serialized.updatedAt = timestamp;
-  let responseHtml = draft.html ?? '';
-  if (preserveCanonicalBody && currentBodyRevision) {
-    if (env.BUCKET && typeof env.BUCKET.get === 'function') {
-      const currentObject = await findBodyObject(env.DB, currentBodyRevision, session.userId, 'draft', draft.id);
-      if (!currentObject) throw new Error('BODY_OBJECT_NOT_FOUND');
-      responseHtml = (await readBodyObject(env.BUCKET, currentObject.r2_key, currentObject.size_bytes, currentObject.sha256)).htmlBody;
-      draft.html = responseHtml;
-    }
+  if (preserveCanonicalBody && previousObject) {
+    if (!env.BUCKET) throw new DraftBodyReloadRequiredError();
+    const canonical = await readBodyObject(env.BUCKET, previousObject.r2_key, previousObject.size_bytes, previousObject.sha256);
+    draft.body = canonical.textBody;
+    draft.html = canonical.htmlBody;
   }
   const bodyObject = preserveCanonicalBody ? null : await prepareBodyObject('draft', draft.id, draft.body, draft.html ?? '', { force: Boolean(draft.html?.trim()) });
   if (bodyObject && !env.BUCKET) throw new Error('BODY_STORAGE_UNAVAILABLE');
@@ -117,70 +110,44 @@ export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session
     text_bytes: bodyObject.textBytes, html_bytes: bodyObject.htmlBytes, createdAt: timestamp
   }) : null;
 
-  if (!currentRow) {
-    const statements = newBodyStatement ? [newBodyStatement, insertDraft(env.DB, serialized)] : [insertDraft(env.DB, serialized)];
-    try { await env.DB.batch(statements); } catch (error) {
-      if (bodyObject) {
-        await deleteBodyObjectRow(env.DB, bodyObject.id).run().catch(() => undefined);
-        await env.BUCKET.delete(bodyObject.key).catch(() => undefined);
-      }
-      throw error;
-    }
-  } else {
-    const statement = normalizedInput.overwrite
-      ? overwriteDraft(env.DB, serialized)
-      : normalizedInput.expectedUpdatedAt ? updateDraftIfVersion(env.DB, { ...serialized, expectedUpdatedAt: normalizedInput.expectedUpdatedAt }) : null;
-    if (!statement) throw new DraftConflictError(mapDraftRow(currentRow, session.profile));
-    if (!normalizedInput.overwrite && normalizedInput.expectedUpdatedAt) {
-      // The CAS is deliberately executed before any pointer/cleanup mutation.
-      // A conflict therefore leaves both the old pointer and its R2 metadata untouched.
-      if (newBodyStatement) {
-        try { await newBodyStatement.run(); } catch (error) {
-          if (bodyObject) await env.BUCKET.delete(bodyObject.key).catch(() => undefined);
-          throw error;
-        }
-      }
-      const result = await statement.run();
-      if (result.meta?.changes === 0) {
-        if (bodyObject) {
-          await deleteBodyObjectRow(env.DB, bodyObject.id).run().catch(() => undefined);
-          await env.BUCKET.delete(bodyObject.key).catch(() => undefined);
-        }
-        const latest = await findOwnedDraft(env.DB, session.userId, requestedId!);
-        if (!latest) throw new DraftNotFoundError();
-        throw new DraftConflictError(mapDraftRow(latest, session.profile));
-      }
-      if (currentRow.body_object_id && currentRow.body_object_id !== serialized.bodyObjectId) {
-        // The new pointer is already durable. Cleanup failure must not turn a
-        // successful save into a retryable client error; maintenance can
-        // safely recover the superseded object later.
-        await markBodyObjectDeletePending(env.DB, currentRow.body_object_id, cleanupAt, timestamp).run().catch(() => undefined);
-      }
-    } else {
-      const statements = [
-        ...(currentRow.body_object_id && currentRow.body_object_id !== serialized.bodyObjectId ? [markBodyObjectDeletePending(env.DB, currentRow.body_object_id, cleanupAt, timestamp)] : []),
-        ...(newBodyStatement ? [newBodyStatement] : []),
-        statement
-      ];
-      try { await env.DB.batch(statements); } catch (error) {
-        if (bodyObject) {
-          await deleteBodyObjectRow(env.DB, bodyObject.id).run().catch(() => undefined);
-          await env.BUCKET.delete(bodyObject.key).catch(() => undefined);
-        }
-        throw error;
-      }
-    }
+  // Keep the CAS, both pointer transitions and the response snapshot in one
+  // transaction. A failed CHECK rolls back all D1 effects, including triggers.
+  const statements = [
+    currentRow ? updateDraftIfVersion(env.DB, { ...serialized, previous: currentRow, object: previousObject }) : insertDraft(env.DB, serialized),
+    assertOneDraftChange(env.DB)
+  ];
+  if (newBodyStatement) statements.push(newBodyStatement);
+  if (previousObject && previousObject.id !== serialized.bodyObjectId) {
+    statements.push(markBodyObjectDeletePending(env.DB, previousObject.id, cleanupAt, timestamp));
   }
-
-  const attachmentSnapshot = await draftAttachmentSnapshot(env.DB, session.userId, draft.id);
-  draft.hasAttachments = attachmentSnapshot.attachments.length > 0;
+  statements.push(draftAttachmentsQuery(env.DB, session.userId, draft.id));
+  let results;
+  try {
+    results = await env.DB.batch<StoredAttachmentRow>(statements);
+  } catch (error) {
+    // A transport error may follow a successful commit. Only a confirmed
+    // rollback permits deletion of this attempt's unique staged object.
+    if (!currentRow || !draftGuardFailed(error)) throw draftOutcomeUnknown(draft.id);
+    if (bodyObject) await env.BUCKET.delete(bodyObject.key).catch(() => undefined);
+    const latest = await findOwnedDraft(env.DB, session.userId, draft.id, { activeOnly: true });
+    if (!latest) throw new DraftNotFoundError();
+    throw new DraftConflictError(mapDraftRow(latest, session.profile));
+  }
+  const rows = results.at(-1)?.results;
+  if (!rows || results.length !== statements.length || results.some((result) => !result.success)) throw draftOutcomeUnknown(draft.id);
+  const attachments = visibleAttachments(rows);
+  draft.hasAttachments = attachments.length > 0;
+  const receipt = draftReceipt(session.userId, {
+    id: draft.id, updated_at: timestamp, body_object_id: serialized.bodyObjectId, attachment_revision: attachmentRevision
+  });
   return {
     message: draft,
-    html: responseHtml,
-    metrics: await getMailboxMetrics(env.DB, session.userId),
+    html: draft.html ?? '',
+    metrics: await getMailboxMetrics(env.DB, session.userId).catch(() => { throw draftOutcomeUnknown(draft.id); }),
     metricsScope: { identityFilter: null },
-    bodyRevision: serialized.bodyObjectId,
-    attachments: attachmentSnapshot.attachments,
-    attachmentRevision: attachmentSnapshot.attachmentRevision
+    bodyRevision: receipt.bodyRevision,
+    attachments,
+    attachmentRevision,
+    receipt
   };
 }
