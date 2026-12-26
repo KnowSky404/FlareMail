@@ -1,3 +1,5 @@
+import { GET as V3 } from '../../routes/api/workspace/messages/[id]/attachments/[attachmentId]/export/v3/+server';
+import { GET as DETAIL } from '../../routes/api/workspace/messages/[id]/detail/+server';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -533,5 +535,234 @@ describe('typed mail exports', () => {
       expect((await response.arrayBuffer()).byteLength).toBe(size);
       expect(bucket.reads).toBe(1);
     });
+  });
+});
+
+describe('active Inbox attachment v3', () => {
+  type Metadata = { version: number; inboxRevision: string; exportRevision: string; sha256: string };
+  type Detail = { inboxScope: { messageRevision: string }; attachments: { id: string; inboxRevision: string }[] };
+  const query = 'entityKind=inbound&folder=inbox&mode=';
+  const key = 'inbound/2026-08-20/mail-1/attachments/attachment-1/file';
+  const archive = "UPDATE workspace_email_states SET archived_at='now'";
+  async function inbox() {
+    const { database, bucket, event } = await fixture();
+    database.exec(`INSERT INTO workspace_owner VALUES(1,'owner');
+      INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at)
+        VALUES ('current','owner','synthetic','2999-01-01T00:00:00Z');
+      INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+        VALUES ('domain','owner','example.test','zone','fake');
+      INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,receive_enabled,routing_state)
+        VALUES ('addr','owner','domain','owner@example.test','owner',1,'active'),
+               ('other-addr','owner','domain','alias@example.test','alias',1,'active');
+      UPDATE email_messages SET mail_domain_id='domain',mail_address_id='addr',recipient_status='managed';
+      INSERT INTO workspace_email_states(id,user_id,email_message_id) VALUES ('state','owner','mail-1');
+      UPDATE workspace_attachments SET updated_at=created_at,content_type='text/plain'`);
+    const request = (params: string, headers: Record<string, string> = {}, owner: string | null = 'owner',
+      attachment = 'attachment-1', id = 'email:mail-1') => {
+      const e = event(owner, attachment, params, id);
+      if (owner) (e as { locals: { workspaceSession: { id: string } } }).locals.workspaceSession.id = 'current';
+      for (const [name, value] of Object.entries(headers)) (e as { request: Request }).request.headers.set(name, value);
+      return e;
+    };
+    const detail = (params = 'attachmentScope=inbox-v3') => DETAIL(request(params));
+    const select = async () => {
+      const result = await detail();
+      expect(result.status).toBe(200);
+      const data = (await result.json() as { data: { detail: Detail } }).data.detail;
+      const file = data.attachments.find(f => f.id === 'attachment-1')!;
+      return { data, headers: { 'x-inbox-revision': file.inboxRevision as string } };
+    };
+    const meta = (headers: Record<string, string>) => V3(request(query + 'metadata', headers));
+    const read = (headers: Record<string, string>) => V3(request(query + 'download', headers));
+    const check = async () => {
+      const { data, headers } = await select();
+      const response = await meta(headers);
+      expect(response.status).toBe(200);
+      const file = (await response.json() as { data: Metadata }).data;
+      return { data, file, headers, pins: { ...headers,
+        'x-attachment-revision': file.exportRevision as string, 'x-attachment-sha256': file.sha256 as string } };
+    };
+    return { database, bucket, request, detail, select, meta, read, check };
+  }
+
+  test('echoes detail identity and exact metadata before private verified bytes, keeps legacy detail unchanged', async () => {
+    const { bucket, detail, read, check } = await inbox();
+    const old = (await (await detail('')).json() as { data: { detail: Detail } }).data.detail;
+    expect(old.inboxScope).toBeUndefined();
+    expect(old.attachments[0]!.inboxRevision).toBeUndefined();
+    const { data, file, pins } = await check();
+    expect(bucket.reads).toBe(0);
+    expect(data.inboxScope).toMatchObject({ version: 3, ownerUserId: 'owner', id: 'email:mail-1', entityKind: 'inbound',
+      folder: 'inbox', status: 'active', recipientAddressId: 'addr', domainId: 'domain',
+      envelopeRecipient: 'owner@example.test', sentAt: '2026-08-20T00:00:00Z' });
+    expect(data.inboxScope.messageRevision).toMatch(/^[0-9a-f]{64}$/u);
+    expect(file).toMatchObject({ version: 3, inboxScope: data.inboxScope, inboxRevision: pins['x-inbox-revision'],
+      attachmentId: 'attachment-1', filename: '中文.txt', contentType: 'text/plain', size: 11, inline: false, contentId: null });
+    expect(file.exportRevision).toMatch(/^v3\.[0-9a-f]{64}$/u);
+    expect(JSON.stringify(file)).not.toMatch(/inbound\/|r2-version|first bytes|synthetic|inboxVersion/u);
+    const result = await read(pins);
+    expect(result.status).toBe(200);
+    expect(result.headers.get('x-inbox-revision')).toBe(file.inboxRevision);
+    expect(result.headers.get('x-attachment-revision')).toBe(file.exportRevision);
+    expect(result.headers.get('content-length')).toBe('11');
+    expect(await result.text()).toBe('first bytes');
+  });
+
+  test('requires every pin and rejects alternate scopes, wrong sessions and downgrade', async () => {
+    const { request, detail, meta, read, check, bucket } = await inbox();
+    const { pins, headers } = await check();
+    for (const params of ['attachmentScope=', 'attachmentScope=other', 'attachmentScope=inbox-v3&attachmentScope=inbox-v3',
+      'attachmentScope=inbox-v3&q=x']) expect((await detail(params)).status).toBe(400);
+    for (const params of ['', 'entityKind=message&folder=inbox&mode=metadata','entityKind=inbound&folder=archive&mode=metadata',
+      query + 'metadata&cid_token=1', query + 'metadata&mode=metadata', query + 'metadata&query=hi']) {
+      expect((await V3(request(params, headers))).status).toBe(400);
+    }
+    for (const owner of [null, 'other']) {
+      expect((await V3(request(query + 'metadata', headers, owner))).status).toBe(owner ? 404 : 401);
+    }
+    expect((await V3(request(query + 'metadata', headers, 'owner', 'attachment-2'))).status).toBe(409);
+    expect((await V3(request(query + 'metadata', headers, 'owner', 'attachment-1', 'mail-1'))).status).toBe(400);
+    expect((await EXPORT(request(query + 'metadata', headers))).status).toBe(400);
+    expect((await GET(request('', headers))).status).toBe(400);
+    expect((await meta({})).status).toBe(400);
+    for (const h of [pins, { ...headers, range: 'bytes=0-1' }, { 'x-inbox-revision': 'bad' }]) {
+      expect((await meta(h)).status).toBe(400);
+    }
+    for (const name of Object.keys(pins)) {
+      const copy: Record<string, string> = { ...pins };
+      delete copy[name];
+      expect((await read(copy)).status).toBe(400);
+    }
+    expect((await read({ ...pins, 'x-attachment-revision': 'v2.' + '0'.repeat(64) })).status).toBe(400);
+    for (const [name, prefix] of [['x-attachment-revision','v3.'],['x-attachment-sha256',''],['x-inbox-revision','i3.']] as const) {
+      expect((await read({ ...pins, [name]: prefix + '0'.repeat(64) })).status).toBe(409);
+    }
+    expect(bucket.reads).toBe(0);
+  });
+
+  test.each([
+    archive, "UPDATE workspace_email_states SET deleted_at='now'", "UPDATE workspace_email_states SET quarantined_at='now'",
+    "UPDATE workspace_email_states SET updated_at='changed'", "UPDATE workspace_owner SET user_id='other'",
+    "UPDATE workspace_sessions SET revoked_at='now'", "UPDATE workspace_sessions SET token_hash='new'",
+    "UPDATE workspace_sessions SET expires_at='invalid'", "UPDATE email_messages SET owner_user_id='other'",
+    "UPDATE email_messages SET recipient_status='legacy-unmapped'", "UPDATE email_messages SET mail_domain_id=NULL",
+    "UPDATE email_messages SET direction='outbound'", "UPDATE email_messages SET recipient_status='unregistered'",
+    "UPDATE email_messages SET mail_domain_id='wrong'", "UPDATE email_messages SET mail_address_id=NULL",
+    "UPDATE email_messages SET mail_address_id='other-addr',\"to\"='alias@example.test'",
+    "UPDATE email_messages SET \"to\"='OWNER@example.test'", "UPDATE email_messages SET text_body='changed'",
+    "UPDATE email_messages SET timestamp='2026-08-20T00:00:01Z'", "UPDATE mail_addresses SET receive_enabled=0",
+    "UPDATE mail_addresses SET lifecycle_status='disabled'", "UPDATE mail_addresses SET deleted_at='now'",
+    "UPDATE mail_addresses SET routing_state='pending'", "UPDATE mail_addresses SET routing_state='error'",
+    "UPDATE mail_addresses SET routing_state='imported'", "UPDATE email_messages SET \"to\"='owner+tag@example.test'",
+    "UPDATE mail_addresses SET owner_user_id='other'", "UPDATE mail_addresses SET updated_at='changed'",
+    "UPDATE mail_addresses SET display_name='other'", "UPDATE mail_addresses SET local_part='alias2'",
+    "UPDATE mail_domains SET domain_name='EXAMPLE.TEST'", "UPDATE mail_domains SET enabled=0",
+    "UPDATE mail_domains SET updated_at='changed'", "UPDATE mail_domains SET owner_user_id='other'",
+    "UPDATE workspace_attachments SET filename='renamed.txt'", "UPDATE workspace_attachments SET size=12",
+    "UPDATE workspace_attachments SET sha256=NULL", "UPDATE workspace_attachments SET user_id='other'",
+    "UPDATE workspace_attachments SET state='delete_pending'", "UPDATE workspace_attachments SET updated_at='changed'"
+  ])('invalidates both selected detail and reviewed download after %s', async sql => {
+    const { database, bucket, check, meta, read } = await inbox();
+    const { headers, pins } = await check();
+    database.exec(sql);
+    for (const response of [await meta(headers), await read(pins)]) {
+      expect([404,409]).toContain(response.status);
+      expect(await response.text()).not.toMatch(/first bytes|owner@example|中文.txt|inbound\//u);
+    }
+    expect(bucket.reads).toBe(0);
+  });
+
+  test('requires an active or imported route and pins the absence of state even on an imported address', async () => {
+    const { database, detail, check, meta, read } = await inbox();
+    for (const state of ['pending', 'provisioning', 'deleting', 'unknown', 'error', 'deleted']) {
+      database.query('UPDATE mail_addresses SET routing_state=?').run(state);
+      expect((await detail()).status).toBe(404);
+    }
+    database.exec("UPDATE mail_addresses SET routing_state='imported'; DELETE FROM workspace_email_states");
+    const { pins, headers } = await check();
+    expect((await read(pins)).status).toBe(200);
+    database.exec("INSERT INTO workspace_email_states(id,user_id,email_message_id) VALUES ('new','owner','mail-1')");
+    expect((await meta(headers)).status).toBe(409);
+    expect((await read(pins)).status).toBe(409);
+  });
+
+  test('accepts exactly 256 KiB and allows cancellation followed by another verified selection', async () => {
+    const { database, bucket, check, read } = await inbox();
+    const bytes = new Uint8Array(256 * 1024).fill(97);
+    bucket.objects.set(key, bytes);
+    database.query("UPDATE workspace_attachments SET size=?, sha256=? WHERE id='attachment-1'")
+      .run(bytes.length, await sha256Hex(bytes));
+    const first = await read((await check()).pins);
+    expect(first.status).toBe(200);
+    await first.body!.cancel();
+    const second = await read((await check()).pins);
+    expect((await second.arrayBuffer()).byteLength).toBe(bytes.length);
+  });
+
+  test('archive before metadata also blocks new selections but leaves ordinary Web and v2 Archive intact', async () => {
+    const { database, detail, request, select, meta } = await inbox();
+    const { headers } = await select();
+    database.exec(archive);
+    expect((await meta(headers)).status).toBe(404);
+    expect((await detail()).status).toBe(404);
+    expect((await detail('')).status).toBe(200);
+    expect((await GET(request(''))).status).toBe(200);
+    const file = (await (await EXPORT(request(query + 'metadata'))).json() as { data: Metadata }).data;
+    expect(file.version).toBe(2);
+    const download = await EXPORT(request(query + 'download', { 'x-attachment-revision': file.exportRevision, 'x-attachment-sha256': file.sha256 }));
+    expect(await download.text()).toBe('first bytes');
+  });
+
+  test.each(["size=262145", "content_type='image/png'", "content_id='cid'", "inline=1, disposition='inline'",
+    "filename='legacy.bin'", 'sha256=NULL'])('omits usable pin for %s', async change => {
+    const { database, select } = await inbox();
+    database.exec('UPDATE workspace_attachments SET ' + change);
+    expect((await select()).headers['x-inbox-revision']).toBeNull();
+  });
+
+  test('rejects ambiguous object ownership and refuses even the storage read after archive during download HEAD', async () => {
+    const { database, bucket, check, read, meta } = await inbox();
+    const { headers, pins } = await check();
+    database.exec(`INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key)
+      SELECT 'duplicate','other','foreign','other',r2_key FROM workspace_attachments WHERE id='attachment-1'`);
+    expect((await meta(headers)).status).toBe(404);
+    expect((await read(pins)).status).toBe(404);
+    database.exec("DELETE FROM workspace_attachments WHERE id='duplicate'");
+    bucket.duringHead = () => database.exec(archive);
+    expect((await read(pins)).status).toBe(404);
+    expect(bucket.reads).toBe(0);
+  });
+
+  test('rechecks the active managed recipient after metadata HEAD', async () => {
+    const { database, bucket, select, meta } = await inbox();
+    const { headers } = await select();
+    bucket.duringHead = () => database.exec('UPDATE mail_domains SET enabled=0');
+    expect((await meta(headers)).status).toBe(404);
+  });
+
+  test.each([archive, 'UPDATE mail_addresses SET receive_enabled=0', "UPDATE mail_domains SET updated_at='changed'",
+    "UPDATE workspace_owner SET user_id='other'", "UPDATE workspace_sessions SET revoked_at='now'",
+    "UPDATE workspace_attachments SET r2_key='moved' WHERE id='attachment-1'"])('returns no bytes if read races %s', async sql => {
+    const { database, bucket, check, read } = await inbox();
+    const { pins } = await check();
+    bucket.duringStream = () => database.exec(sql);
+    const response = await read(pins);
+    expect([404,409]).toContain(response.status);
+    expect(await response.text()).not.toContain('first bytes');
+  });
+
+  test('detects same-length corruption and replacement before and during storage reads', async () => {
+    const { bucket, check, read } = await inbox();
+    const { pins } = await check();
+    bucket.version = 'replaced';
+    expect((await read(pins)).status).toBe(409);
+    expect(bucket.reads).toBe(0);
+    const current = await check();
+    bucket.duringStream = () => { bucket.version = 'changed-again'; };
+    expect((await read(current.pins)).status).toBe(409);
+    bucket.duringStream = undefined;
+    const last = await check();
+    bucket.objects.set(key, new TextEncoder().encode('corrupt!!!!'));
+    expect((await read(last.pins)).status).toBe(409);
   });
 });

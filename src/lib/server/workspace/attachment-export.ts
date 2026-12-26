@@ -7,6 +7,7 @@ import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { findOwnedAttachment } from '$lib/server/db/attachments';
 import { ApiError } from '$lib/server/http/api';
 import { MAX_OUTBOUND_ATTACHMENT_BYTES } from '$lib/server/outbound/gateway';
+import { inboxRevision, inboxScope } from './inbox-attachment';
 import { parseMailRead } from './mail-read';
 import { classifyCleanupKey, cleanupKeyHasEntityScope } from './r2-cleanup';
 
@@ -60,11 +61,12 @@ function objectVersion(row: FileRow, object: R2Object) {
 
 // Fixed field order. Private object keys and versions never leave the Worker.
 // This is a selection validator, never authority to bypass the current session.
-function revision(owner: string, id: string, row: FileRow, version: string) {
+function revision(owner: string, id: string, row: FileRow, version: string, selection: string | null) {
   const fields = ['attachment-export-v2', owner, id, row.relation_type, row.folder, row.message_id,
     row.mail_created, row.revision, row.archived_at, row.body_object_id, row.id, row.created_at, row.updated_at,
     row.state, row.filename, row.content_type, row.size, row.inline, row.disposition, row.content_id,
     row.sha256, row.r2_key, version];
+  if (selection) return 'v3.' + createHash('sha256').update(JSON.stringify(['inbox-export-v3', selection, fields])).digest('hex');
   return 'v2.' + createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 }
 
@@ -114,24 +116,37 @@ function verifiedBody(bytes: Uint8Array) {
 }
 
 export async function attachmentExport(env: CloudflareEnv, owner: string, id: string,
-  attachmentId: string, query: URLSearchParams, headers: Headers) {
+  attachmentId: string, query: URLSearchParams, headers: Headers, inbox?: { sessionId: string }) {
+  const selection = headers.get('x-inbox-revision');
+  if (inbox) {
+    if (!inbox.sessionId || !selection || !/^i3\.[a-f0-9]{64}$/u.test(selection)) invalid();
+  } else if (selection !== null) invalid();
   const mode = query.get('mode');
   const pin = headers.get('x-attachment-revision');
   const digest = headers.get('x-attachment-sha256');
   if (query.size !== 3 || !query.has('entityKind') || !query.has('folder') ||
       !/^[A-Za-z0-9:._-]{1,256}$/u.test(attachmentId) || headers.has('range') || headers.has('if-range')) invalid();
+  const revisionPattern = inbox ? /^v3\.[a-f0-9]{64}$/u : /^v2\.[a-f0-9]{64}$/u;
   if (mode === 'metadata') {
     if (pin !== null || digest !== null) invalid();
-  } else if (mode !== 'download' || !pin || !/^v2\.[a-f0-9]{64}$/u.test(pin) || !digest || !digestPattern.test(digest)) invalid();
+  } else if (mode !== 'download' || !pin || !revisionPattern.test(pin) || !digest || !digestPattern.test(digest)) invalid();
   const params = new URLSearchParams(query);
   params.delete('mode');
   const target = parseMailRead(id, params, 'body');
   if (target.entityKind === 'draft' || target.trash || !target.folder) invalid();
+  if (inbox && target.entityKind !== 'inbound') invalid();
   const bucket = env.BUCKET;
   if (!bucket) unavailable();
-  const snapshot = () => findOwnedAttachment(env.DB, owner, id, attachmentId, target, { requireCurrentOwner: true });
+  const snapshot = () => findOwnedAttachment(env.DB, owner, id, attachmentId, target, { requireCurrentOwner: true, inbox });
   const row = await snapshot();
   if (!row) missing();
+  const validateSelection = (file: FileRow) => {
+    if (!inbox) return null;
+    const scope = inboxScope(owner, id, file);
+    if (inboxRevision(scope, file) !== selection) mismatch();
+    return scope;
+  };
+  const scope = validateSelection(row);
   const sha256 = checkRow(row);
   if (digest !== null && digest !== sha256) mismatch();
   const head = async () => {
@@ -140,21 +155,24 @@ export async function attachmentExport(env: CloudflareEnv, owner: string, id: st
     return objectVersion(row, info);
   };
   const version = await head();
-  const exportRevision = revision(owner, id, row, version);
+  const exportRevision = revision(owner, id, row, version, selection);
   const recheck = async () => {
     const current = await snapshot();
     if (!current) missing();
+    validateSelection(current);
     checkRow(current);
-    if (revision(owner, id, current, version) !== exportRevision) mismatch();
+    if (revision(owner, id, current, version, selection) !== exportRevision) mismatch();
   };
   if (mode === 'metadata') {
     await recheck();
-    return { version: 2, ownerUserId: owner, id, entityKind: target.entityKind, folder: row.folder,
+    return { version: inbox ? 3 : 2, ...(scope ? { inboxScope: scope, inboxRevision: selection } : {}),
+      ownerUserId: owner, id, entityKind: target.entityKind, folder: row.folder,
       attachmentId, filename: row.filename, contentType: row.content_type, size: row.size,
       inline: Boolean(row.inline), contentId: row.content_id, disposition: row.disposition,
       state: row.state, sha256, exportRevision };
   }
   if (pin !== exportRevision) mismatch();
+  if (inbox) await recheck();
   const object = await bucket.get(row.r2_key).catch(unavailable);
   if (!object) missing();
   try {
@@ -167,6 +185,7 @@ export async function attachmentExport(env: CloudflareEnv, owner: string, id: st
   if (await head() !== version) mismatch();
   await recheck();
   return new Response(verifiedBody(bytes), { headers: {
+    ...(selection ? { 'x-inbox-revision': selection } : {}),
     'x-attachment-revision': exportRevision,
     'content-digest': 'sha-256=:' + Buffer.from(sha256, 'hex').toString('base64') + ':',
     'content-type': 'application/octet-stream',

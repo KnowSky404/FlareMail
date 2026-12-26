@@ -81,22 +81,68 @@ export function insertAttachment(db: D1Database, attachment: AttachmentInsert) {
 
 export type AttachmentTarget = Exclude<MailReadTarget, { entityKind: 'draft' }>;
 
+export interface InboxParent {
+  recipientAddressId: string;
+  domainId: string;
+  envelopeRecipient: string;
+  sentAt: string;
+  inboxVersion: string;
+}
+
+// Reuse the typed inbound source. Keep the identity and live session checks
+// in the same D1 statement as each file lookup, including after object I/O.
+function inboxSource(owner: string, publicId: string, sessionId: string) {
+  const mail = mailReadSource(owner, publicId, { entityKind: 'inbound', folder: 'inbox', trash: false }, 'attachment');
+  return {
+    source: `SELECT p.*, a.id AS recipientAddressId, d.id AS domainId,
+      e."to" AS envelopeRecipient, e."timestamp" AS sentAt,
+      json_array(s.id, s.token_hash, p.created_at, p.revision, p.body_object_id, e.message_id, e.dedupe_key,
+        CAST(doc.id AS TEXT), a.created_at, a.updated_at, a.display_name, a.routing_state, d.created_at, d.updated_at) AS inboxVersion
+      FROM (${mail.source}) p
+      JOIN workspace_owner o ON o.singleton=1 AND o.user_id=p.owner
+      JOIN workspace_users u ON u.id=p.owner
+      JOIN workspace_sessions s ON s.user_id=p.owner AND s.id=? AND s.revoked_at IS NULL
+        AND length(s.token_hash)>0 AND julianday(s.expires_at)>julianday(?)
+      JOIN email_messages e ON e.id=p.id AND e.owner_user_id=p.owner AND e.recipient_status='managed'
+      JOIN mail_addresses a ON a.id=e.mail_address_id AND a.owner_user_id=p.owner
+        AND a.lifecycle_status='active' AND a.receive_enabled=1 AND a.deleted_at IS NULL
+        AND a.routing_state IN ('active','imported')
+      JOIN mail_domains d ON d.id=a.domain_id AND d.id=e.mail_domain_id AND d.owner_user_id=p.owner AND d.enabled=1
+      JOIN workspace_search_documents doc ON doc.user_id=p.owner AND doc.entity_kind='inbound'
+        AND doc.entity_id=p.id AND doc.mail_address_id=a.id
+      WHERE p.archived_at IS NULL AND a.email COLLATE BINARY=e."to"
+        AND a.email COLLATE BINARY=(a.local_part || '@' || d.domain_name)
+        AND length(trim(a.updated_at))>0 AND length(trim(d.updated_at))>0
+        AND length(trim(p.created_at))>0 AND (p.revision IS NULL OR length(trim(p.revision))>0)`,
+    values: [...mail.values, sessionId, new Date().toISOString()]
+  };
+}
+
+export function findInboxParent(db: D1Database, owner: string, publicId: string, sessionId: string) {
+  const { source, values } = inboxSource(owner, publicId, sessionId);
+  return db.prepare(source).bind(...values).first<InboxParent>();
+}
+
 export async function findOwnedAttachment(
   db: D1Database, userId: string, publicId: string, attachmentId: string, target: AttachmentTarget,
-  options?: { requireCurrentOwner: true }
+  options?: { requireCurrentOwner: true; inbox?: { sessionId: string } }
 ) {
-  const { source, values } = mailReadSource(userId, publicId, target, 'attachment');
+  if (options?.inbox && target.entityKind !== 'inbound') return null;
+  const { source, values } = options?.inbox
+    ? inboxSource(userId, publicId, options.inbox.sessionId)
+    : mailReadSource(userId, publicId, target, 'attachment');
   return db.prepare(`WITH mail AS (${source})
     SELECT a.id, a.message_id, a.filename, a.content_type, a.size, a.inline, a.r2_key,
       a.relation_type, a.state, a.sha256, a.disposition, a.content_id, a.created_at, a.updated_at,
       m.folder, m.created_at AS mail_created, m.revision, m.archived_at, m.body_object_id
+      ${options?.inbox ? ', m.recipientAddressId, m.domainId, m.envelopeRecipient, m.sentAt, m.inboxVersion' : ''}
     FROM workspace_attachments a
     JOIN mail m ON a.message_id = m.id AND a.user_id = m.owner
     WHERE m.deleted_at IS NULL AND a.id = ? AND a.relation_type = ? AND a.state = 'ready'
       AND a.delete_after IS NULL
       ${options?.requireCurrentOwner ? 'AND EXISTS (SELECT 1 FROM workspace_owner o WHERE o.singleton = 1 AND o.user_id = m.owner)' : ''}
       AND NOT EXISTS (SELECT 1 FROM workspace_attachments x WHERE x.r2_key = a.r2_key AND x.id IS NOT a.id)
-  `).bind(...values, attachmentId, target.entityKind).first<{
+  `).bind(...values, attachmentId, target.entityKind).first<Partial<InboxParent> & {
     id: string; message_id: string; filename: string; content_type: string; size: number; inline: number;
     r2_key: string; sha256: string | null; relation_type: 'inbound' | 'message';
     state: 'ready'; disposition: AttachmentDisposition; content_id: string | null;

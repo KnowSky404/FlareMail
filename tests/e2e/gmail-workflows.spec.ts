@@ -1974,3 +1974,59 @@ test('binds current active search hits to typed bodies on the local Worker', asy
   expect(next.messages[0].id).not.toBe(first.messages[0].id);
   expect((await page.request.get('/api/workspace/mailbox?' + original + '&cursor=' + first.nextCursor)).status()).toBe(400);
 });
+
+test('binds the Inbox text file to active detail and rejects archive on the local Worker', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Local Worker contract.');
+  expect(new URL(baseURL!).origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const message = '/api/workspace/messages/email%3Ae2e-v3';
+  const detail = message + '/detail?attachmentScope=inbox-v3';
+  const file = message + '/attachments/e2e-text/export';
+  const base = '?entityKind=inbound&folder=inbox&mode=';
+  const endpoint = file + '/v3' + base;
+  expect((await page.request.get(endpoint + 'metadata')).status()).toBe(401);
+  await login(page);
+  const target = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+  const sql = async (...batch: { sql: string; params: string[] }[]) => {
+    const response = await page.request.post('/cdn-cgi/local/explorer/api/d1/database/' + target.databaseId + '/raw', { data: { batch } });
+    const data = await response.json();
+    expect(data.success, JSON.stringify(data.errors)).toBe(true);
+    expect(data.result.map((row: { success: boolean }) => row.success)).toEqual(batch.map(() => true));
+  };
+  const bytes = Buffer.from('Inbox v3 合成文本');
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const id = 'email:e2e-v3';
+  await sql({ sql: `INSERT INTO email_messages
+      (id, "from", "to", "timestamp", raw_key, owner_user_id, mail_address_id, mail_domain_id, recipient_status)
+      SELECT 'e2e-v3','sender@example.test',email,'2026-08-13T08:00:00Z','synthetic-v3',owner_user_id,id,domain_id,'managed'
+      FROM mail_addresses WHERE id=?`, params: [primaryAddressId] },
+    { sql: `INSERT INTO workspace_attachments
+      (id,user_id,message_id,filename,size,r2_key,sha256,content_type,updated_at)
+      SELECT 'e2e-text',owner_user_id,id,'文件.txt',?,'inbound/2026-08-13/e2e-v3/attachments/e2e-text/file.txt',?,'text/plain',created_at
+      FROM email_messages WHERE id='e2e-v3'`, params: [String(bytes.length), digest] });
+  try {
+    const selected = (await (await page.request.get(detail)).json()).data.detail;
+    expect(selected.inboxScope).toMatchObject({ id, recipientAddressId: primaryAddressId, envelopeRecipient: 'e2e-admin@flaremail.test',
+      domainId: '00000000-0000-4000-8000-000000000011', sentAt: '2026-08-13T08:00:00Z', status: 'active' });
+    const inboxRevision = selected.attachments[0].inboxRevision;
+    const headers = { 'x-inbox-revision': inboxRevision };
+    const metadata = () => page.request.get(endpoint + 'metadata', { headers });
+    const checked = (await (await metadata()).json()).data;
+    expect(checked).toMatchObject({ version: 3, id, inboxRevision, inboxScope: selected.inboxScope,
+      attachmentId: 'e2e-text', filename: '文件.txt', size: bytes.length, sha256: digest });
+    const download = () => page.request.get(endpoint + 'download', { headers: { ...headers,
+      'x-attachment-revision': checked.exportRevision, 'x-attachment-sha256': digest } });
+    const result = await download();
+    expect(result.status()).toBe(200);
+    expect(result.headers()['x-inbox-revision']).toBe(inboxRevision);
+    expect(result.headers()['x-attachment-revision']).toBe(checked.exportRevision);
+    expect(result.headers()['content-digest']).toBe('sha-256=:' + Buffer.from(digest, 'hex').toString('base64') + ':');
+    expect(await result.body()).toEqual(bytes);
+    await sql({ sql: `INSERT INTO workspace_email_states (id,user_id,email_message_id,archived_at)
+      SELECT 'v3-archive',owner_user_id,id,'now' FROM email_messages WHERE id=?`, params: ['e2e-v3'] });
+    for (const get of [metadata, download, () => page.request.get(detail)]) expect((await get()).status()).toBe(404);
+    expect((await page.request.get(file + base + 'metadata')).status()).toBe(200);
+  } finally {
+    await sql(...['workspace_email_states', 'workspace_attachments', 'email_messages'].map((table, i) =>
+      ({ sql: 'DELETE FROM ' + table + ' WHERE id=?', params: [['v3-archive', 'e2e-text', 'e2e-v3'][i]!] })));
+  }
+});
