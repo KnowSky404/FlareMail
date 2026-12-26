@@ -686,7 +686,8 @@ describe('versioned D1 migrations', () => {
       '0044_telegram_interactive_mail.sql',
       '0045_draft_text_operations.sql',
       '0046_trash_restore.sql',
-      '0047_typed_organization.sql'
+      '0047_typed_organization.sql',
+      '0048_draft_composition.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1126,4 +1127,27 @@ test('0047 preserves links and identity write counts while detecting same-time l
     db.exec(sql);
     expect(total()-before).toBe(1);
   }
+});
+
+test('0048 backfills live and trashed drafts, preserves raw bytes and tracks attachment ABA', () => {
+  using db = createDatabase();
+  applyMigrationsThrough(db,'0047_typed_organization.sql');
+  db.exec(`INSERT INTO workspace_drafts(id,user_id,bcc_json,deleted_at) VALUES('d','u','[opaque',NULL),('t','u','[]','now')`);
+  db.exec(readFileSync(join(migrationsDirectory,'0048_draft_composition.sql'),'utf8'));
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 48 });
+  expect(tableCount(db,'workspace_draft_generations')).toBe(2);
+  expect(db.query("SELECT bcc_json FROM workspace_drafts WHERE id='d'").get()).toEqual({ bcc_json: '[opaque' });
+  const token = () => db.query("SELECT generation FROM workspace_draft_generations WHERE draft_id='d'").get();
+  const before = token();
+  db.exec(`INSERT INTO workspace_attachments(id,user_id,message_id,relation_type,filename,r2_key)
+    VALUES('file','u','d','draft','a','path')`);
+  const linked = token();
+  expect(linked).not.toEqual(before);
+  db.exec("UPDATE workspace_attachments SET filename='b'; UPDATE workspace_attachments SET filename='a'");
+  expect(token()).not.toEqual(linked);
+  db.exec('DELETE FROM workspace_attachments');
+  expect(token()).not.toEqual(before);
+  db.exec("DELETE FROM workspace_drafts WHERE id='d'");
+  expect(token()).toBeNull();
+  expect(tableCount(db,'workspace_composition_operations')).toBe(0);
 });

@@ -583,6 +583,27 @@ describe('outbound workspace persistence', () => {
     database.close();
   });
 
+  test('rejects a stale draft before Web submission and keeps the concurrent edit and body', async () => {
+    const { env, database, session } = setup();
+    const gateway = new FakeOutboundGateway();
+    const original = { toEmail: 'alice@example.net', subject: 'Before', body: 'Body' };
+    const saved = await saveWorkspaceDraft(env, session, original);
+    const draftId = saved.message.id;
+    const current = { ...original, draftId, expectedUpdatedAt: saved.receipt.updatedAt };
+    const d1 = env.DB as unknown as TestD1;
+    d1.beforeBatch = async () => {
+      d1.beforeBatch = undefined;
+      database.query("UPDATE workspace_drafts SET subject='Newer',updated_at='2099-01-01T00:00:00Z' WHERE id=?").run(draftId);
+    };
+    await expect(sendWorkspaceMessage(env, session, current, { gateway })).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+    await expect(sendWorkspaceMessage(env, session, current, { gateway })).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+    expect(database.query('SELECT subject,body FROM workspace_drafts WHERE id=?').get(draftId))
+      .toEqual({ subject: 'Newer',body: 'Body' });
+    expect(database.query('SELECT id FROM workspace_messages WHERE id=?').get(draftId)).toBeNull();
+    expect(gateway.sent).toHaveLength(0);
+    database.close();
+  });
+
   test('transfers persisted labels when a draft is sent', async () => {
     const { env, database, session } = setup();
     const draft = await saveWorkspaceDraft(env, session, { toEmail: 'alice@example.net', subject: 'Labeled', body: 'Body' });

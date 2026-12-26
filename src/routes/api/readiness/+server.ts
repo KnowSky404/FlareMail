@@ -1,3 +1,4 @@
+import { hasCompositionStorage } from '$lib/server/db/composition';
 import { hasOrganizationStorage } from '$lib/server/db/organization';
 import { hasRestoreStorage } from '$lib/server/db/trash-restore';
 import { emailRoutingToken } from '$lib/server/cloudflare-credentials';
@@ -61,7 +62,8 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   if ((tables.results?.length ?? 0) !== REQUIRED_TABLES.length || !isWorkspaceRuntimeSchemaVersion(version?.schema_version)) return false;
   if (version.schema_version >= 45 && !await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_draft_text_operations'").first()) return false;
   if (version.schema_version >= 46 && !await hasRestoreStorage(db)) return false;
-  if (version.schema_version === 47 && !await hasOrganizationStorage(db)) return false;
+  if (version.schema_version >= 47 && !await hasOrganizationStorage(db)) return false;
+  if (version.schema_version === 48 && !await hasCompositionStorage(db)) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 

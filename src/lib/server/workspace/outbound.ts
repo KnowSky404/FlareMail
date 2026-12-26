@@ -1,6 +1,6 @@
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { getWorkspaceCapabilities, hasWorkspaceCoreTables } from '$lib/server/db/capabilities';
-import { deleteDraft, findOwnedDraft } from '$lib/server/db/drafts';
+import { assertActiveDraft, deleteDraft, draftGuardFailed, findOwnedDraft } from '$lib/server/db/drafts';
 import { assertDraftAttachmentSet, listAttachmentsForEntity, transferDraftAttachmentsToMessage, type StoredAttachmentRow } from '$lib/server/db/attachments';
 import { deleteBodyObjectRow, insertBodyObject, markBodyObjectDeletePending, findBodyObject } from '$lib/server/db/body';
 import {
@@ -367,9 +367,12 @@ export async function sendWorkspaceMessage(
     }
     return refreshedResult(env, session, existing.id);
   }
-  const existingDraft = draftId && capabilities.drafts ? await findOwnedDraft(env.DB, session.userId, draftId) : null;
+  const existingDraft = draftId && capabilities.drafts ? await findOwnedDraft(env.DB, session.userId, draftId, { activeOnly: true }) : null;
   if (draftId && (!capabilities.drafts || !existingDraft)) {
     throw new ApiError(404, 'DRAFT_NOT_FOUND', '草稿不存在或已被删除。', undefined, undefined, false);
+  }
+  if (existingDraft && composeInput.expectedUpdatedAt !== undefined && composeInput.expectedUpdatedAt !== existingDraft.updated_at) {
+    throw new DraftConflictError(mapDraftRow(existingDraft, session.profile));
   }
   const requestedSenderId = composeInput.senderAddressId === undefined && existingDraft
     ? existingDraft.sender_address_id ?? null
@@ -433,6 +436,7 @@ export async function sendWorkspaceMessage(
   serialized.bodyObjectId = bodyObject?.id ?? null;
   const statements: D1PreparedStatement[] = [];
   if (existingDraft) {
+    statements.push(assertActiveDraft(env.DB, session.userId, existingDraft));
     statements.push(assertDraftAttachmentSet(env.DB, {
       userId: session.userId,
       draftId: existingDraft.id,
@@ -474,7 +478,7 @@ export async function sendWorkspaceMessage(
   try {
     await env.DB.batch(statements);
   } catch (error) {
-    if (isUniqueConstraintError(error)) {
+    if (isUniqueConstraintError(error) || draftGuardFailed(error)) {
       const concurrent = await findMessageByIdempotencyKey(env.DB, session.userId, idempotencyKey);
       if (concurrent) {
         if (bodyObject) {
@@ -489,8 +493,9 @@ export async function sendWorkspaceMessage(
       await env.BUCKET.delete(bodyObject.key).catch(() => undefined);
     }
     if (existingDraft) {
-      const latest = await findOwnedDraft(env.DB, session.userId, existingDraft.id);
-      if (latest && Number(latest.attachment_revision ?? 0) !== attachmentRevision) {
+      const latest = await findOwnedDraft(env.DB, session.userId, existingDraft.id, { activeOnly: true });
+      if (!latest && draftGuardFailed(error)) throw new ApiError(409, 'DRAFT_STATE_CHANGED', '草稿状态已改变，请重新载入。');
+      if (latest && (draftGuardFailed(error) || Number(latest.attachment_revision ?? 0) !== attachmentRevision)) {
         throw new DraftConflictError(mapDraftRow(latest, session.profile));
       }
     }

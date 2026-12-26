@@ -1,3 +1,4 @@
+import { parseAddressJson } from '$lib/domain/mail';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { getMailboxMetrics } from '$lib/server/db/mailbox';
 import { findBodyObject, insertBodyObject, markBodyObjectDeletePending } from '$lib/server/db/body';
@@ -85,10 +86,13 @@ export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session
     : { ...session.profile, name: '', email: '', signature: '' };
 
   const timestamp = nextDraftTime(currentRow?.updated_at);
-  const draft = createDraftMessage({ id: requestedId, from, senderAddressId, replyTo: [], to: normalizedInput.to, toEmail: normalizedInput.toEmail, cc: normalizedInput.cc, bcc: normalizedInput.bcc,
+  const draft = createDraftMessage({ id: requestedId, from, senderAddressId, replyTo: parseAddressJson(currentRow?.reply_to_json), to: normalizedInput.to, toEmail: normalizedInput.toEmail, cc: normalizedInput.cc, bcc: normalizedInput.bcc,
     subject: normalizedInput.subject, body: normalizedInput.body, html: normalizedInput.html, starred: Boolean(currentRow?.is_starred), updatedAt: timestamp,
     messageId: normalizedInput.messageId, inReplyTo: normalizedInput.inReplyTo, references: normalizedInput.references });
   const serialized = serializeDraftForInsert(session.userId, draft);
+  // Legacy compose does not edit Reply-To. Preserve even opaque stored
+  // bytes and continue ignoring any client-supplied Reply-To header.
+  if (currentRow?.reply_to_json != null) serialized.replyToJson = currentRow.reply_to_json;
   serialized.createdAt = currentRow?.created_at ?? timestamp;
   serialized.updatedAt = timestamp;
   if (preserveCanonicalBody && previousObject) {

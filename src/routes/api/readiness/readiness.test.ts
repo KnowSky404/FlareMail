@@ -153,9 +153,19 @@ describe('/api/readiness', () => {
     expect((await health(database)).status).toBe(503);
   });
 
+  test('requires composition generations on 48 and keeps schema 47 ready', async () => {
+    using database = new Database(':memory:');
+    applyMigrations(database,'0047_typed_organization.sql');
+    expect((await health(database)).status).toBe(200);
+    database.exec(readFileSync(join(repositoryRoot,'migrations/0048_draft_composition.sql'),'utf8'));
+    expect((await health(database)).status).toBe(200);
+    database.exec('DROP TRIGGER composition_attachment_update');
+    expect((await health(database)).status).toBe(503);
+  });
+
   test('requires organization generations and receipts on 47', async () => {
     using database = new Database(':memory:');
-    applyMigrations(database);
+    applyMigrations(database,'0047_typed_organization.sql');
     expect((await health(database)).status).toBe(200);
     database.exec('DROP TRIGGER organization_link_delete');
     expect((await health(database)).status).toBe(503);

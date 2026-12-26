@@ -65,7 +65,7 @@ function scope(query: CollectionQuery) {
 async function signer(env: CloudflareEnv, workspace: WorkspaceContext, query: CollectionQuery) {
   const secret = env.SEARCH_PROOF_SIGNING_KEY;
   if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/u.test(secret) || /^(..)(?:\1){31}$/u.test(secret)
-    || !await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (46,47)").first()) {
+    || !await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (46,47,48)").first()) {
     throw new ApiError(503, 'COLLECTION_PROOF_UNAVAILABLE', '当前版本暂不支持集合详情。', undefined, undefined, false);
   }
   const session = await currentSearchSession(env.DB, workspace.id);
@@ -121,7 +121,7 @@ export async function collectionPage(env: CloudflareEnv, workspace: WorkspaceCon
   return { version: 1, ...scope(query), limit: query.limit, messages, nextCursor, hasMore: nextCursor !== null };
 }
 
-async function plainText(env: CloudflareEnv, row: CollectionRow) {
+export async function plainText(env: CloudflareEnv, row: CollectionRow) {
   let body = row.selectedBody;
   let hasHtml = Boolean(row.hasHtml);
   if (row.bodyId !== null) {

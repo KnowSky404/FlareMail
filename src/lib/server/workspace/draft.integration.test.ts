@@ -1,3 +1,4 @@
+import { selectComposition, previewComposition, patchComposition, lookupComposition } from './composition';
 import { createHash } from 'node:crypto';
 import { readDraftText, patchDraftText, lookupDraftText, requireTextSchema } from './draft-text';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
@@ -41,7 +42,11 @@ class D1 {
 class Bucket {
   readonly objects = new Set<string>();
   readonly values = new Map<string, Uint8Array>();
-  async put(key: string, value?: Uint8Array) { this.objects.add(key); if (value) this.values.set(key, new Uint8Array(value)); return { size: value?.byteLength }; }
+  async put(key: string, value?: Uint8Array) { this.objects.add(key); if (value) this.values.set(key, new Uint8Array(value)); return { size: value?.byteLength,version: key }; }
+  async head(key: string) {
+    const value = this.values.get(key);
+    return value ? { key,version: key,size: value.byteLength } : null;
+  }
   async get(key: string) {
     const bytes = this.values.get(key);
     if (!bytes) return null;
@@ -503,5 +508,260 @@ describe('narrow draft text operations', () => {
     expect((await lookup(big)).outcome).toBe('committed');
     expect((await read()).body).toBe(large);
     expect(bucket.objects.size).toBe(1);
+  });
+});
+
+describe('draft composition v1', () => {
+  const a = { id: 'session-1',userId: 'user-1',tokenHash: 'synthetic' };
+  const target = { entityKind: 'draft',id: 'same',folder: 'drafts',addressId: 'ada',domainId: 'zone' };
+  const inbound = { ...target,entityKind: 'inbound',id: 'email:same',folder: 'inbox' };
+  const sent = { ...target,entityKind: 'message',folder: 'sent' };
+  const addr = (email: string,name = '') => ({ name,email });
+  const bytes = (input: unknown) => new TextEncoder().encode(typeof input === 'string' ? input : JSON.stringify(input));
+  const op = (offset = 0) => Math.floor(Date.now()/1000)+offset+'.'+crypto.randomUUID();
+  const large = '正文🙂'.repeat(30000);
+  function setup() {
+    const { env,DB,database,bucket,session } = fixture();
+    database.exec(`INSERT INTO workspace_owner VALUES(1,'user-1');
+      INSERT INTO workspace_schema_metadata VALUES('flaremail',48,'now');
+      INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at) VALUES('session-1','user-1','synthetic','2999-01-01T00:00:00Z');
+      INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+        VALUES('zone','user-1','example.test','zone','worker');
+      INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,display_name,receive_enabled,send_enabled,routing_state)
+        VALUES('ada','user-1','zone','ada@example.test','ada','Ada',1,1,'active'),
+        ('team','user-1','zone','team@example.test','team','Team',1,1,'active'),
+        ('old','user-1','zone','old@example.test','old','Old',0,0,'deleted');
+      INSERT INTO workspace_drafts(id,user_id,sender_address_id,from_name,from_email,to_email,to_json,cc,cc_json,bcc_json,
+        reply_to_json,subject,body,in_reply_to,"references",thread_key,idempotency_key,is_starred)
+        VALUES('same','user-1','ada','Ada','ada@example.test','friend@example.test',
+        '[ {"name":"Friend", "email":"friend@example.test"} ]','copy@example.test','[]',
+        '[{"name":"Secret","email":"hidden@example.test"}]','[{"name":"Team","email":"team@example.test"}]',
+        'Draft','Original','legacy-parent','legacy-ref','thread','key',1);
+      INSERT INTO email_messages(id,owner_user_id,"from","to","timestamp",subject,text_body,raw_key,mail_address_id,
+        mail_domain_id,recipient_status,dedupe_key,idempotency_key,message_id,"references",to_json,cc_json,reply_to_json)
+        VALUES('same','user-1','External <from@example.test>','ada@example.test','2026-08-10T00:00:00Z','In','Visible','secret',
+        'ada','zone','managed','synthetic','synthetic','<parent@example.test>','<root@example.test>',
+        '[{"name":"","email":"old@example.test"},{"name":"To","email":"TO@example.test"},{"name":"","email":"team@example.test"}]',
+        '[{"name":"","email":"to@example.test"},{"name":"","email":"owner@example.test"},{"name":"","email":"copy@example.test"}]',
+        '[{"name":"Reply","email":"reply@example.test"}]');
+      UPDATE email_messages SET headers_json='[{"name":"from","value":"from@example.test"},{"name":"reply-to","value":"reply@example.test"}]';
+      INSERT INTO workspace_messages(id,user_id,folder,from_name,from_email,to_name,to_email,subject,preview,body,sent_at,
+        labels_json,is_read,is_starred,sender_address_id,bcc_json,reply_to_json,cc_json)
+        VALUES('same','user-1','sent','Ada','ada@example.test','Reader','reader@example.test','Out','','Sent text',
+        '2026-08-10T00:00:00Z','[]',1,0,'ada','[{"name":"","email":"hidden@example.test"}]',
+        '[{"name":"","email":"reply@example.test"}]','[{"name":"","email":"extra@example.test"}]')`);
+    const select = (t = target) => selectComposition(env,a,bytes({ ownerUserId: a.userId,target: t }));
+    const editor = async () => {
+      const result = await select();
+      if (!('updatedAt' in result)) throw new Error('expected editor');
+      return result;
+    };
+    const command = async (patch: object) => {
+      const current = await editor();
+      return { target,ownerUserId: a.userId,revision: current.revision,operationId: op(),expectedUpdatedAt: current.updatedAt,
+        bodyRevision: current.bodyRevision,attachmentRevision: current.attachmentRevision,
+        attachmentIds: current.attachments.map(f => f.id),patch };
+    };
+    const post = (input: unknown) => patchComposition(env,a,bytes(input));
+    const preview = async (source = inbound,mode = 'replyAll',revision?: string,attachments: unknown[] = []) =>
+      previewComposition(env,a,bytes({ target: source,ownerUserId: a.userId,revision: revision ?? (await select(source)).revision,
+        mode,includeText: true,attachments }));
+    const row = () => database.query('SELECT * FROM workspace_drafts').get() as Record<string,unknown>;
+    const receipts = () => database.query('SELECT count(*) AS n FROM workspace_composition_operations').get();
+    const lookup = (request: Awaited<ReturnType<typeof command>>) => lookupComposition(DB as unknown as D1Database,a,
+      new URLSearchParams('entityKind=draft&folder=drafts&id=same'),new Headers({
+        'x-composition-operation-id': request.operationId,
+        'x-composition-request-sha256': createHash('sha256').update(bytes(request)).digest('hex') }));
+    return { database,DB,bucket,env,session,select,editor,command,post,preview,row,receipts,lookup };
+  }
+
+  test('edits explicit fields without reserializing opaque fields or exposing hidden addresses', async () => {
+    const { database,post,command,row,editor } = setup();
+    database.exec("UPDATE workspace_drafts SET bcc_json='[legacy-invalid',reply_to_json='opaque'");
+    const before = row();
+    const draft = await editor();
+    expect(draft).toMatchObject({ hasBcc: true,replyTo: null,to: [addr('friend@example.test','Friend')] });
+    expect(JSON.stringify(draft)).not.toMatch(/legacy-invalid|opaque|synthetic|token_hash|thread_key/);
+    const result = await post(await command({ subject: '新主题' }));
+    expect(row()).toEqual({ ...before,updated_at: result.updatedAt,subject: '新主题' });
+    await expect(post(await command({ to: [] }))).rejects.toMatchObject({ status: 409 });
+    await post(await command({ senderAddressId: 'team',replyToAddressId: 'ada',body: '',to: [addr('ok@example.test','OK')],
+      cc: [],bcc: [addr('new-hidden@example.test')] }));
+    expect(row()).toMatchObject({ from_name: 'Team',from_email: 'team@example.test',sender_address_id: 'team',body: '',
+      reply_to_json: '[{"name":"Ada","email":"ada@example.test"}]',to_email: 'ok@example.test',cc: '',cc_json: '[]',
+      bcc_json: '[{"name":"","email":"new-hidden@example.test"}]',idempotency_key: 'key',thread_key: 'thread',is_starred: 1 });
+  });
+
+  test('rejects malformed and overlapping recipients, untrusted sender choices, hidden replacements and duplicate JSON', async () => {
+    const { post,command,receipts } = setup();
+    const request = await command({ subject: 'New' });
+    for (const patch of [{ to: [addr('bad')] },{ to: [addr('test@example.test','a\nb')] },{ cc: 'cc@example.test' },
+      { bcc: [addr('FRIEND@example.test')] },{ cc: [addr('copy@example.test'),addr('COPY@example.test')] },
+      { bcc: Array.from({ length: 49 },(_,i) => addr('bcc'+i+'@example.test')) },
+      { senderAddressId: 'old' },{ replyToAddressId: 'outside' },{ from: 'other' },{ html: '<b>x</b>' },
+      { subject: 'a\r\nb' },{ body: 'x'.repeat(1048577) },{ body: '\ud800' }]) {
+      await expect(post({ ...request,patch })).rejects.toMatchObject({ status: 400 });
+    }
+    const serialized = JSON.stringify({ ...request,patch: { to: [addr('x@example.test')] } });
+    await expect(post(serialized.replace('"name":','"na\\u006de":"x","name":'))).rejects.toMatchObject({ status: 400 });
+    await expect(post({ ...request,patch: { subject: 'Draft' } })).rejects.toMatchObject({ status: 409 });
+    expect(receipts()).toEqual({ n: 0 });
+  });
+
+  test('pins Owner, session, exact type, sender, domain, deletion and same-time edits inside the transaction', async () => {
+    for (const sql of ["UPDATE workspace_owner SET user_id='other'","UPDATE workspace_sessions SET token_hash='swapped'",
+      "UPDATE mail_domains SET enabled=0","UPDATE mail_addresses SET send_enabled=0 WHERE id='ada'",
+      "UPDATE mail_addresses SET display_name='Changed' WHERE id='team'","UPDATE workspace_drafts SET deleted_at='now'",
+      "UPDATE workspace_drafts SET user_id='other'", "UPDATE workspace_drafts SET bcc_json='changed'",
+      "UPDATE workspace_drafts SET is_starred=0; UPDATE workspace_drafts SET is_starred=1",
+      "INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key,relation_type) VALUES('id','user-1','same','x','key','draft'); DELETE FROM workspace_attachments"]) {
+      const { post,command,DB,database,receipts,row } = setup();
+      const request = await command({ subject: 'new' });
+      DB.beforeBatch = () => database.exec(sql);
+      await expect(post(request)).rejects.toMatchObject({ status: 409 });
+      expect(receipts()).toEqual({ n: 0 });
+      expect(row().subject).toBe('Draft');
+    }
+  });
+
+  test('preserves exact Web and typed edit concurrency and returns one digest-bound receipt after a lost reply', async () => {
+    const { post,command,DB,receipts,lookup,env,session,row } = setup();
+    const request = await command({ subject: 'first' });
+    await expect(lookup(request)).rejects.toMatchObject({ status: 404 });
+    const stale = await command({ subject: 'later' });
+    DB.afterCommit = () => { throw new Error('lost acknowledgement'); };
+    const [one,two] = await Promise.all([post(request),post(request)]);
+    expect(one).toEqual(two);
+    expect(await lookup(request)).toEqual(one);
+    expect(receipts()).toEqual({ n: 1 });
+    await expect(post({ ...request,patch: { subject: 'second' } })).rejects.toMatchObject({ status: 409 });
+    await expect(post(stale)).rejects.toMatchObject({ status: 409 });
+    await expect(post({ ...stale,operationId: op(-86401) })).rejects.toMatchObject({ status: 410 });
+    await expect(saveWorkspaceDraft(env,session,input({ draftId: 'same',expectedUpdatedAt: request.expectedUpdatedAt })))
+      .rejects.toBeInstanceOf(DraftConflictError);
+    expect(row().subject).toBe('first');
+  });
+
+  test('uses only stored visible roles for local replies and forwards, with no sender switch or state changes', async () => {
+    const { preview,database,receipts } = setup();
+    const changes = () => database.query('SELECT total_changes() AS n').get();
+    const before = changes();
+    const reply = await preview();
+    expect(reply.draft).toMatchObject({ from: { addressId: 'ada' },to: [addr('reply@example.test','Reply')],
+      cc: [addr('to@example.test','To'),addr('copy@example.test')],subject: 'Re: In',body: '\n\n> Visible',
+      inReplyTo: '<parent@example.test>',references: '<root@example.test> <parent@example.test>' });
+    const original = await preview(sent);
+    expect(original.draft).toMatchObject({ to: [addr('reader@example.test')],cc: [addr('extra@example.test')] });
+    const forward = await preview(inbound,'forward');
+    expect(forward.draft).toMatchObject({ to: [],cc: [],attachments: [],inReplyTo: null,references: null });
+    expect(forward.draft.body).not.toContain('@');
+    expect(JSON.stringify([reply,original,forward])).not.toMatch(/hidden|bcc|secret|old@example|synthetic/i);
+    expect(changes()).toEqual(before);
+    expect(receipts()).toEqual({ n: 0 });
+    database.exec(`UPDATE email_messages SET reply_to_json='[]',headers_json='[{"name":"from","value":"from@example.test"}]'`);
+    expect((await preview()).draft.to).toEqual([addr('from@example.test','External')]);
+    database.exec(`UPDATE email_messages SET reply_to_json='[{"name":"","email":"team@example.test"}]'`);
+    await expect(preview()).rejects.toMatchObject({ status: 409 });
+    database.exec("UPDATE email_messages SET reply_to_json='[bad'");
+    await expect(preview()).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('rejects visible From gaps, lossy raw Cc and self plus aliases without hiding distinct external plus mail', async () => {
+    const { database,preview } = setup();
+    database.exec(`UPDATE email_messages SET reply_to_json='[]',headers_json='[]'`);
+    await expect(preview()).rejects.toMatchObject({ status: 409 });
+    database.exec(`UPDATE email_messages SET headers_json='[{"name":"from","value":"from@example.test"}]',
+      cc_json='[]',cc='unexpected@example.test, unverified <actual@example.test>'`);
+    await expect(preview()).rejects.toMatchObject({ status: 409 });
+    database.exec(`UPDATE email_messages SET cc='',cc_json='[{"name":"","email":"team+x@example.test"},
+      {"name":"","email":"old+tag@example.test"},{"name":"","email":"owner+x@example.test"},
+      {"name":"","email":"to+plus@example.test"}]'`);
+    expect((await preview()).draft.cc.map(r => r.email)).toEqual(['to@example.test','to+plus@example.test']);
+    database.exec(`UPDATE email_messages SET reply_to_json='[{"name":"","email":"team+tag@example.test"}]',
+      headers_json='[{"name":"reply-to","value":"team+tag@example.test"}]'`);
+    await expect(preview()).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('rejects edits that make a draft unreadable and preserves server-only Reply-To across legacy autosave', async () => {
+    const { post,command,row,env,session,database,editor,receipts } = setup();
+    const saved = await post(await command({ replyToAddressId: 'ada' }));
+    const reply = row().reply_to_json;
+    await saveWorkspaceDraft(env,session,input({ draftId: 'same',expectedUpdatedAt: saved.updatedAt,replyTo: ['forged@example.test'] }));
+    expect(row().reply_to_json).toBe(reply);
+    database.query('UPDATE workspace_drafts SET reply_to_json=?').run('x'.repeat(16100));
+    const before = row();
+    await expect(post(await command({ cc: [addr('updated@example.test','Y'.repeat(180))] }))).rejects.toMatchObject({ status: 409 });
+    expect(row()).toEqual(before);
+    expect(receipts()).toEqual({ n: 1 });
+    expect((await editor()).replyTo).toBeNull();
+  });
+
+  test('verifies staged canonical bytes, rechecks before activation and retires only the winning old object', async () => {
+    const { post,command,editor,row,database,bucket,DB,lookup } = setup();
+    const first = await command({ body: large });
+    const saved = await post(first);
+    expect(saved.bodyRevision).toBeTruthy();
+    expect((await editor()).body).toBe(large);
+    const previous = row();
+    const next = await command({ body: large+'!' });
+    DB.beforeBatch = () => database.exec("UPDATE workspace_drafts SET is_starred=0");
+    await expect(post(next)).rejects.toMatchObject({ status: 409 });
+    DB.beforeBatch = undefined;
+    expect(row().body_object_id).toBe(previous.body_object_id);
+    expect(database.query('SELECT state FROM mail_body_objects ORDER BY rowid').all()).toEqual([{ state: 'active' },{ state: 'delete_pending' }]);
+    expect(bucket.objects.size).toBe(2);
+    await post(await command({ body: 'small' }));
+    expect(row().body_object_id).toBeNull();
+    expect(database.query("SELECT count(*) AS n FROM mail_body_objects WHERE state='active'").get()).toEqual({ n: 0 });
+    expect(await lookup(first)).toEqual(saved);
+  });
+
+  test('never activates a corrupt upload, rotated staged object or historic HTML projection', async () => {
+    for (const mode of ['corrupt','rotated','html']) {
+      const { post,command,bucket,editor,receipts,env,session } = setup();
+      if (mode === 'html') {
+        await saveWorkspaceDraft(env,session,input({ draftId: 'same',expectedUpdatedAt: (await editor()).updatedAt,html: '<p>Rich</p>' }));
+        await expect(editor()).rejects.toMatchObject({ status: 409 });
+      } else {
+        const put = bucket.put.bind(bucket);
+        bucket.put = async (key,value) => {
+          const object = await put(key,value);
+          if (mode === 'corrupt') bucket.values.get(key)![0] ^= 1;
+          return mode === 'rotated' ? { ...object,version: 'replaced' } : object;
+        };
+        await expect(post(await command({ body: large }))).rejects.toMatchObject({ status: 409 });
+        expect((await editor()).body).toBe('Original');
+      }
+      expect(receipts()).toEqual({ n: 0 });
+    }
+  });
+
+  test('never replays on an ambiguous batch without a matching receipt', async () => {
+    const { DB,command,post,lookup,receipts } = setup();
+    const request = await command({ body: large });
+    let attempts = 0;
+    DB.batch = async () => { attempts++; throw new Error('connection closed'); };
+    await expect(post(request)).rejects.toMatchObject({ status: 503 });
+    await expect(lookup(request)).rejects.toMatchObject({ status: 404 });
+    expect(attempts).toBe(1);
+    expect(receipts()).toEqual({ n: 0 });
+  });
+
+  test('fails closed on stale, foreign, unmapped or quarantined sources and unselected attachments', async () => {
+    for (const sql of ["UPDATE email_messages SET owner_user_id='other'","UPDATE email_messages SET mail_address_id=NULL",
+      "UPDATE email_messages SET reply_to_json='[]'","UPDATE mail_addresses SET receive_enabled=0 WHERE id='ada'",
+      "UPDATE mail_addresses SET email='replaced@example.test' WHERE id='old'",
+      "INSERT INTO workspace_email_states(user_id,email_message_id,quarantined_at) VALUES('user-1','same','now')",
+      "INSERT INTO workspace_email_states(user_id,email_message_id,deleted_at) VALUES('user-1','same','now')"]) {
+      const { select,preview,database } = setup();
+      const { revision } = await select(inbound);
+      database.exec(sql);
+      await expect(preview(inbound,'replyAll',revision)).rejects.toMatchObject({ status: 409 });
+    }
+    const { preview,select,post,command } = setup();
+    await expect(preview(inbound,'forward',undefined,[{ id: 'x',sha256: '0'.repeat(64),exportRevision: 'x',inboxRevision: null }]))
+      .rejects.toMatchObject({ status: 409 });
+    await expect(select({ ...sent,id: 'email:same' })).rejects.toMatchObject({ status: 400 });
+    await expect(post({ ...await command({ subject: 'no' }),target: sent })).rejects.toMatchObject({ status: 400 });
   });
 });

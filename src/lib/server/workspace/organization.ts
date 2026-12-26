@@ -32,7 +32,7 @@ export async function organizationScope(event: RequestEvent) {
   const operation = event.request.headers.get('x-organization-operation-id');
   const digest = event.request.headers.get('x-organization-request-sha256');
   if (event.url.search || (event.request.method !== 'GET' && (operation !== null || digest !== null))) invalid();
-  if (!await db.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=47").first()
+  if (!await db.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (47,48)").first()
     || !await hasOrganizationStorage(db)) {
     throw new ApiError(503,'ORGANIZATION_UNAVAILABLE','当前版本暂不支持此整理操作。',undefined,undefined,false);
   }

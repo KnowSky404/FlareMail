@@ -18,7 +18,7 @@ function unknown(): never {
 }
 
 export async function requireRestoreSchema(db: D1Database) {
-  if (!await db.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (46,47)").first() || !await hasRestoreStorage(db)) {
+  if (!await db.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (46,47,48)").first() || !await hasRestoreStorage(db)) {
     throw new ApiError(503, 'TRASH_RESTORE_UNAVAILABLE', '当前版本暂不支持此恢复操作。', undefined, undefined, false);
   }
 }
