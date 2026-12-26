@@ -666,6 +666,137 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
+## Draft composition v1
+
+Use the normal authenticated Owner session on schema 48. Base path
+`/api/workspace/composition/v1`. Responses use the standard `data` envelope.
+Send UTF-8 JSON with the usual same-origin protection. No query keys on
+POST or PATCH. Unknown and duplicate keys, including nested duplicates,
+are rejected. Both POSTs are read-only with an 8192-byte request limit.
+
+### Select a draft or source
+
+POST `/selection` with exactly `{ownerUserId,target}`. The target has five
+required strings `{entityKind,id,folder,addressId,domainId}`. Copy the exact
+managed identity and typed public ID. A draft uses `draft` and `drafts`.
+For an original use `message` with underlying `sent` or `inbox`, or `inbound`
+with exactly one `email:` ID prefix and `inbox`. No ID inference, Trash,
+quarantine, inactive identity, or automatic change to the default sender.
+The exact address must support sending and a receiving source also requires
+an active or imported receive route. This check cannot establish live
+provider readiness.
+
+The response contains `version:1`, `ownerUserId`, `target`, opaque
+`revision`, `subject`, `archivedAt`, `from` (the proposed **local sender**)
+and ordered `attachments` with `{id,filename,contentType,size,sha256}`.
+The revision compares current session, identity directory, entity, body and
+file state. It conveys no authority by itself. For a source, only eligible
+forward candidates are listed. No file bytes or external resources are loaded.
+
+An existing draft additionally returns `updatedAt`, nullable `bodyRevision`,
+`attachmentRevision`, `body`, `to`, `cc`, `hasBcc`, `replyTo` and `options`.
+The sender and options contain `{addressId,domainId,name,email,canSend,canReceive}`.
+Address lists use `[{name,email}]`. Null lists signal opaque stored data.
+Bcc is write-only. Treat `hasBcc:true` as present or opaque. Never initialize
+a replacement from an empty UI field. If recipients cannot be validated,
+keep their fields untouched or ask for explicit replacement of affected roles.
+Require an exact active managed draft sender with matching stored display
+name. HTML drafts, unassigned or renamed senders, oversized or unverified
+objects and unresolved files cannot be edited through this contract.
+Never silently flatten content or fall back to the Web replacement path.
+
+### Confirm a field patch
+
+PATCH the base path with exactly the fields shown. Record the operation ID
+and lowercase hex SHA-256 of the **exact transmitted bytes** before submission.
+
+```json
+{
+  "ownerUserId": "owner",
+  "target": {"entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"address","domainId":"domain"},
+  "revision": "<selection revision>",
+  "expectedUpdatedAt": "<selection updatedAt>",
+  "bodyRevision": null,
+  "attachmentRevision": 0,
+  "attachmentIds": [],
+  "operationId": "<ten Unix seconds digits>.<lowercase UUIDv4>",
+  "patch": {"subject":"Review","cc":[{"name":"A","email":"a@example.test"}]}
+}
+```
+
+Copy the selection pins unchanged. Supply the exact ordered attachment IDs.
+Use the existing typed upload, rename and removal routes separately and
+reselect afterwards. A field patch cannot attach, remove, reorder or copy
+files. Draft files require unique active references, stored and R2 SHA-256,
+version and matching upload metadata. At most ten files, 8 MiB each, 12 MiB
+total. In-progress and failed files block selection. The directory limit is
+100 managed addresses including inactive entries.
+
+| Optional patch key | Meaning when present |
+| --- | --- |
+| `to`, `cc`, `bcc` | Replace that entire role with explicit name/email pairs. An empty array clears it. Up to 50 unique recipients overall, each serialized role at most 4096 UTF-8 bytes. No overlaps across roles. |
+| `senderAddressId` | Select an exact `canSend` option. Only the server resolves From. |
+| `replyToAddressId` | Select an exact `canReceive` option or null to clear. This is draft metadata. Existing Web sends do not transmit custom Reply-To. |
+| `subject` | At most 998 UTF-8 bytes without controls. |
+| `body` | Explicit plain text up to 1 MiB without NUL. Empty string clears the text. |
+
+Request and canonical body limits are each 2 MiB. The visible address
+projection must fit 16 KiB and stored Bcc must fit 16 KiB. Omitted fields,
+raw recipient bytes, threading, idempotency key, flags and attachment order
+are retained. Only real changes commit. The conditional draft mutation,
+object activation and retirement, and receipt share one D1 batch. Each
+staged body uses a unique key, conditional put, verified read-back, final
+version check and delayed cleanup. R2 and D1 do not share a transaction.
+
+After interruption use only GET on the base path with
+`?entityKind=draft&folder=drafts&id=<encoded draft ID>` and headers
+`X-Composition-Operation-Id` and `X-Composition-Request-SHA256`.
+Commit and lookup return `data.operation` with `version:1`, `outcome:"committed"`,
+`ownerUserId`, `entityKind:"draft"`, `folder:"drafts"`, `id`, `operationId`,
+`requestSha256`, `updatedAt`, `bodyRevision`, `attachmentRevision` and
+`expiresAt` in Unix seconds. Verify the frozen digest and identity. This is
+a historical receipt, even after a later edit or removal. Reselect for current
+state and preserve any newer local typing. Identical submissions have one
+effect. Different bytes with the same ID conflict. IDs can be at most 60
+seconds ahead and expire after 24 hours. Limit 1024 live receipts per Owner,
+pruning up to 16 expired entries per success.
+
+Malformed requests return 400. A 409 conflict requires fresh inspection.
+Missing confirmation (404), expiry (410), service error (503) or transport
+failure after a write leaves the outcome uncertain. Never automatically
+replay or infer success from a mailbox refresh.
+
+### Build an unsaved reply-all or forward
+
+POST `/preview` with exactly `{ownerUserId,target,revision,mode,includeText,attachments}`
+using the selected source and a Boolean quote choice. Show the full returned
+composition for confirmation. Response fields are `version:1`, `localOnly:true`,
+`ownerUserId`, `target`, `revision`, `mode`, `includeText` and
+`draft:{from,to,cc,subject,body,inReplyTo,references,attachments}`. No automatic
+draft creation, mark-read, HTML loading, file download, upload or send.
+
+- `replyAll` requires an empty attachment array. Inbound mail uses stored
+  Reply-To or verified visible From. Original visible To and Cc become
+  copies. Sent mail keeps its original To and Cc roles. Deduplicate To first
+  and exclude owned addresses including inactive aliases, plus-tag variants,
+  profile/login and locally collected catch-all domains. Missing primary,
+  ambiguous headers and unsafe recipients fail closed. Use the stored
+  canonical headers available after ingest. Original RFC completeness cannot
+  be recovered. Neither Bcc nor envelope-only addresses become recipients.
+- `forward` starts with empty recipients and no thread headers. Include text
+  or at least one explicitly chosen file reference. Select zero to three
+  non-inline `.txt` files of type `text/plain` up to 256 KiB each. Send
+  `{id,sha256,exportRevision,inboxRevision}` for each. Use current Inbox v3
+  detail and export metadata for nonarchived inbound files. For Sent use
+  typed export v2 metadata and explicit null `inboxRevision`. No downgrade.
+  Returned file references include those pins and display metadata. They are
+  not downloaded or attached bytes. If a later user action needs file bytes,
+  use the corresponding pinned export separately and verify the content
+  digest and plain-text encoding. Stop if the selection changed.
+- Quote text comes only from verified plain text, up to 1 MiB before quoting.
+  A missing, truncated or HTML-only body cannot be quoted. Recheck the
+  selection after every interruption. Never treat preview as a send grant.
+
 ## Draft text operations v1 (schema 45)
 
 Use `/api/workspace/drafts/:id/text?entityKind=draft&folder=drafts` with the
@@ -1055,7 +1186,7 @@ never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 ### Typed organization v1
 
 Use the existing authenticated Owner session, JSON responses under `data`, and
-the normal same-origin write protections. All routes require schema 47 and
+the normal same-origin write protections. All routes require schema 47 or 48 and
 reject URL parameters. Both POST requests take UTF-8 JSON of at most 32 KiB
 with exactly the keys specified below. Duplicate keys, unknown fields, implicit
 selections and fallback to older mutations are forbidden.
@@ -1134,7 +1265,7 @@ reauthentication. Older schemas return 503 for this opt-in feature.
 ### Verified collection details v1
 
 Use these two opt-in GET endpoints with an active Owner session. They are
-available on schemas 46 and 47 with the separately approved server-only
+available on schemas 46–48 with the separately approved server-only
 `SEARCH_PROOF_SIGNING_KEY`. They derive a collection-specific session key
 with HMAC-SHA256 and separate purposes for cursors, revisions and selections.
 Search proofs and ordinary mailbox cursors cannot be interchanged with them.
@@ -1363,7 +1494,7 @@ maintenance command does not perform remote destructive trash cleanup.
 ### Typed single-item Trash restore v1
 
 Use only `/api/workspace/trash/restore/v1` with a current Owner mailbox session and
-schema 46 or 47. This opt-in contract never falls back to ID-only Web operations.
+schema 46, 47 or 48. This opt-in contract never falls back to ID-only Web operations.
 Responses below describe the normal `data` envelope. No R2, send, purge, read
 flag change or release from quarantine is part of this contract.
 

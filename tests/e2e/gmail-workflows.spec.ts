@@ -2253,3 +2253,99 @@ test('commits a frozen typed organization on local Worker D1, retaining Web and 
     await sql('DELETE FROM workspace_organization_operations WHERE operation_id IN (SELECT value FROM json_each(?))',[JSON.stringify(operations)]);
   }
 });
+
+test('edits a pinned draft and previews local reply-all and forward on Worker D1 and R2', async ({ page,baseURL },info) => {
+  test.skip(info.project.name !== 'desktop','Local composition contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const endpoint = '/api/workspace/composition/v1';
+  const post = (path: string,data: object) => page.request.post(endpoint+path,{ headers: { origin },data });
+  expect((await post('/selection',{})).status()).toBe(401);
+  await login(page);
+  const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+  const sql = async (statement: string, params: string[]) => {
+    const response = await page.request.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',
+      { data: { batch: [{ sql: statement,params }] } });
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  const created = await mutateLocal(page,'/api/workspace/drafts','POST',{
+    subject: 'Worker composition',body: 'Inline',senderAddressId: primaryAddressId,bcc: ['hidden@example.test']
+  });
+  const { id,ownerUserId,updatedAt } = created.data.receipt;
+  const target = { id,entityKind: 'draft',folder: 'drafts',addressId: primaryAddressId,domainId: '00000000-0000-4000-8000-000000000011' };
+  const select = async (source = target) => {
+    const response = await post('/selection',{ ownerUserId,target: source });
+    expect(response.status(),await response.text()).toBe(200);
+    expect(await response.text()).not.toMatch(/hidden@example|token_hash|r2_key|snapshot|raw_key|synthetic-source/u);
+    return (await response.json()).data;
+  };
+  const draft = '/api/workspace/drafts/'+id;
+  const fileId = crypto.randomUUID();
+  const scope = '?entityKind=draft&folder=drafts';
+  const op = () => Math.floor(Date.now()/1000)+'.'+crypto.randomUUID();
+  const operationId = op();
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  try {
+    const attached = await page.request.put(draft+'/attachments/'+fileId+scope+'&'+new URLSearchParams({
+      filename: 'worker.txt',size: '3',expectedUpdatedAt: updatedAt,bodyRevision: 'null',attachmentRevision: '0'
+    }),{ data: Buffer.from('abc'),headers: { origin,'content-type': 'text/plain','x-flaremail-sha256': digest('abc') } });
+    expect(attached.status(),await attached.text()).toBe(200);
+    const editor = await select();
+    expect(editor).toMatchObject({ hasBcc: true,attachments: [{ id: fileId,sha256: digest('abc') }] });
+    const body = '合成正文'.repeat(24000);
+    const request = { operationId,ownerUserId,target,expectedUpdatedAt: editor.updatedAt,bodyRevision: editor.bodyRevision,
+      attachmentRevision: editor.attachmentRevision,attachmentIds: [fileId],revision: editor.revision,
+      patch: { subject: 'Saved',body,cc: [{ name: 'Copy',email: 'copy@example.test' }],replyToAddressId: supportAddressId } };
+    const sendPatch = (data = request) => page.request.patch(endpoint,{ data: JSON.stringify(data),
+      headers: { origin,'content-type': 'application/json' } });
+    const lookup = () => page.request.get(endpoint+scope+'&id='+encodeURIComponent(id),{ headers: {
+      'x-composition-operation-id': operationId,'x-composition-request-sha256': digest(JSON.stringify(request)) } });
+    expect((await lookup()).status()).toBe(404);
+    const [one,two] = await Promise.all([sendPatch(),sendPatch()]);
+    for (const response of [one,two,await lookup()]) {
+      expect(response.status(),await response.text()).toBe(200);
+      expect((await response.json()).data.operation).toMatchObject({ id,outcome: 'committed',operationId,attachmentRevision: 1 });
+    }
+    expect((await sendPatch({ ...request,operationId: op() })).status()).toBe(409);
+    expect(await select()).toMatchObject({ subject: 'Saved',body,hasBcc: true,replyTo: [{ email: 'support@flaremail.test' }] });
+    const web = (await (await page.request.get(draft+scope)).json()).data;
+    expect(web.message.subject).toBe('Saved');
+    expect(web.receipt.bodyRevision).toBeTruthy();
+
+    const source = { ...target,id: 'email:e2e-v3',entityKind: 'inbound',folder: 'inbox' };
+    await sql(`INSERT INTO email_messages(id,"from","to","timestamp",subject,raw_key,owner_user_id,mail_address_id,mail_domain_id,
+        recipient_status,headers_json,dedupe_key,idempotency_key,text_body,cc_json)
+      SELECT 'e2e-v3','sender@example.test',email,'2026-08-13T08:00:00Z','Hello','unused',owner_user_id,id,domain_id,'managed',
+        '[{"name":"from","value":"sender@example.test"}]','synthetic-source','synthetic-source','Plain',
+        '[{"name":"","email":"support+tag@flaremail.test"},{"name":"","email":"team@example.test"}]'
+      FROM mail_addresses WHERE id=?`,[primaryAddressId]);
+    const sha256 = digest('Inbox v3 合成文本');
+    await sql(`INSERT INTO workspace_attachments(id,user_id,message_id,filename,size,r2_key,sha256,content_type,updated_at)
+      SELECT 'e2e-text',owner_user_id,id,'文件.txt',?,'inbound/2026-08-13/e2e-v3/attachments/e2e-text/file.txt',?,'text/plain',created_at
+      FROM email_messages WHERE id='e2e-v3'`,[String(Buffer.byteLength('Inbox v3 合成文本')),sha256]);
+    const { revision } = await select(source);
+    const preview = (mode: string,attachments: object[] = []) =>
+      post('/preview',{ ownerUserId,target: source,revision,mode,includeText: true,attachments });
+    const reply = await preview('replyAll');
+    expect(reply.status(),await reply.text()).toBe(200);
+    expect((await reply.json()).data.draft).toMatchObject({ to: [{ email: 'sender@example.test' }],cc: [{ email: 'team@example.test' }] });
+    const url = '/api/workspace/messages/email%3Ae2e-v3';
+    const details = (await (await page.request.get(url+'/detail?attachmentScope=inbox-v3')).json()).data.detail;
+    const inboxRevision = details.attachments[0].inboxRevision;
+    const metadata = await page.request.get(url+'/attachments/e2e-text/export/v3?entityKind=inbound&folder=inbox&mode=metadata',
+      { headers: { 'x-inbox-revision': inboxRevision } });
+    const pin = { id: 'e2e-text',sha256,inboxRevision,exportRevision: (await metadata.json()).data.exportRevision };
+    const forward = await preview('forward',[pin]);
+    expect(forward.status(),await forward.text()).toBe(200);
+    expect((await forward.json()).data).toMatchObject({ localOnly: true,draft: { to: [],cc: [],attachments: [pin] } });
+    expect((await preview('forward',[{ ...pin,sha256: '0'.repeat(64) }])).status()).toBe(409);
+    await sql("UPDATE email_messages SET subject='Moved' WHERE id='e2e-v3'",[]);
+    expect((await preview('replyAll')).status()).toBe(409);
+  } finally {
+    await sql("DELETE FROM workspace_attachments WHERE id IN (?,'e2e-text')",[fileId]);
+    await sql("DELETE FROM email_messages WHERE id='e2e-v3'",[]);
+    await sql('DELETE FROM workspace_drafts WHERE id=?',[id]);
+    await sql('DELETE FROM workspace_composition_operations WHERE operation_id=?',[operationId]);
+    await sql("DELETE FROM mail_body_objects WHERE entity_type='draft' AND entity_id=?",[id]);
+  }
+});

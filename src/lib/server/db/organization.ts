@@ -25,15 +25,15 @@ export async function hasOrganizationStorage(db: D1Database) {
 }
 
 const clock = "CAST(strftime('%s','now') AS INTEGER)";
-const actor = `WITH actor AS (
+export const actor = `WITH actor AS (
   SELECT u.id AS owner, json_array(u.id,s.id,s.token_hash,s.expires_at,s.auth_method,s.principal_id) AS session,
     CAST(c.catalog AS TEXT) AS catalog, CAST(c.selection AS TEXT) AS selection
   FROM workspace_owner o JOIN workspace_users u ON u.id=o.user_id
   JOIN workspace_sessions s ON s.user_id=u.id JOIN workspace_organization_clock c ON c.singleton=1
   WHERE o.singleton=1 AND u.id=? AND s.id=? AND s.token_hash=? AND s.auth_method=? AND s.principal_id IS ?
     AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')
-    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=47))`;
-const auth = (a: Actor) => [a.userId,a.id,a.tokenHash,a.authMethod ?? 'local',a.principalId ?? null];
+    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (47,48)))`;
+export const auth = (a: Actor) => [a.userId,a.id,a.tokenHash,a.authMethod ?? 'local',a.principalId ?? null];
 const raw = (t: CollectionTarget) => t.entityKind === 'inbound' ? t.id.slice(6) : t.id;
 const kind = (t: CollectionTarget) => t.entityKind === 'message' ? 'workspace' : t.entityKind;
 const params = (a: Actor, t: CollectionTarget) => [...auth(a),raw(t),t.folder,t.addressId,t.domainId];

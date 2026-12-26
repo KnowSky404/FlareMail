@@ -99,9 +99,9 @@ function branch(kind: MailboxEntityKind, query: CollectionQuery | null, target: 
 }
 
 // Explicit active targets share the exact typed mapping, with no collection
-// membership assumption or body fetch. Caller supplies the authenticated actor.
-export function activeTargetSql(target: CollectionTarget) {
-  return branch(target.entityKind, null, target, false);
+// membership assumption. Only explicit composition requests include inline text. Caller supplies the authenticated actor.
+export function activeTargetSql(target: CollectionTarget, text = false) {
+  return branch(target.entityKind, null, target, text);
 }
 
 export function collectionRows(db: D1Database, session: ActiveSessionCapabilityRow, workspace: WorkspaceContext,
