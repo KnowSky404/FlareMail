@@ -172,6 +172,27 @@ describe('mailbox cursor v3', () => {
     });
   }
 
+  test('preserves valid UTC seconds and milliseconds as distinct binary keys', () => {
+    for (const timestamp of ['2024-02-29T23:59:59Z', '2024-02-29T23:59:59.000Z', '2024-02-29T23:59:59.999Z', '+010000-01-01T00:00:00.000Z']) {
+      expect(parse(encodeMailboxCursor({ ...base, timestamp })).cursor?.timestamp).toBe(timestamp);
+    }
+  });
+
+  test('rejects invalid calendar values and unsupported timestamp spellings in both directions', () => {
+    const valid = JSON.parse(Buffer.from(encodeMailboxCursor(base), 'base64url').toString());
+    const error = expect.objectContaining({ status: 400, code: 'INVALID_CURSOR' });
+    for (const timestamp of [
+      '2023-02-29T12:00:00Z', '2026-04-31T12:00:00.000Z', '2026-13-01T12:00:00Z',
+      '2026-01-01T24:00:00Z', '2026-01-01T12:00:60Z', '2026-01-01T12:00:00+00:00',
+      '2026-01-01 12:00:00', '2026-01-01T12:00:00.1Z', '2026-01-01T12:00:00.0000Z',
+      '2026-01-01t12:00:00z', '2026-01-01T12:00:00Z ', '2026-01-01T12:00:00Z\n'
+    ]) {
+      const malformed = Buffer.from(JSON.stringify({ ...valid, timestamp })).toString('base64url');
+      expect(() => parse(malformed)).toThrow(error);
+      expect(() => encodeMailboxCursor({ ...base, timestamp })).toThrow(error);
+    }
+  });
+
   test('rejects stale v2, noncanonical, malformed, oversize and incomplete tokens', () => {
     const valid = encodeMailboxCursor(base);
     const json = Buffer.from(valid, 'base64url').toString();

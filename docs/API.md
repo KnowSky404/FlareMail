@@ -94,6 +94,11 @@ Omit `cursor` on the first page. Pass the opaque `nextCursor` unchanged in the
 same Owner session with the same effective scope, including category and label.
 A valid page size may change. A null cursor ends pagination. Results are ordered
 by timestamp, public ID and entity kind descending, using binary comparisons.
+The timestamp key keeps its exact stored spelling. Alongside canonical
+`toISOString()` timestamps, v3 accepts valid UTC seconds in
+`YYYY-MM-DDTHH:mm:ssZ` form. For example, a key ending in `:00Z` sorts
+before `:00.999Z` in descending binary order. Adding milliseconds to a
+cursor changes the boundary and invalidates its signature.
 The boundary survives removal of the last row. Concurrent edits can change
 membership between pages.
 

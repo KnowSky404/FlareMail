@@ -97,6 +97,17 @@ function invalidCursor() {
   });
 }
 
+// D1 compares the stored text. Only expand whole seconds for calendar validation.
+function cursorTimestamp(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 27) throw invalidCursor();
+  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)
+    ? value.slice(0, -1) + '.000Z'
+    : value;
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== iso) throw invalidCursor();
+  return value;
+}
+
 /** One canonical representation for all views, including legacy category aliases. */
 function cursorPayload(scope: MailboxCursorContext & Pick<MailboxQuery, 'folder' | 'section'>, position: MailboxPosition) {
   return {
@@ -104,7 +115,7 @@ function cursorPayload(scope: MailboxCursorContext & Pick<MailboxQuery, 'folder'
     query: scope.query, filter: scope.filter, category: scope.category ?? 'all',
     identityFilter: scope.identityFilter ? { kind: scope.identityFilter.kind, id: scope.identityFilter.id } : null,
     deliveryStatus: scope.deliveryStatus, labelId: scope.labelId ?? null,
-    timestamp: position.timestamp, id: position.id, entityKind: position.entityKind
+    timestamp: cursorTimestamp(position.timestamp), id: position.id, entityKind: position.entityKind
   };
 }
 
@@ -140,8 +151,7 @@ export function decodeMailboxCursor(
   try {
     const bytes = Buffer.from(value, 'base64url');
     const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as MailboxCursor;
-    if (typeof parsed.timestamp !== 'string' || new Date(parsed.timestamp).toISOString() !== parsed.timestamp ||
-      typeof parsed.id !== 'string' || !/^[A-Za-z0-9:._-]{1,256}$/u.test(parsed.id) ||
+    if (typeof parsed.id !== 'string' || !/^[A-Za-z0-9:._-]{1,256}$/u.test(parsed.id) ||
       !['message', 'draft', 'inbound'].includes(parsed.entityKind) ||
       typeof parsed.mac !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(parsed.mac)) throw invalidCursor();
     // Rebuild from validated request fields. This also rejects missing/extra keys,

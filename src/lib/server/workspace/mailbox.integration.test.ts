@@ -1635,17 +1635,19 @@ test('flag writes preserve archive and never resurrect deleted mail', async () =
 });
 
 describe('session-bound mailbox keysets', () => {
-  test('orders same-time, same-ID messages, inbound and drafts across one-row page boundaries', async () => {
+  test.each(['2026-08-13T13:00:00.000Z', '2026-08-13T13:00:00Z'])(
+    'orders same-ID messages, inbound and drafts across one-row page boundaries at %s', async (timestamp) => {
     const { env, workspace, database } = fixture();
     database.exec(`
-      UPDATE workspace_messages SET id = 'email:incoming-1', sent_at = '2026-08-13T13:00:00.000Z' WHERE id = 'inbox-z';
-      UPDATE workspace_drafts SET id = 'email:incoming-1', updated_at = '2026-08-13T13:00:00.000Z';
+      UPDATE email_messages SET "timestamp" = '${timestamp}' WHERE id = 'incoming-1';
+      UPDATE workspace_messages SET id = 'email:incoming-1', sent_at = '${timestamp}' WHERE id = 'inbox-z';
+      UPDATE workspace_drafts SET id = 'email:incoming-1', updated_at = '${timestamp}';
       INSERT INTO workspace_email_states (id, user_id, email_message_id, is_starred)
         VALUES ('state', 'user-1', 'incoming-1', 1);
       INSERT INTO workspace_messages (id, user_id, folder, from_name, from_email, to_name, to_email, subject, body, sent_at, is_starred)
-        VALUES ('Z', 'user-1', 'sent', '', '', '', '', '', '', '2026-08-13T13:00:00.000Z', 1),
-               ('a', 'user-1', 'sent', '', '', '', '', '', '', '2026-08-13T13:00:00.000Z', 1),
-               ('foreign', 'user-2', 'inbox', '', '', '', '', '', '', '2026-08-13T13:00:00.000Z', 1);
+        VALUES ('Z', 'user-1', 'sent', '', '', '', '', '', '', '${timestamp}', 1),
+               ('a', 'user-1', 'sent', '', '', '', '', '', '', '${timestamp}', 1),
+               ('foreign', 'user-2', 'inbox', '', '', '', '', '', '', '${timestamp}', 1);
     `);
     const params = new URLSearchParams({ folder: 'starred', limit: '1' });
     for (const [id, entityKind, folder] of [
