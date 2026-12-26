@@ -30,3 +30,15 @@ No schema, send, reply, forward, authentication, Access policy or deployment cha
   actual local Worker/D1/R2. Require independent code and security review.
   Revert the source commit as a unit if needed. Preserve stored objects and
   reconcile uncertain writes before retries.
+
+## Manual saves in a live editor
+
+Freeze the submitted input before asynchronous work. A successful save may
+close only the originating editor with no newer edits. If editing continued,
+keep the latest text and recipient input and advance only the saved baseline,
+draft ID, body revision, attachment set and timestamp from that submission.
+A copy gets its own ID and no inherited attachments. Overwrite still uses
+the confirmed server version. Suppress duplicate submissions and pause on
+uncertain outcomes. Ignore delayed responses after editor replacement.
+Verify with a gated local POST response, including a later save to the same
+ID, copy, overwrite and discard followed by another editor.

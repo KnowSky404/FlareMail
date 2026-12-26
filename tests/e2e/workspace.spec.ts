@@ -3504,3 +3504,165 @@ test('queues typing during a slow attachment upload against the committed revisi
   expect(saves).toBe(2);
   await expect(body).toHaveValue('Edited during upload');
 });
+
+for (const action of ['manual', 'copy', 'overwrite', 'discard'] as const) {
+  test(`keeps newer edits across delayed ${action} draft acknowledgement`, async ({ page }, info) => {
+    test.skip(info.project.name !== 'desktop', 'Local Web draft save sequencing.');
+    await login(page);
+    const compose = page.getByRole('dialog', { name: /新邮件|编辑草稿/u });
+    const subject = compose.getByRole('textbox', { name: '主题', exact: true });
+    const body = compose.getByRole('textbox', { name: '正文', exact: true });
+    const title = 'E2E delayed ' + action;
+    const open = () => page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+    let sourceId = '';
+    if (action === 'copy' || action === 'overwrite') {
+      const saved = await page.evaluate(async (subject) => {
+        const response = await fetch('/api/workspace/drafts', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subject, body: 'Original' })
+        });
+        return (await response.json()).data.message.id;
+      }, title);
+      sourceId = saved;
+      await page.reload();
+      await openDraftEditor(page, title);
+      await updateServerDraft(page, title, 'Concurrent edit');
+      await body.fill('First edit');
+      await expect(compose.getByText('服务器版本已更新', { exact: true })).toBeVisible();
+    } else {
+      await open();
+    }
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let committedId = '';
+    const writes: Record<string, unknown>[] = [];
+    await page.route('**/api/workspace/drafts', async (route) => {
+      writes.push(route.request().postDataJSON());
+      if (writes.length !== 1) return route.continue();
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      committedId = (await response.json()).data.receipt.id;
+      await gate;
+      await route.fulfill({ response });
+    });
+    if (!sourceId) {
+      await subject.fill(title);
+      await body.fill('First edit');
+    }
+    let finishReload: (() => Promise<void>) | undefined;
+    if (action === 'copy') {
+      // The earlier server-version GET must not take over an in-flight copy.
+      let releaseReload!: () => void;
+      const pendingReload = new Promise<void>((resolve) => { releaseReload = resolve; });
+      const detail = '/api/workspace/drafts/' + sourceId;
+      await page.route('**' + detail, async (route) => {
+        const response = await route.fetch();
+        await pendingReload;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      const started = page.waitForRequest((request) => request.url().endsWith(detail));
+      await compose.getByRole('button', { name: '载入服务器版本' }).click();
+      await started;
+      finishReload = async () => {
+        const done = page.waitForResponse((response) => response.url().endsWith(detail));
+        releaseReload();
+        await (await done).finished();
+      };
+    }
+    const command = action === 'copy' ? '另存为新草稿' : action === 'overwrite' ? '明确覆盖' : '保存草稿';
+    const first = page.waitForResponse((response) => response.url().endsWith('/api/workspace/drafts'));
+    try {
+      await compose.getByRole('button', { name: command, exact: true }).click();
+      await expect.poll(() => committedId).not.toBe('');
+      await expect(compose.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled();
+      await finishReload?.();
+      expect((await readDraft(page, committedId)).body).toBe('First edit');
+      await expect(body).toHaveValue('First edit');
+      if (action === 'discard') {
+        await compose.getByRole('button', { name: '关闭', exact: true }).click();
+        await page.getByRole('button', { name: '放弃改动' }).click();
+        await open();
+      }
+      await subject.fill(title + ' latest');
+      await body.fill('Edited after submission');
+      await compose.getByRole('button', { name: 'HTML 写信选项' }).click();
+      await compose.locator('#compose-html').fill('<p>Latest HTML</p>');
+      expect(writes).toHaveLength(1);
+    } finally {
+      release();
+    }
+    await (await first).finished();
+    await expect(compose.getByRole('status').filter({ hasText: '已自动保存于' })).toBeVisible();
+    await expect(subject).toHaveValue(title + ' latest');
+    await expect(body).toHaveValue('Edited after submission');
+    await expect(compose.locator('#compose-html')).toHaveValue('<p>Latest HTML</p>');
+    expect(writes).toHaveLength(2);
+    expect(writes[1]?.saveAsCopy).toBeUndefined();
+    expect(writes[1]?.overwrite).toBeUndefined();
+    if (action === 'discard') {
+      expect(writes[1]?.draftId).toBeUndefined();
+      expect((await readDraft(page, committedId)).body).toBe('First edit');
+    } else {
+      expect(writes[1]?.draftId).toBe(committedId);
+      const detail = await page.request.get('/api/workspace/drafts/' + committedId);
+      expect((await detail.json()).data).toMatchObject({
+        message: { subject: title + ' latest', body: 'Edited after submission' }, html: '<p>Latest HTML</p>'
+      });
+      if (action === 'copy') {
+        expect(committedId).not.toBe(sourceId);
+        expect((await readDraft(page, sourceId)).body).toBe('Concurrent edit');
+      }
+      if (action === 'overwrite') expect(committedId).toBe(sourceId);
+    }
+  });
+}
+
+for (const edit of ['recipient-clear', 'recipient-paste'] as const) {
+  test(`keeps newer edits across delayed ${edit} draft acknowledgement`, async ({ page }, info) => {
+    test.skip(info.project.name !== 'desktop', 'Local Web recipient draft sequencing.');
+    await login(page);
+    await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+    const compose = page.getByRole('dialog', { name: '新邮件' });
+    const recipient = compose.getByRole('combobox', { name: '收件人', exact: true });
+    const save = compose.getByRole('button', { name: '保存草稿', exact: true });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let committedId = '';
+    let writes = 0;
+    await page.route('**/api/workspace/drafts', async (route) => {
+      if (++writes !== 1) return route.continue();
+      const response = await route.fetch();
+      committedId = (await response.json()).data.receipt.id;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const value = edit === 'recipient-clear' ? 'clear@example.test' : 'valid@example.test, incomplete';
+    await compose.getByRole('textbox', { name: '正文', exact: true }).fill('Recipient race');
+    try {
+      await save.click();
+      await expect.poll(() => committedId).not.toBe('');
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 1_000));
+      if (edit === 'recipient-clear') {
+        await recipient.fill(value);
+      } else {
+        await recipient.evaluate((element, text) => {
+          const data = new DataTransfer();
+          data.setData('text/plain', text);
+          element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        }, value);
+      }
+    } finally {
+      release();
+    }
+    await expect(save).toBeEnabled();
+    await expect(recipient).toHaveValue(value);
+    await expect(compose.getByRole('status').filter({ hasText: /^未保存$/u })).toBeVisible();
+    await recipient.fill('');
+    await page.clock.runFor(2_500);
+    await expect(recipient).toHaveValue('');
+    expect(writes).toBe(1);
+    const detail = await page.request.get('/api/workspace/drafts/' + committedId);
+    expect((await detail.json()).data.message.toAddresses).toEqual([]);
+  });
+}

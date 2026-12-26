@@ -73,11 +73,15 @@
     recipientSuggestions = [],
     authExpired = false,
     pending = false,
+    manualSaving = false,
+    savedAttachments,
+    savedAttachmentRevision,
     autosaveStatus = 'idle',
     autosaveMessage = '',
     onClose,
     onDiscard,
     onInputChange,
+    onRecipientEdit,
     onPrepareAttachments,
     onAttachmentBusyChange,
     onAttachmentUncertain,
@@ -97,6 +101,9 @@
     recipientSuggestions?: MailAddress[];
     authExpired?: boolean;
     pending?: boolean;
+    manualSaving?: boolean;
+    savedAttachments?: ComposeInput['attachments'];
+    savedAttachmentRevision?: number;
     autosaveStatus?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
     autosaveMessage?: string;
     expectedUpdatedAt?: string | undefined;
@@ -105,6 +112,7 @@
     /** Optional discard path; the parent can clear the live compose state without autosaving. */
     onDiscard?: () => void;
     onInputChange?: (input: ComposeInput) => void;
+    onRecipientEdit?: () => void;
     onAttachmentUncertain?: (draftId: string) => void;
     onAttachmentBusyChange?: (busy: boolean) => void;
     onPrepareAttachments?: (input: ComposeInput) => Promise<ComposeInput>;
@@ -193,6 +201,11 @@
         expectedUpdatedAt,
         ...(bodyRevision !== undefined ? { bodyRevision } : {})
       });
+      // A copy or confirmed overwrite may have a different attachment set.
+      if (savedAttachments && savedAttachmentRevision !== undefined) {
+        input = { ...input, attachments: savedAttachments, attachmentRevision: savedAttachmentRevision };
+        renameValues = Object.fromEntries(savedAttachments.flatMap((attachment) => attachment.id ? [[attachment.id, attachment.filename]] : []));
+      }
     }
   });
 
@@ -258,17 +271,19 @@
   const attachmentFailed = $derived(attachmentTasks.some((task) => task.state === 'failed'));
   const persistedAttachmentBlocked = $derived((input.attachments ?? []).some((attachment) => attachment.state && attachment.state !== 'ready'));
   const sendDisabled = $derived(authExpired || pending || sending || showCloseConfirm || Boolean(draftConflict) || forwardAttachmentImporting || attachmentBusy || attachmentFailed || persistedAttachmentBlocked || !validation.ok || !selectedSender || selectedSenderBlockReason !== null);
+  const unsavedRecipient = $derived(hasPendingRecipient && autosaveStatus === 'saved');
   const autosaveTone = $derived(
     autosaveStatus === 'error'
       ? 'text-[var(--fm-danger)]'
-      : autosaveStatus === 'saved'
+      : autosaveStatus === 'saved' && !unsavedRecipient
         ? 'text-[var(--fm-success)]'
         : autosaveStatus === 'saving'
           ? 'text-[var(--fm-warning)]'
           : 'text-[var(--fm-text-muted)]'
   );
   const mobileAutosaveStatus = $derived(
-    autosaveStatus === 'saved' ? t('compose.statusSaved')
+    unsavedRecipient ? t('compose.statusUnsaved')
+      : autosaveStatus === 'saved' ? t('compose.statusSaved')
       : autosaveStatus === 'saving' ? t('compose.statusSaving')
         : autosaveStatus === 'error' ? t('compose.statusError')
           : autosaveStatus === 'dirty' ? t('compose.statusUnsaved') : ''
@@ -543,6 +558,8 @@
 
   function updateRecipientDraft(field: 'to' | 'cc' | 'bcc', value: string) {
     recipientDraft = { ...recipientDraft, [field]: value };
+    // Keep unfinished addresses local until commitRecipient accepts them.
+    if (manualSaving || draftConflict) onRecipientEdit?.();
     if (field === 'to') {
       toSuggestionsOpen = true;
       activeToSuggestion = 0;
@@ -616,6 +633,7 @@
     const entries = inspectAddressList(combined);
     if (entries.some((entry) => !entry.address)) {
       recipientDraft = { ...recipientDraft, [field]: combined };
+      if (manualSaving || draftConflict) onRecipientEdit?.();
       touched = { ...touched, [field]: true };
       return;
     }
@@ -643,7 +661,7 @@
   }
 
   function saveAndClose() {
-    if (authExpired || closeDisabled) return;
+    if (authExpired || closeDisabled || manualSaving) return;
     showCloseConfirm = false;
     void onClose(inputWithRecipientDrafts);
   }
@@ -941,7 +959,7 @@
           <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
         </div>
         <div class="compose-save max-sm:hidden"><Button variant="ghost" size="sm" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
-        <span class={`min-w-0 truncate text-xs ${autosaveTone}`} role="status" aria-live="polite">{autosaveMessage}</span>
+        <span class={`min-w-0 truncate text-xs ${autosaveTone}`} role="status" aria-live="polite">{unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
         <span class="compose-shortcut hidden text-[11px] text-[var(--fm-text-muted)] md:inline"><kbd class="rounded border border-[var(--fm-border)] px-1 py-0.5 font-mono">⌘/Ctrl + Enter</kbd> {t('compose.send')}</span>
       </div>
       <div class="compose-footer-actions flex shrink-0 items-center justify-end gap-2 pb-[env(safe-area-inset-bottom)] sm:pb-0">
@@ -974,7 +992,7 @@
     {#snippet footer()}
       <div class="flex w-full flex-wrap justify-end gap-2">
         <Button variant="ghost" onclick={() => (showCloseConfirm = false)}>{t('compose.continueEditing')}</Button>
-        <Button variant="outline" disabled={authExpired || closeDisabled} onclick={saveAndClose}>{t('compose.saveAndClose')}</Button>
+        <Button variant="outline" disabled={authExpired || closeDisabled || manualSaving} onclick={saveAndClose}>{t('compose.saveAndClose')}</Button>
         <Button variant="danger" disabled={closeDisabled} onclick={discardAndClose}>{t('compose.discardChanges')}</Button>
       </div>
     {/snippet}
