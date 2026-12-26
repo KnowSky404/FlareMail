@@ -2082,3 +2082,94 @@ test('restores one typed Trash selection and reconciles the receipt on the local
     await sql('DELETE FROM workspace_trash_restore_operations WHERE operation_id=?',[operationId]);
   }
 });
+
+test('reads verified collection details without marking read on the local Worker and R2', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Local Worker collection contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const endpoint = '/api/workspace/collections/v1';
+  const archive = 'collection=archive&identity=address:' + primaryAddressId;
+  const list = (scope: string) => page.request.get(endpoint + '?' + scope);
+  expect((await list(archive)).status()).toBe(401);
+  expect((await page.request.get(endpoint + '/detail')).status()).toBe(401);
+  await login(page);
+  if (process.env.FLAREMAIL_E2E_NO_SEARCH_KEY === 'true' || process.env.FLAREMAIL_E2E_MCP === 'true') {
+    expect((await list(archive)).status()).toBe(503);
+    const path = endpoint + '/detail?' + archive + '&id=email%3Atest&entityKind=inbound&folder=inbox&domainId=zone&addressId=addr';
+    const proof = 'cp1.2000000000.' + 'a'.repeat(43) + '.' + 'b'.repeat(43);
+    expect((await page.request.get(path, { headers: { 'x-collection-proof': proof } })).status()).toBe(503);
+    expect((await page.request.get('/api/workspace/mailbox?folder=archive')).status()).toBe(200);
+    return;
+  }
+  const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+  const sql = async (statement: string, params: string[]) => {
+    const response = await page.request.post('/cdn-cgi/local/explorer/api/d1/database/' + databaseId + '/raw',
+      { data: { batch: [{ sql: statement, params }] } });
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  const body = '合成正文'.repeat(23000);
+  const created = await mutateLocal(page, '/api/workspace/drafts', 'POST', {
+    subject: 'Collection R2', senderAddressId: primaryAddressId, body,
+    to: [{ name: 'Reader', email: 'reader@example.test' }], bcc: [{ name: 'Hidden', email: 'hidden@example.test' }]
+  });
+  const draftId = created.data.message.id;
+  expect(created.data.receipt.bodyRevision).toBeTruthy();
+  const inbound = 'collection-inbound';
+  const hit = async (scope: string, id: string) => {
+    const response = await list(scope);
+    expect(response.status(), await response.text()).toBe(200);
+    const item = (await response.json()).data.page.messages.find((m: { id: string }) => m.id === id);
+    expect(item).toBeTruthy();
+    expect(JSON.stringify(item)).not.toMatch(/hidden@example|"bodyId"|"objectKey"|synthetic-source|"bcc\w*"|"provider"/iu);
+    const { entityKind, folder, addressId, domainId } = item;
+    const query = new URLSearchParams({ id,entityKind,folder,addressId,domainId });
+    const path = endpoint + '/detail?' + scope + '&' + query;
+    const open = (proof = item.proof) => page.request.get(path, { headers: { 'x-collection-proof': proof } });
+    return { item, path, open };
+  };
+  try {
+    await sql(`INSERT INTO email_messages(id,owner_user_id,"from","to","timestamp",subject,raw_key,text_body,
+      html_body,dedupe_key,idempotency_key,mail_address_id,mail_domain_id,recipient_status)
+      SELECT ?,owner_user_id,'Sender <sender@example.test>',email,'2026-08-19T08:00:00Z','Collection Inbox',
+        'unused','完整文本','<p>hidden HTML</p>','synthetic-source','synthetic-source',id,domain_id,'managed'
+      FROM mail_addresses WHERE id=?`,[inbound,primaryAddressId]);
+    await sql(`INSERT INTO workspace_email_states(id,user_id,email_message_id,archived_at)
+      SELECT 'collection-state',owner_user_id,id,'2026-08-20T08:00:00Z' FROM email_messages WHERE id=?`,[inbound]);
+    await sql(`INSERT INTO mail_labels(id,owner_user_id,name,name_key,created_at,updated_at)
+      SELECT 'collection-work',owner_user_id,'Collection work','collection work',created_at,created_at
+      FROM email_messages WHERE id=?`,[inbound]);
+    await sql(`INSERT INTO mail_message_labels(owner_user_id,label_id,message_kind,message_id,created_at)
+      SELECT owner_user_id,'collection-work','inbound',id,created_at FROM email_messages WHERE id=?`,[inbound]);
+    const labeled = await hit('collection=label&label=collection-work','email:' + inbound);
+    expect((await (await labeled.open()).json()).data.labelName).toBe('Collection work');
+    await sql("DELETE FROM mail_message_labels WHERE label_id='collection-work' AND message_id=?",[inbound]);
+    expect((await labeled.open()).status()).toBe(409);
+    const selected = await hit(archive,'email:' + inbound);
+    expect((await page.request.get(selected.path)).status()).toBe(400);
+    expect((await selected.open(selected.item.proof + 'x')).status()).toBe(400);
+    const checked = await selected.open();
+    expect(checked.status()).toBe(200);
+    expect(checked.headers()['cache-control']).toContain('no-store');
+    expect(await checked.json()).toMatchObject({ data: { entityKind: 'inbound', folder: 'inbox', collection: 'archive',
+      body: '完整文本', read: false, revision: selected.item.revision } });
+    expect(await checked.text()).not.toContain('hidden HTML');
+    expect((await hit(archive,'email:' + inbound)).item.read).toBe(false);
+    await sql('UPDATE workspace_email_states SET archived_at=NULL WHERE email_message_id=?',[inbound]);
+    expect((await selected.open()).status()).toBe(409);
+
+    await sql('UPDATE workspace_drafts SET is_starred=1 WHERE id=?',[draftId]);
+    const draft = await hit('collection=starred',draftId);
+    const detail = await draft.open();
+    expect(detail.status()).toBe(200);
+    expect((await detail.json()).data.body === body).toBe(true);
+    expect((await detail.text()).includes('hidden@example.test')).toBe(false);
+    await sql('UPDATE workspace_drafts SET is_starred=0 WHERE id=?',[draftId]);
+    expect((await draft.open()).status()).toBe(409);
+  } finally {
+    await sql("DELETE FROM mail_labels WHERE id='collection-work' AND owner_user_id IN (SELECT owner_user_id FROM email_messages WHERE id=?)",[inbound]);
+    await sql('DELETE FROM workspace_email_states WHERE email_message_id=?',[inbound]);
+    await sql('DELETE FROM email_messages WHERE id=?',[inbound]);
+    await mutateLocal(page, '/api/workspace/messages/' + draftId, 'DELETE');
+    await mutateLocal(page, '/api/workspace/trash/' + draftId, 'DELETE');
+  }
+});

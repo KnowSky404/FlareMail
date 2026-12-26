@@ -1052,6 +1052,82 @@ returns `searchTotal` and `searchHitFields`; each result can include a bounded
 `searchSnippet` whose private-use delimiters are rendered as text highlights,
 never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 
+### Verified collection details v1
+
+Use these two opt-in GET endpoints with an active Owner session. They are
+available on schema 46 with the separately approved server-only
+`SEARCH_PROOF_SIGNING_KEY`. They derive a collection-specific session key
+with HMAC-SHA256 and separate purposes for cursors, revisions and selections.
+Search proofs and ordinary mailbox cursors cannot be interchanged with them.
+The [scope and acceptance plan](specs/collection-details.md) covers this
+source batch.
+
+1. List with `GET /api/workspace/collections/v1?collection=label&label=work&limit=40`.
+   Supply exactly one `collection` from `archive`, `starred`, `label`. Only
+   Label requires and permits `label`, the canonical owned ID. Optional
+   `identity=domain:ID` or `identity=address:ID` narrows the selection.
+   Use 1–40 for `limit` (default 40). For another page, repeat the selection
+   scope and send its opaque `cursor`. The order is descending stored
+   timestamp, public ID and type. Never silently restart after a cursor error.
+2. Read `data.page` containing `version:1`, `collection`, nullable `labelId`
+   and `identityFilter` (an object with `kind` and `id` when present),
+   `messages`, `limit`, `hasMore` and nullable `nextCursor`. Each item contains
+   `ownerUserId, entityKind, id, folder, addressId, domainId, addressEmail,
+   status, archivedAt, labelName, subject, sentAt, read, starred, deliveryStatus,
+   revision, expiresAt, proof`. Status is `active` (also for archived members).
+   Archive time, selected label name and delivery status can be null. Drafts
+   use their update time for `sentAt` and have no unread state.
+3. On selection call `GET /api/workspace/collections/v1/detail`. Repeat only
+   the original `collection`, `label` and `identity` criteria that were used.
+   Append exactly the item's `entityKind, id, folder, addressId, domainId`.
+   Encode the public ID once, for example `id=email%3Aexample`. Set
+   `X-Collection-Proof` to the complete opaque `cp1` value. Keep it out of
+   URLs, history and logs. The server binds it to the Owner, session,
+   collection, filter, typed item, managed address, version and expiry.
+   `expiresAt` is Unix seconds, at most five minutes from issue and capped by
+   session expiry.
+4. Read `data` directly. It echoes version and scope plus the selected
+   item's fields except `proof`, and adds `from` (a name and email object),
+   `to`, `cc` and `replyTo` (arrays of those objects), `body` (plain text)
+   and `bodyState` (`text` or verified `empty`). Compare the echoed selection,
+   revision, expiry and current navigation before display. Treat all mail
+   fields as untrusted text. Never render them as HTML. Display addresses
+   are independent of `addressEmail`, the managed identity. A missing inbound
+   To header remains an empty list. No Bcc, hidden headers, object keys,
+   attachments or raw messages are included.
+
+| Collection | Current eligibility |
+| --- | --- |
+| Archive | Explicit non-null archive time, underlying Inbox or Sent. The current Web archive action only archives received mail. |
+| Starred | Current star on Inbox, Sent or Drafts, including archived members. |
+| Label | Exact owned label and typed message link on Inbox, Sent or Drafts, including archived members. |
+
+An `inbound` ID has exactly one `email:` prefix and requires `folder=inbox`.
+A `message` uses Inbox or Sent, a `draft` uses Drafts. Both use unprefixed
+IDs. Use lowercase folder tokens. The list omits deleted or quarantined
+mail, unmapped identities, disabled addresses or domains, drafts lacking a
+managed sender, missing typed index entries and missing active body records.
+Recipients require active or imported routing and matching stored envelope
+or workspace recipient. Senders must be send-enabled. Subjects are bounded
+to 4 KiB and stored visible address fields to 16 KiB per item.
+
+The server checks live membership and session together before and after the
+read. This reader makes no mail changes, read acknowledgements, search queries
+or indexing writes. Normal authentication session maintenance still applies.
+It requires complete plain text within 1 MiB and canonical objects within
+2 MiB. The server verifies object ownership, key, size, digest and UTF-8
+byte counts. Unverified historical inbound snippets, possible truncated
+inline projections and HTML-only content return 409 `BODY_INCOMPLETE`.
+A list entry does not promise that complete plain text is available.
+
+Unknown, empty, duplicate, mismatched or malformed parameters or proofs are
+rejected with 400. Missing authentication returns 401. On list, a missing or foreign
+label or identity returns 404. An owned but disabled identity yields a
+successful empty page. A stale, expired or changed selection
+returns 409. Missing signing material or unsupported schema returns 503
+`COLLECTION_PROOF_UNAVAILABLE`. Discard the selection on failure, refresh and
+select again. Do not fall back to a bare-ID, Web, search or Trash lookup.
+
 ### Active search proofs v1
 
 `GET /api/workspace/mailbox/search?folder=sent&query=subject%3Ainvoice`
