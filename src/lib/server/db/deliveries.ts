@@ -98,8 +98,12 @@ export async function listOutboundStatuses(db: D1Database, userId: string, capab
 }
 
 export async function findDeliveryDetailRows(db: D1Database, userId: string, messageId: string) {
+  // All three statements in the same D1 batch require the active owned Sent
+  // message. A check before the batch alone would race a concurrent deletion.
+  const target = `SELECT user_id, id AS message_id FROM workspace_messages
+    WHERE user_id = ?1 AND id = ?2 AND folder = 'sent' AND deleted_at IS NULL`;
   const status = db.prepare(`
-    WITH target(user_id, message_id) AS (VALUES (?, ?))
+    WITH target AS (${target})
     SELECT s.status, r.message_id AS receipt_id, r.provider, r.result_kind, r.remote_status,
       r.response_preview, r.last_event, r.last_event_at
     FROM target
@@ -107,13 +111,15 @@ export async function findDeliveryDetailRows(db: D1Database, userId: string, mes
     LEFT JOIN workspace_outbound_receipts r ON r.user_id = target.user_id AND r.message_id = target.message_id
   `).bind(userId, messageId);
   const events = db.prepare(`
-    WITH timeline AS (
-      SELECT e.*, e.rowid AS sequence FROM workspace_outbound_events e WHERE e.user_id = ?1 AND e.message_id = ?2
+    WITH target AS (${target}), timeline AS (
+      SELECT e.*, e.rowid AS sequence FROM workspace_outbound_events e
+      JOIN target t ON t.user_id = e.user_id AND t.message_id = e.message_id
       UNION ALL
       SELECT e.*, e.rowid AS sequence FROM workspace_outbound_events e
       WHERE e.provider = 'resend' AND e.user_id = 'unmatched' AND e.provider_message_id IN (
         SELECT a.provider_message_id FROM workspace_delivery_attempts a
-        WHERE a.user_id = ?1 AND a.message_id = ?2 AND a.provider_message_id IS NOT NULL
+        JOIN target t ON t.user_id = a.user_id AND t.message_id = a.message_id
+        WHERE a.provider_message_id IS NOT NULL
           AND NOT EXISTS (
             SELECT 1 FROM workspace_delivery_statuses current WHERE current.provider_message_id = a.provider_message_id
           ) AND NOT EXISTS (

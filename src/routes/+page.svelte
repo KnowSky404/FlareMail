@@ -127,7 +127,7 @@
     createReplyAllComposeInput,
     createReplyComposeInput,
     hasDistinctReplyAllRecipients,
-    isInboundMessageId,
+    parseMailSearchQuery,
     selectInitialComposeSenderAddressId,
     serializeAddressList,
     type DeliveryDetail,
@@ -375,7 +375,7 @@
   }
 
   function replySource(message: MailMessage): MailMessage {
-    if (!isInboundMessageId(message.id)) return message;
+    if (message.source === 'workspace') return message;
     const detail = inboundDetails[message.id];
     if (!detail) return message;
     return {
@@ -563,6 +563,10 @@
     mailFilter, identityKey(mailIdentityFilter), activeLabelId]));
   const isTurningCurrentPage = () => turningPageScope === mailboxViewScope;
   const displayedMailboxPage = $derived(activeSection === 'profile' || activeSection === 'trash' ? undefined : mailboxPages?.[activeSection]);
+  // Only the validated query on the displayed page determines the state of
+  // search results. The search input can already contain the next query.
+  const readingTrash = $derived(activeSection === 'trash' ||
+    Boolean(displayedMailboxPage?.query && parseMailSearchQuery(displayedMailboxPage.query).filters.is.includes('trash')));
   const pagingDisabled = $derived(activeSection !== 'trash' && !matchesActiveMailboxScope(displayedMailboxPage));
 
   $effect(() => {
@@ -834,47 +838,54 @@
     ? threadDetailMessages(mailbox, activeSection, activeMessages, selectedMessage) : selectedMessage ? [selectedMessage] : []);
   const selectedReplyAllAvailable = $derived(Boolean(
     selectedMessage &&
-      activeSection !== 'trash' &&
+      !readingTrash &&
       selectedMessage.folder !== 'drafts' &&
       hasDistinctReplyAllRecipients(replySource(selectedMessage), {
         selfEmail: profile.email,
         selfEmails: mailIdentityOptions.addresses.map((address) => address.email),
-        replyTo: isInboundMessageId(selectedMessage.id) ? inboundDetails[selectedMessage.id]?.replyTo : undefined
+        replyTo: selectedMessage.source === 'inbound' ? inboundDetails[selectedMessage.id]?.replyTo : undefined
       })
   ));
   const selectedInboundDetail = $derived(
-    selectedMessage && isInboundMessageId(selectedMessage.id)
+    selectedMessage && selectedMessage.source === 'inbound'
       ? inboundDetails[selectedMessage.id] ?? null
       : null
   );
   const selectedInboundDetailError = $derived(
-    selectedMessage && isInboundMessageId(selectedMessage.id)
+    selectedMessage && selectedMessage.source === 'inbound'
       ? inboundDetailErrors[selectedMessage.id] ?? ''
       : ''
   );
   const selectedInboundDownloadHref = $derived(
-    selectedMessage && isInboundMessageId(selectedMessage.id)
+    selectedMessage && selectedMessage.source === 'inbound'
       ? `/api/workspace/messages/${encodeURIComponent(selectedMessage.id)}/raw`
       : null
   );
   const selectedDeliveryDetail = $derived(
-    selectedMessage && selectedMessage.folder === 'sent' && selectedMessage.source === 'workspace'
+    !readingTrash && selectedMessage && selectedMessage.folder === 'sent' && selectedMessage.source === 'workspace'
       ? deliveryDetails[selectedMessage.id] ?? null
       : null
   );
   const selectedDeliveryDetailError = $derived(
-    selectedMessage && selectedMessage.folder === 'sent' && selectedMessage.source === 'workspace'
+    !readingTrash && selectedMessage && selectedMessage.folder === 'sent' && selectedMessage.source === 'workspace'
       ? deliveryDetailErrors[selectedMessage.id] ?? ''
       : ''
   );
+  // The same ID can name a draft and a message. Trash reads must also stay
+  // separate from active reads during navigation and asynchronous refreshes.
+  function bodyCacheKey(message: Pick<MailMessage, 'id' | 'folder'>, trash = readingTrash) {
+    return `${trash ? 'trash' : 'active'}:${message.folder}:${message.id}`;
+  }
+
+  const selectedBodyKey = $derived(selectedMessage ? bodyCacheKey(selectedMessage) : '');
   const selectedWorkspaceBody = $derived(
-    selectedMessage && !isInboundMessageId(selectedMessage.id)
-      ? workspaceBodies[selectedMessage.id]?.body ?? null
+    selectedMessage && selectedMessage.source === 'workspace'
+      ? workspaceBodies[selectedBodyKey]?.body ?? null
       : null
   );
   const selectedWorkspaceBodyError = $derived(
-    selectedMessage && !isInboundMessageId(selectedMessage.id)
-      ? workspaceBodyErrors[selectedMessage.id] ?? ''
+    selectedMessage && selectedMessage.source === 'workspace'
+      ? workspaceBodyErrors[selectedBodyKey] ?? ''
       : ''
   );
   const selectedBodyView = $derived(selectedMessage && unsafeHtmlMessageId === selectedMessage.id
@@ -1039,7 +1050,7 @@
       !authExpired &&
       messageReaderVisible &&
       selectedMessage &&
-      isInboundMessageId(selectedMessage.id) &&
+      selectedMessage.source === 'inbound' &&
       !inboundDetails[selectedMessage.id] &&
       inboundDetailPendingId !== selectedMessage.id &&
       !inboundDetailErrors[selectedMessage.id]
@@ -1053,10 +1064,10 @@
       !authExpired &&
       messageReaderVisible &&
       selectedMessage &&
-      !isInboundMessageId(selectedMessage.id) &&
-      !workspaceBodies[selectedMessage.id] &&
-      workspaceBodyPendingId !== selectedMessage.id &&
-      !workspaceBodyErrors[selectedMessage.id]
+      selectedMessage.source === 'workspace' &&
+      !workspaceBodies[selectedBodyKey] &&
+      workspaceBodyPendingId !== selectedBodyKey &&
+      !workspaceBodyErrors[selectedBodyKey]
     ) {
       void loadWorkspaceBody(selectedMessage);
     }
@@ -1097,6 +1108,7 @@
       !authExpired &&
       messageReaderVisible &&
       selectedMessage &&
+      !readingTrash &&
       selectedMessage.folder === 'sent' &&
       selectedMessage.source === 'workspace' &&
       !deliveryDetails[selectedMessage.id] &&
@@ -1257,7 +1269,7 @@
   }
 
   async function loadInboundDetail(message: MailMessage, force = false) {
-    if (authExpired || !isInboundMessageId(message.id)) {
+    if (authExpired || message.source === 'workspace') {
       return false;
     }
     return inboundDetailCache.load(
@@ -1268,7 +1280,7 @@
   }
 
   async function loadDeliveryDetail(message: MailMessage, force = false) {
-    if (authExpired || message.folder !== 'sent' || message.source !== 'workspace') {
+    if (authExpired || readingTrash || message.folder !== 'sent' || message.source !== 'workspace') {
       return false;
     }
     return deliveryDetailCache.load(
@@ -1279,10 +1291,11 @@
   }
 
   async function loadWorkspaceBody(message: MailMessage, force = false) {
-    if (authExpired || isInboundMessageId(message.id)) return false;
+    if (authExpired || message.source === 'inbound') return false;
+    const trash = readingTrash;
     return workspaceBodyCache.load(
-      message.id,
-      async (signal) => await fetchMessageBody(message.id, signal),
+      bodyCacheKey(message, trash),
+      (signal) => fetchMessageBody(message, signal, trash),
       force
     );
   }
@@ -1836,7 +1849,7 @@
         if (deepLinkedMessage && current?.id === deepLinkedMessage.id) refreshDeepLinkedMessage(current);
         else if (deepLinkedMessage) deepLinkedMessage = null;
         if (current) {
-          if (isInboundMessageId(current.id)) void loadInboundDetail(current, true);
+          if (current.source === 'inbound') void loadInboundDetail(current, true);
           else void loadWorkspaceBody(current, true);
           if (current.folder === 'sent' && current.source === 'workspace') void loadDeliveryDetail(current, true);
         }
@@ -1856,10 +1869,17 @@
     }
   }
 
+  function invalidateWorkspaceBodies(id: string) {
+    for (const folder of ['inbox', 'sent', 'drafts'] as const) {
+      workspaceBodyCache.invalidate(bodyCacheKey({ id, folder }, false));
+      workspaceBodyCache.invalidate(bodyCacheKey({ id, folder }, true));
+    }
+  }
+
   function invalidateMessageCaches(messageId: string) {
     inboundDetailCache.invalidate(messageId);
     deliveryDetailCache.invalidate(messageId);
-    workspaceBodyCache.invalidate(messageId);
+    invalidateWorkspaceBodies(messageId);
   }
 
   function refreshDeepLinkedMessage(current: MailMessage) {
@@ -1957,7 +1977,7 @@
       else clearRetainedMessage(cached.id);
     }
     if (current) {
-      if (isInboundMessageId(current.id)) void loadInboundDetail(current, true);
+      if (current.source === 'inbound') void loadInboundDetail(current, true);
       else if (current.folder !== 'drafts') void loadWorkspaceBody(current, true);
       if (current.folder === 'sent' && current.source === 'workspace') void loadDeliveryDetail(current, true);
     }
@@ -2531,7 +2551,7 @@
       deliveryDetailCache.invalidate(result.message.id);
       // A sent message may reuse its draft id. Drop the draft body snapshot so
       // the sent detail reloads transferred attachment metadata.
-      workspaceBodyCache.invalidate(result.message.id);
+      invalidateWorkspaceBodies(result.message.id);
 
       applyMessageDelta(result, {
         section: 'sent',
@@ -2760,7 +2780,7 @@
 
   async function handleSelectMessage(message: MailMessage) {
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement.closest('.mail-list-panel')) listReturnFocus = document.activeElement;
-    if (message.folder === 'drafts' && activeSection !== 'trash' && readingLayout === 'list') {
+    if (message.folder === 'drafts' && !readingTrash && readingLayout === 'list') {
       await handleEditDraft(message);
       return;
     }
@@ -2768,7 +2788,7 @@
     mobileDetailOpen = true;
     updateWorkspaceUrl({ messageId: message.id });
 
-    if (isInboundMessageId(message.id)) {
+    if (message.source === 'inbound') {
       await loadInboundDetail(message);
     }
   }
@@ -3013,7 +3033,7 @@
       await trashController.refresh();
       inboundDetailCache.invalidate(message.id);
       deliveryDetailCache.invalidate(message.id);
-      workspaceBodyCache.invalidate(message.id);
+      invalidateWorkspaceBodies(message.id);
       workspaceSync?.publish({ type: 'mailbox-refresh', id: message.id });
       notify(
         result.cleanupPending ? t('notify.permanentDeleteCleanupPending') : t('notify.permanentDeleted'),
@@ -3035,7 +3055,7 @@
       for (const item of trashItems) {
         inboundDetailCache.invalidate(item.id);
         deliveryDetailCache.invalidate(item.id);
-        workspaceBodyCache.invalidate(item.id);
+        invalidateWorkspaceBodies(item.id);
       }
       trashItems = [];
       trashHasMore = false;
@@ -3071,73 +3091,73 @@
 
   async function handleReplyMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
-    if (isInboundMessageId(message.id) && !inboundDetails[message.id]) {
+    if (message.source === 'inbound' && !inboundDetails[message.id]) {
       if (!(await loadInboundDetail(message)) || !inboundDetails[message.id]) {
         notify(t('notify.bodyRequiredReply'), 'error');
         return;
       }
     }
-    if (!isInboundMessageId(message.id) && !workspaceBodies[message.id]) {
-      if (!(await loadWorkspaceBody(message)) || !workspaceBodies[message.id]) {
+    if (message.source === 'workspace' && !workspaceBodies[bodyCacheKey(message, false)]) {
+      if (!(await loadWorkspaceBody(message)) || !workspaceBodies[bodyCacheKey(message, false)]) {
         notify(t('notify.bodyRequiredReply'), 'error');
         return;
       }
     }
-    const quotedBody = isInboundMessageId(message.id)
+    const quotedBody = message.source === 'inbound'
       ? inboundDetails[message.id]?.body ?? ''
-      : workspaceBodies[message.id]?.body ?? message.body;
+      : workspaceBodies[bodyCacheKey(message, false)]?.body ?? message.body;
 
     openCompose('reply', createReplyComposeInput(replySource(message), quotedBody, {
-      replyTo: isInboundMessageId(message.id) ? inboundDetails[message.id]?.replyTo : undefined
+      replyTo: message.source === 'inbound' ? inboundDetails[message.id]?.replyTo : undefined
     }));
   }
 
   async function handleReplyAllMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
-    if (isInboundMessageId(message.id) && !inboundDetails[message.id]) {
+    if (message.source === 'inbound' && !inboundDetails[message.id]) {
       if (!(await loadInboundDetail(message)) || !inboundDetails[message.id]) {
         notify(t('notify.bodyRequiredReply'), 'error');
         return;
       }
     }
-    if (!isInboundMessageId(message.id) && !workspaceBodies[message.id]) {
-      if (!(await loadWorkspaceBody(message)) || !workspaceBodies[message.id]) {
+    if (message.source === 'workspace' && !workspaceBodies[bodyCacheKey(message, false)]) {
+      if (!(await loadWorkspaceBody(message)) || !workspaceBodies[bodyCacheKey(message, false)]) {
         notify(t('notify.bodyRequiredReply'), 'error');
         return;
       }
     }
-    const quotedBody = isInboundMessageId(message.id)
+    const quotedBody = message.source === 'inbound'
       ? inboundDetails[message.id]?.body ?? ''
-      : workspaceBodies[message.id]?.body ?? message.body;
+      : workspaceBodies[bodyCacheKey(message, false)]?.body ?? message.body;
 
     openCompose('reply', createReplyAllComposeInput(replySource(message), {
       selfEmail: profile.email,
       selfEmails: mailIdentityOptions.addresses.map((address) => address.email),
-      replyTo: isInboundMessageId(message.id) ? inboundDetails[message.id]?.replyTo : undefined
+      replyTo: message.source === 'inbound' ? inboundDetails[message.id]?.replyTo : undefined
     }, quotedBody));
   }
 
   async function handleForwardMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
-    if (isInboundMessageId(message.id) && !inboundDetails[message.id]) {
+    if (message.source === 'inbound' && !inboundDetails[message.id]) {
       if (!(await loadInboundDetail(message)) || !inboundDetails[message.id]) {
         notify(t('notify.bodyRequiredForward'), 'error');
         return;
       }
     }
-    if (!isInboundMessageId(message.id) && !workspaceBodies[message.id]) {
-      if (!(await loadWorkspaceBody(message)) || !workspaceBodies[message.id]) {
+    if (message.source === 'workspace' && !workspaceBodies[bodyCacheKey(message, false)]) {
+      if (!(await loadWorkspaceBody(message)) || !workspaceBodies[bodyCacheKey(message, false)]) {
         notify(t('notify.bodyRequiredForward'), 'error');
         return;
       }
     }
-    const forwardedBody = isInboundMessageId(message.id)
+    const forwardedBody = message.source === 'inbound'
       ? inboundDetails[message.id]?.body ?? ''
-      : workspaceBodies[message.id]?.body ?? message.body;
+      : workspaceBodies[bodyCacheKey(message, false)]?.body ?? message.body;
 
-    const forwardAttachmentCandidates = isInboundMessageId(message.id)
+    const forwardAttachmentCandidates = message.source === 'inbound'
       ? inboundDetails[message.id]?.attachments ?? []
-      : workspaceBodies[message.id]?.attachments ?? [];
+      : workspaceBodies[bodyCacheKey(message, false)]?.attachments ?? [];
     openCompose('forward', createForwardComposeInput(message, forwardedBody, forwardAttachmentCandidates));
   }
 
@@ -3404,9 +3424,9 @@
       const action = shortcuts.handle(event, {
         helpOpen: shortcutHelpOpen,
         mobileDetailOpen,
-        canReply: Boolean(activeSection !== 'trash' && selectedMessage && selectedMessage.folder !== 'drafts'),
+        canReply: Boolean(!readingTrash && selectedMessage && selectedMessage.folder !== 'drafts'),
         canReplyAll: selectedReplyAllAvailable,
-        canForward: Boolean(activeSection !== 'trash' && selectedMessage && selectedMessage.folder !== 'drafts')
+        canForward: Boolean(!readingTrash && selectedMessage && selectedMessage.folder !== 'drafts')
       });
       const actions: Partial<Record<WorkspaceShortcutAction, () => void>> = {
         'close-help': () => (shortcutHelpOpen = false),
@@ -3868,9 +3888,9 @@
                     inboundDetailError={selectedInboundDetailError}
                     inboundDetailPending={inboundDetailPendingId === selectedMessage?.id}
                     workspaceBody={selectedWorkspaceBody}
-                    workspaceAttachments={selectedMessage ? workspaceBodies[selectedMessage.id]?.attachments ?? [] : []}
+                    workspaceAttachments={selectedMessage ? workspaceBodies[selectedBodyKey]?.attachments ?? [] : []}
                     workspaceBodyError={selectedWorkspaceBodyError}
-                    workspaceBodyPending={workspaceBodyPendingId === selectedMessage?.id}
+                    workspaceBodyPending={workspaceBodyPendingId === selectedBodyKey}
                     {pending}
                     statusRefreshError={deepLinkedRefreshError === selectedMessage?.id}
                     onReloadStatus={() => { if (selectedMessage) refreshDeepLinkedMessage(selectedMessage); }}
@@ -3883,9 +3903,9 @@
                     onForward={handleForwardMessage}
                     onReply={handleReplyMessage}
                     onReplyAll={selectedReplyAllAvailable ? handleReplyAllMessage : undefined}
-                    trashMode={activeSection === 'trash'}
-                    onRestore={handleRestoreTrash}
-                    onPermanentDelete={handlePermanentDelete}
+                    trashMode={readingTrash}
+                    onRestore={activeSection === 'trash' ? handleRestoreTrash : undefined}
+                    onPermanentDelete={activeSection === 'trash' ? handlePermanentDelete : undefined}
                     onReportHtmlIssue={handleReportHtmlIssue}
                     onReloadDeliveryDetail={handleReloadDeliveryDetail}
                     onRetryDelivery={retryMessageDelivery}
@@ -3927,9 +3947,9 @@
           inboundDetailError={selectedInboundDetailError}
           inboundDetailPending={inboundDetailPendingId === selectedMessage.id}
           workspaceBody={selectedWorkspaceBody}
-          workspaceAttachments={workspaceBodies[selectedMessage.id]?.attachments ?? []}
+          workspaceAttachments={workspaceBodies[selectedBodyKey]?.attachments ?? []}
           workspaceBodyError={selectedWorkspaceBodyError}
-          workspaceBodyPending={workspaceBodyPendingId === selectedMessage.id}
+          workspaceBodyPending={workspaceBodyPendingId === selectedBodyKey}
           {pending}
           statusRefreshError={deepLinkedRefreshError === selectedMessage.id}
           onReloadStatus={() => { if (selectedMessage) refreshDeepLinkedMessage(selectedMessage); }}
@@ -3939,9 +3959,9 @@
           onForward={handleForwardMessage}
           onReply={handleReplyMessage}
           onReplyAll={selectedReplyAllAvailable ? handleReplyAllMessage : undefined}
-          trashMode={activeSection === 'trash'}
-          onRestore={handleRestoreTrash}
-          onPermanentDelete={handlePermanentDelete}
+          trashMode={readingTrash}
+          onRestore={activeSection === 'trash' ? handleRestoreTrash : undefined}
+          onPermanentDelete={activeSection === 'trash' ? handlePermanentDelete : undefined}
           onReportHtmlIssue={handleReportHtmlIssue}
           onReloadDeliveryDetail={handleReloadDeliveryDetail}
           onRetryDelivery={retryMessageDelivery}

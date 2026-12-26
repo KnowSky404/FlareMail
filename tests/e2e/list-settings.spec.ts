@@ -50,7 +50,7 @@ test('trash replaces record pages, retains a failed page, and returns to the fir
     id: `synthetic-trash-${i}`, kind: 'workspace', deletedAt: '2026-10-01T00:00:00Z', originalFolder: 'inbox',
     message: { ...mailbox.messages[0], id: `synthetic-trash-${i}`, subject: `Synthetic trash ${i}`, read: true }
   }));
-  await page.route('**/api/workspace/messages/synthetic-trash-*/body', (route) => route.fulfill({ json: { ok: true, data: { body: 'Synthetic trash body', attachments: [] } } }));
+  await page.route('**/api/workspace/messages/synthetic-trash-*/body?*', (route) => route.fulfill({ json: { ok: true, data: { body: 'Synthetic trash body', attachments: [] } } }));
   let failNext = true;
   await page.route('**/api/workspace/trash?**', async (route) => {
     const url = new URL(route.request().url());
