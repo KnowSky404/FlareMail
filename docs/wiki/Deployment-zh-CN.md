@@ -31,6 +31,8 @@ bun run audit:dependencies
 
 从对应的公开示例创建私有目标，核对 Worker 名称、D1 UUID、R2 桶、`APP_BASE_URL`、认证和供应商变量。私有文件权限设为 `0600`。Secret 值通过批准的 Secret 路径管理。发布会用目标文件里的 `vars` 替换 Dashboard 普通变量，先把要保留的已有普通变量纳入目标配置。生产使用 `RESEND_API_KEY` 和 `RESEND_WEBHOOK_SECRET`，新装默认关闭自动收信通知和自动回复。Telegram、AI、Remote MCP 及 Cloudflare 路由管理按需配置。保留已有部署的功能绑定和 AI 加密密钥。[变量说明](Deployment#deployment-variables)
 
+启用两个搜索结果凭证接口前须另行批准专用 Worker Secret `SEARCH_PROOF_SIGNING_KEY`。每个环境独立使用密码学安全随机源生成 32 字节，编码为 64 位小写十六进制。只在私有目标的 `secrets` 声明名称。禁止复用其他凭据或记录密钥值。缺失、格式错误或全为同一字节时，两个接口返回 503。轮换后须重新搜索并选择，之前的搜索凭证、修订值和游标失效。原有网页搜索无需此密钥。
+
 ## 迁移、PRE 与生产
 
 本项目已完成 [变量清理](Production-Checklist#next-release-worker-variable-cleanup)，生产移除十二项，PRE 移除九项。后续精简配置时，分别核对活动变量、候选默认值、绑定与回滚条件。PRE 在共享收信预检中仍须显式关闭自动回复、入站邮件通知和 Telegram。

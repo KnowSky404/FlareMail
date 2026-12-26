@@ -71,7 +71,7 @@ to:hello@example.com date:2026-10-01
 
 Supported filters include `from:`, `to:`, `subject:`, `date:`, and `attachment:yes|no`. A date selects that UTC day. Address scope and pagination still apply. See the [search API contract](./API.md#mailbox-search) for syntax and searchable content.
 
-Clients using active search proofs can open current results for a managed address in Inbox, Sent or Drafts. The selection expires within five minutes. If the message, address or search changes, search again and select the result. This reader excludes archived, trashed and quarantined mail. Existing Web search is unchanged.
+When the server enables active search proofs, supporting clients can open current results for a managed address in Inbox, Sent or Drafts. The selection expires within five minutes. If the message, address or search changes, search again and select the result. This reader excludes archived, trashed and quarantined mail. Existing Web search is unchanged.
 
 ## Compose and send
 

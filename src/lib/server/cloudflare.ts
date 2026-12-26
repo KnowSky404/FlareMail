@@ -15,6 +15,7 @@ declare global {
     AI_API_KEY?: string;
     AI_TIMEOUT_MS?: string;
     AI_MAX_INPUT_CHARS?: string;
+    SEARCH_PROOF_SIGNING_KEY?: string;
     AUTH_MODE?: string;
     ACCESS_ISSUER?: string;
     ACCESS_AUDIENCE?: string;

@@ -1,5 +1,6 @@
 import { readCloudflareTarget, localStateArgs, executeD1 } from '../cloudflare-target';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createLocalCloudflareEnvironment } from '../cloudflare-environment';
@@ -253,6 +254,16 @@ const htmlCidFile = join(persistTo, 'html-cid.png');
 await Bun.write(htmlCidFile, htmlCidBytes);
 await run('cf', ['r2', 'objects', 'put', htmlCidKey, '--bucket-name', localTarget.bucket, '--file', htmlCidFile, '--content-type', 'image/png', ...localStateArgs(persistTo)]);
 
+// Disposable synthetic fixture for this loopback Worker only. Leave the
+// checked-in target, build and local resource commands unconfigured.
+const fixturePath = join(persistTo, 'e2e-search-fixture.json');
+const withSearchKey = !performanceRunId && !mcpTest && process.env.FLAREMAIL_E2E_NO_SEARCH_KEY !== 'true';
+if (withSearchKey) {
+  await writeFile(fixturePath, JSON.stringify({
+    ...localTarget, vars: { ...localTarget.vars, SEARCH_PROOF_SIGNING_KEY: randomBytes(32).toString('hex') }
+  }), { mode: 0o600, flag: 'wx' });
+  e2eEnvironment.FLAREMAIL_CF_CONFIG = fixturePath;
+}
 const worker = Bun.spawn(
   ['cf', 'dev', '--mode', 'development'],
   {
@@ -267,3 +278,4 @@ process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 process.on('exit', stop);
 await worker.exited;
+if (withSearchKey) await rm(fixturePath, { force: true });

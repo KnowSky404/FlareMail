@@ -1934,6 +1934,17 @@ test('binds current active search hits to typed bodies on the local Worker', asy
   expect((await pageFor(sent)).status()).toBe(401);
   expect((await page.request.get(route + '/body?' + sent)).status()).toBe(401);
   await login(page);
+  if (process.env.FLAREMAIL_E2E_NO_SEARCH_KEY === 'true' || process.env.FLAREMAIL_E2E_MCP === 'true') {
+    const selection = sent + '&entityKind=message&id=e2e-sent-message&addressId=addr&domainId=zone';
+    const token = 'sp1.2000000000.' + 'a'.repeat(43) + '.' + 'b'.repeat(43);
+    for (const response of [await pageFor(sent), await page.request.get(route + '/body?' + selection,
+      { headers: { 'x-search-proof': token } })]) {
+      expect(response.status()).toBe(503);
+      expect((await response.json()).error.code).toBe('SEARCH_PROOF_UNAVAILABLE');
+    }
+    expect((await page.request.get('/api/workspace/mailbox?' + sent)).status()).toBe(200);
+    return;
+  }
   for (const [query, kind, expected] of [[sent, 'message', 'Seeded sent body'], [inbound, 'inbound', 'Safe HTML fixture text fallback.']]) {
     const result = await pageFor(query!);
     expect(result.status()).toBe(200);

@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { hashSessionToken } from '$lib/server/auth/token';
 import { activeSearchPage, activeSearchBody } from './active-search';
 import { prepareBodyObject } from '$lib/server/body';
 import { FLAREMAIL_SCHEMA_VERSION } from '$lib/server/db/schema-version';
@@ -1713,7 +1715,8 @@ describe('active search result proofs', () => {
   };
 
   function setup() {
-    const { env, database, workspace } = fixture();
+    const { env: storage, database, workspace } = fixture();
+    const env = { ...storage, SEARCH_PROOF_SIGNING_KEY: randomBytes(32).toString('hex') };
     database.exec(`INSERT INTO workspace_owner VALUES (1,'user-1');
       INSERT INTO mail_domains (id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
         VALUES ('zone','user-1','example.test','zone','worker'),('other','other','other.test','other','worker');
@@ -1723,7 +1726,7 @@ describe('active search result proofs', () => {
       UPDATE workspace_messages SET sender_address_id='addr',bcc_json='[private-bcc]' WHERE folder='sent';
       UPDATE email_messages SET mail_address_id='addr',mail_domain_id='zone',recipient_status='managed';
       UPDATE workspace_drafts SET sender_address_id='addr', from_email='ada@example.test', from_name='Ada'`);
-    const page = (query: string) => activeSearchPage(env.DB, workspace, new URLSearchParams(query));
+    const page = (query: string) => activeSearchPage(env, workspace, new URLSearchParams(query));
     const first = async (query: string) => {
       const rows = (await page(query)).messages;
       expect(rows).toHaveLength(1);
@@ -1733,6 +1736,68 @@ describe('active search result proofs', () => {
       activeSearchBody(env, workspace, selected(query, hit), proof);
     return { env, workspace, database, page, body, first };
   }
+
+  test('fails closed before any search SQL without a dedicated key and keeps legacy pagination independent', async () => {
+    const { env, workspace, first, database } = setup();
+    const hit = await first(sent);
+    const log = (env.DB as unknown as TestD1).queries;
+    log.length = 0;
+    const { SEARCH_PROOF_SIGNING_KEY: key, ...legacy } = env;
+    for (const candidate of [legacy, ...['', key.slice(1), key + '0', '00'.repeat(32), 'af'.repeat(32),
+      'g'.repeat(64), key + '\n', 'A' + key.slice(1)].map(value => ({ ...legacy, SEARCH_PROOF_SIGNING_KEY: value }))]) {
+      const unavailable = { status: 503, code: 'SEARCH_PROOF_UNAVAILABLE' };
+      await expect(activeSearchPage(candidate, workspace, new URLSearchParams(sent))).rejects.toMatchObject(unavailable);
+      await expect(activeSearchBody(candidate, workspace, selected(sent, hit), hit.proof)).rejects.toMatchObject(unavailable);
+    }
+    expect(log).toHaveLength(0);
+    database.exec("UPDATE workspace_messages SET subject='Inbound alert' WHERE id='inbox-z'");
+    const old = (suffix: string) => loadMailboxPage(legacy, workspace, parseMailboxQuery(new URLSearchParams(inbox + suffix)));
+    const page = await old('&limit=1');
+    expect(page.nextCursor).toBeTruthy();
+    expect((await old('&cursor=' + page.nextCursor)).messages).toHaveLength(1);
+  });
+
+  test('refuses a cookie-derived signing key and attempted renewal of an expired selection', async () => {
+    const { env, database, workspace, first, body } = setup();
+    const cookieHash = await hashSessionToken('isolated-cookie-fixture');
+    database.query('UPDATE workspace_sessions SET token_hash=?').run(cookieHash);
+    const hit = await first(sent);
+    const original = Date.now;
+    try {
+      Date.now = () => hit.expiresAt * 1000;
+      await expect(body(sent, hit)).rejects.toMatchObject({ status: 409 });
+      // A second local test signer only knows the synthetic cookie digest.
+      const untrusted = { ...env, SEARCH_PROOF_SIGNING_KEY: Buffer.from(cookieHash, 'base64url').toString('hex') };
+      const alternate = (await activeSearchPage(untrusted, workspace, new URLSearchParams(sent))).messages[0]!;
+      expect(alternate.expiresAt).toBe(hit.expiresAt + 300);
+      expect(alternate.revision).not.toBe(hit.revision);
+      const log = (env.DB as unknown as TestD1).queries;
+      log.length = 0;
+      for (const proof of [alternate.proof, alternate.proof.replace(alternate.revision, hit.revision),
+        hit.proof.replace(String(hit.expiresAt), String(alternate.expiresAt))]) {
+        await expect(body(sent, hit, proof)).rejects.toMatchObject({ code: 'INVALID_ACTIVE_SEARCH' });
+      }
+      expect(log.some(sql => sql.includes('workspace_messages'))).toBe(false);
+    } finally { Date.now = original; }
+  });
+
+  test('rotating either server key or session digest invalidates proofs, revisions and search cursors', async () => {
+    const { env, database, page, body } = setup();
+    database.exec("UPDATE workspace_messages SET subject='Inbound alert' WHERE id='inbox-z'");
+    for (const rotate of [() => { env.SEARCH_PROOF_SIGNING_KEY = randomBytes(32).toString('hex'); },
+      () => database.exec("UPDATE workspace_sessions SET token_hash='replacement'")]) {
+      const previous = await page(inbox + '&limit=1');
+      const hit = previous.messages[0]!;
+      expect(previous.nextCursor).toBeTruthy();
+      expect(JSON.stringify(previous).includes(env.SEARCH_PROOF_SIGNING_KEY)).toBe(false);
+      rotate();
+      await expect(body(inbox, hit)).rejects.toMatchObject({ code: 'INVALID_ACTIVE_SEARCH' });
+      await expect(page(inbox + '&cursor=' + previous.nextCursor)).rejects.toMatchObject({ code: 'INVALID_CURSOR' });
+      const next = (await page(inbox + '&limit=1')).messages[0]!;
+      expect(next.revision).not.toBe(hit.revision);
+      expect((await body(inbox, next)).revision).toBe(next.revision);
+    }
+  });
 
   test('proves each typed source without body prefetch, hidden fields or writes', async () => {
     const { env, first, body } = setup();

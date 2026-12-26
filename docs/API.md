@@ -1009,6 +1009,14 @@ never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 is an opt-in metadata page for clients that need to open a specific current
 search result. Existing mailbox search and cursor contracts remain available.
 
+Both new endpoints require the dedicated server-only Worker Secret
+`SEARCH_PROOF_SIGNING_KEY` described in [Deployment](../DEPLOY.md#deployment-variables).
+Missing or invalid key material returns 503 `SEARCH_PROOF_UNAVAILABLE` on
+valid authenticated requests. Stop without falling back to an unbound read.
+Rotation invalidates outstanding search cursors, revisions and proofs.
+The session digest is only context for the server's key derivation.
+Revision, cursor and proof MACs have distinct purposes.
+
 - Require one explicit `folder` (inbox, sent or drafts) and a nonempty
   `query` of at most 200 UTF-16 units without surrounding whitespace.
   Encode a literal plus as `%2B`. Use the search language above except for
@@ -1031,7 +1039,7 @@ search result. Existing mailbox search and cursor contracts remain available.
 - Each row has `ownerUserId`, public `id`, `entityKind`, `folder`, `domainId`,
   `addressId`, `status: "active"`, `subject`, `sentAt` (draft update time for
   drafts), `read`, `starred`, `deliveryStatus`, opaque `revision`, `expiresAt`
-  (Unix seconds) and a 102-character `proof`. The session HMAC binds the
+  (Unix seconds) and a 102-character `proof`. The server HMAC binds the
   exact effective criteria, typed identity, revision and expiry. The
   revision covers the indexed generation, displayed fields, parent state,
   address, domain and body pointer and digest. Proofs last at most five
