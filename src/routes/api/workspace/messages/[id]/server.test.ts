@@ -2,6 +2,8 @@ import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { GET } from './+server';
+import { GET as getBody } from './body/+server';
+import { BODY_LIMITS, prepareBodyObject, projectBody } from '$lib/server/body';
 import { FLAREMAIL_SCHEMA_VERSION } from '$lib/server/db/schema-version';
 import type { WorkspaceContext } from '$lib/server/workspace/shared';
 
@@ -225,4 +227,168 @@ test('isolates confirmed one-click contact to the stored origin for active owned
     (id, user_id, email_message_id, quarantined_at)
     VALUES ('state-quarantined', 'user-1', 'email-deep', '2026-09-09T12:01:00.000Z')`).run();
   expect((await frame('user-1')).status).toBe(404);
+});
+
+describe('typed body reads', () => {
+  const sent = 'entityKind=message&folder=sent';
+  const inbound = 'entityKind=inbound&folder=inbox';
+  const draft = 'entityKind=draft&folder=drafts';
+
+  function setup() {
+    const { db, env } = fixture();
+    db.exec(`INSERT INTO workspace_messages
+      (id, user_id, folder, from_name, from_email, to_name, to_email, sent_at, body, bcc_json, html_body)
+      VALUES ('shared', 'user-1', 'sent', '', '', '', '', '2026-01-01', 'sent text', '["bcc-private"]', '<p>private html</p>'),
+             ('email:email-deep', 'user-1', 'inbox', '', '', '', '', '2026-01-01', 'workspace text', '[]', '');
+      INSERT INTO workspace_drafts (id, user_id, body)
+        VALUES ('shared', 'user-1', 'draft text'), ('only-draft', 'user-1', 'private draft');
+      UPDATE email_messages SET text_body = 'inbound text' WHERE id = 'email-deep'`);
+    const read = (params: string, id = 'shared', owner = 'user-1') => {
+      const value = event(env, owner, id) as unknown as { url: URL; request: Request };
+      value.url = new URL(`https://flaremail.test/api/workspace/messages/${encodeURIComponent(id)}/body?${params}`);
+      value.request = new Request(value.url);
+      return getBody(value as never);
+    };
+    return { db, env, read };
+  }
+
+  test('resolves the requested kind even across identical public IDs and never falls back to a draft', async () => {
+    const { read } = setup();
+    for (const [query, id, body] of [
+      [sent, 'shared', 'sent text'], [draft, 'shared', 'draft text'], [inbound, 'email:email-deep', 'inbound text'],
+      ['entityKind=message&folder=inbox', 'email:email-deep', 'workspace text']
+    ]) {
+      const response = await read(query, id);
+      expect(response.status).toBe(200);
+      const payload = await response.json() as { data: unknown };
+      expect(payload.data).toEqual({ id, ...Object.fromEntries(new URLSearchParams(query)), ownerUserId: 'user-1',
+        body, bodyState: 'text', attachments: [] });
+      expect((await read(query, id, 'user-2')).status).toBe(404);
+    }
+    expect((await read('', 'only-draft')).status).toBe(404);
+    expect((await read(sent, 'only-draft')).status).toBe(404);
+    expect((await read('entityKind=message&folder=inbox')).status).toBe(404);
+  });
+
+  test('rejects partial, duplicate, mixed and unknown scopes without downgrading to a Web read', async () => {
+    const { read } = setup();
+    for (const params of ['folder=sent', 'entityKind=message', sent + '&folder=sent', sent + '&trash=1',
+      'trash=1', 'folder=drafts&entityKind=message', 'owner=user-1', 'entityKind=inbound&folder=inbox',
+      'entityKind=unknown&folder=inbox', 'folder=sent&trash=0']) {
+      const response = await read(params);
+      expect(response.status).toBe(400);
+      expect(await response.text()).not.toMatch(/sent text|draft text|private/u);
+    }
+  });
+
+  test('uses separate Web trash scope and rejects inactive, restored and quarantined targets', async () => {
+    const { db, read } = setup();
+    expect((await read('')).status).toBe(200);
+    expect((await read('trash=1&folder=sent')).status).toBe(404);
+    db.exec(`UPDATE workspace_messages SET deleted_at = 'gone';
+      UPDATE workspace_drafts SET deleted_at = 'gone';
+      INSERT INTO workspace_email_states (id, user_id, email_message_id, quarantined_at)
+        VALUES ('state', 'user-1', 'email-deep', 'quarantined')`);
+    for (const params of ['', sent, draft, 'trash=1&folder=inbox']) expect((await read(params)).status).toBe(404);
+    expect((await read(inbound, 'email:email-deep')).status).toBe(404);
+    db.exec("UPDATE workspace_email_states SET quarantined_at = NULL, deleted_at = 'gone'");
+    expect((await read(inbound, 'email:email-deep')).status).toBe(404);
+    for (const [folder, body] of [['sent', 'sent text'], ['drafts', 'draft text']]) {
+      const params = 'trash=1&folder=' + folder;
+      expect(await (await read(params)).json()).toMatchObject({ data: { body } });
+      expect((await read(params, 'shared', 'user-2')).status).toBe(404);
+    }
+    db.exec('UPDATE workspace_messages SET deleted_at = NULL');
+    expect((await read('trash=1&folder=sent')).status).toBe(404);
+  });
+
+  async function tiered(text: string, duringRead?: (db: Database) => void) {
+    const { db, env, read } = setup();
+    const object = (await prepareBodyObject('workspace_message', 'shared', text, 'private html', { force: true }))!;
+    db.query(`INSERT INTO mail_body_objects
+      (id, owner_user_id, entity_type, entity_id, r2_key, size_bytes, sha256, state, created_at, updated_at)
+      VALUES (?, 'user-1', 'workspace_message', 'shared', ?, ?, ?, 'active', 'v1', 'v1')`)
+      .run(object.id, object.key, object.sizeBytes, object.sha256);
+    db.query("UPDATE workspace_messages SET body_object_id = ? WHERE id = 'shared'").run(object.id);
+    let reads = 0;
+    Object.assign(env, { BUCKET: { async get(key: string) {
+      reads++;
+      if (key !== object.key) return null;
+      duringRead?.(db);
+      return { size: object.sizeBytes, arrayBuffer: async () => object.bytes.slice().buffer };
+    } } });
+    return { db, read, reads: () => reads };
+  }
+
+  test('refuses potentially truncated inbound projections including a split UTF-8 boundary', async () => {
+    const { db, read } = setup();
+    const update = db.query("UPDATE email_messages SET text_body = ? WHERE id = 'email-deep'");
+    const limit = BODY_LIMITS.projectionTextBytes;
+    for (const text of ['x'.repeat(200 * 1024), ...[1, 2, 3].map((gap) => 'x'.repeat(limit - gap) + '📩')]) {
+      update.run(projectBody(text).textBody);
+      const response = await read(inbound, 'email:email-deep');
+      expect(response.status).toBe(409);
+      expect(await response.text()).not.toContain('xxxx');
+    }
+    update.run('x'.repeat(limit - 4));
+    expect((await read(inbound, 'email:email-deep')).status).toBe(200);
+  });
+
+  test('reads the canonical text and discards it if the inbound row becomes quarantined during I/O', async () => {
+    const text = '已验证正文 📩';
+    const { db, env, read } = setup();
+    const object = (await prepareBodyObject('email_message', 'email-deep', text, '', { force: true }))!;
+    db.query(`INSERT INTO mail_body_objects
+      (id, owner_user_id, entity_type, entity_id, r2_key, size_bytes, sha256, state, created_at, updated_at)
+      VALUES (?, 'user-1', 'email_message', 'email-deep', ?, ?, ?, 'active', 'v1', 'v1')`)
+      .run(object.id, object.key, object.sizeBytes, object.sha256);
+    db.query("UPDATE email_messages SET body_object_id = ? WHERE id = 'email-deep'").run(object.id);
+    let quarantine = false;
+    Object.assign(env, { BUCKET: { async get() {
+      if (quarantine) db.exec(`INSERT INTO workspace_email_states (id, user_id, email_message_id, quarantined_at)
+        VALUES ('state', 'user-1', 'email-deep', 'quarantined')`);
+      return { size: object.sizeBytes, arrayBuffer: async () => object.bytes.slice().buffer };
+    } } });
+    expect(await (await read(inbound, 'email:email-deep')).json()).toMatchObject({ data: { body: text, bodyState: 'text' } });
+    quarantine = true;
+    const response = await read(inbound, 'email:email-deep');
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain(text);
+  });
+
+  test('distinguishes verified empty text from missing and corrupt objects without projection fallback', async () => {
+    const { db, read } = await tiered('');
+    expect(await (await read(sent)).json()).toMatchObject({ data: { body: '', bodyState: 'empty' } });
+    db.exec("UPDATE mail_body_objects SET sha256 = 'bad'");
+    const corrupt = await read(sent);
+    expect(corrupt.status).toBe(409);
+    expect(await corrupt.text()).not.toMatch(/sent text|private html|body\/v1/u);
+    db.exec('DELETE FROM mail_body_objects');
+    expect((await read(sent)).status).toBe(404);
+  });
+
+  test('does not read R2 for a foreign, misbound or inactive body pointer', async () => {
+    const { db, read, reads } = await tiered('secret');
+    for (const change of ["owner_user_id = 'user-2'", "entity_type = 'draft'", "entity_id = 'other'", "state = 'delete_pending'"]) {
+      db.exec("UPDATE mail_body_objects SET owner_user_id = 'user-1', entity_type = 'workspace_message', entity_id = 'shared', state = 'active'");
+      db.exec('UPDATE mail_body_objects SET ' + change);
+      expect((await read(sent)).status).toBe(404);
+    }
+    expect(reads()).toBe(0);
+  });
+
+  for (const change of [
+    "workspace_messages SET deleted_at = 'gone'", "workspace_messages SET folder = 'inbox'",
+    "workspace_messages SET updated_at = 'v2'", "workspace_messages SET user_id = 'other'",
+    'workspace_messages SET body_object_id = NULL', "mail_body_objects SET state = 'delete_pending'",
+    "mail_body_objects SET r2_key = 'replaced'", "mail_body_objects SET sha256 = 'replaced'"
+  ]) {
+    test('discards the prior canonical body after concurrent ' + change, async () => {
+      const { read, reads } = await tiered('secret', (db) => db.exec('UPDATE ' + change));
+      const response = await read(sent);
+      expect(reads()).toBe(1);
+      expect(response.status).toBe(404);
+      expect(await response.text()).not.toMatch(/secret|sent text|body\/v1|private html/u);
+    });
+  }
 });

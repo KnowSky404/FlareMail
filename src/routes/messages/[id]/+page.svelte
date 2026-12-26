@@ -172,7 +172,7 @@
 
     workspaceBodyPending = true;
     try {
-      const result = await fetchMessageBody(fresh.message.id, signal);
+      const result = await fetchMessageBody(fresh.message, signal);
       if (!signal.aborted && mounted) {
         workspaceBody = result.body;
         workspaceAttachments = result.attachments;
@@ -359,7 +359,7 @@
         });
     } else {
       workspaceBodyPending = true;
-      void fetchMessageBody(message.id, controller.signal)
+      void fetchMessageBody(message, controller.signal)
         .then((result) => {
           if (controller.signal.aborted) return;
           workspaceBody = result.body;

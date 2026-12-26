@@ -52,6 +52,7 @@ Cloudflare, use Refresh all or Check status before enabling collection.
   loaded pages immediately. Older views refresh in the background; use Refresh
   to fetch changes immediately.
 - Star messages, mark them read/unread, archive them, or move them to Trash. A recent delete can be undone; messages in Trash can be restored. Trash spans the Owner's workspace.
+- Open a deleted message or draft in Trash to read its own text. Restore sent mail before checking its delivery timeline. If the body fails to load, refresh the list and reopen the item. A load error does not mean the text is empty.
 - Create, rename, or delete labels from the sidebar. Labels and Starred provide views across folders. Bulk label changes apply to selected messages on the current page.
 - Bulk actions normally affect selected loaded messages. Thread-wide operations require an explicit scope choice. Selections containing drafts have fewer available actions.
 

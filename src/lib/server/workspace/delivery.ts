@@ -26,8 +26,7 @@ import {
   upsertOutboundReceiptForCurrentEvent,
   type DeferredEventClaim
 } from '$lib/server/db/deliveries';
-import { mapEventRowToDeliveryEvent, mapWorkspaceMessageRow, nowIso, serializeOutboundEventInsert, type DeliveryDetail, type WorkspaceContext } from '$lib/server/workspace/shared';
-import { findOwnedWorkspaceMessage } from '$lib/server/db/messages';
+import { mapEventRowToDeliveryEvent, nowIso, serializeOutboundEventInsert, type DeliveryDetail, type WorkspaceContext } from '$lib/server/workspace/shared';
 
 export class DeliveryPersistenceError extends Error {
   readonly code = 'DELIVERY_PERSISTENCE_UNAVAILABLE';
@@ -100,9 +99,6 @@ export async function getWorkspaceMessageDeliveryDetail(env: CloudflareEnv | und
   if (session.storage !== 'd1' || !env?.DB) return null;
   const capabilities = await getWorkspaceCapabilities(env);
   if (!capabilities.outboundStatuses) return null;
-  const row = await findOwnedWorkspaceMessage(env.DB, session.userId, messageId);
-  const message = row ? mapWorkspaceMessageRow(row) : null;
-  if (!message || message.folder !== 'sent' || message.source !== 'workspace') return null;
   const { receipt, status, events: eventRows, attention } = await findDeliveryDetailRows(env.DB, session.userId, messageId);
   const events = eventRows.map(mapEventRowToDeliveryEvent);
   if (!receipt && !events.length && !attention && !status) return null;

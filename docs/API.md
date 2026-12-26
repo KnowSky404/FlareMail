@@ -111,6 +111,41 @@ Ownership is checked on every list and detail path.
 `GET /api/workspace/messages/:id` returns reader metadata, including the
 current Owner's applied labels in `message.userLabels`.
 
+### Typed body and delivery reads v1
+
+Use the row's public ID, `entityKind` and actual `folder` together. The Owner
+comes from the authenticated session. Archive and Starred are views. Keep
+the row's underlying folder when reading from either view.
+
+| GET path | Accepted query combinations |
+| --- | --- |
+| `/api/workspace/messages/:id/body` | `entityKind=message&folder=sent`, `entityKind=message&folder=inbox`, `entityKind=draft&folder=drafts`, `entityKind=inbound&folder=inbox` (public `email:` ID) |
+| `/api/workspace/messages/:id/delivery` | `entityKind=message&folder=sent` |
+
+Body data includes `id`, `ownerUserId`, `entityKind`, `folder`, plain-text
+`body`, `bodyState` and an `attachments` array (workspace message summaries
+only). A verified zero-length text field gives `empty`, even when HTML exists.
+Other text gives `text`. A pointed body must pass object ownership, size and
+digest checks and a final check of the current entity and pointer.
+Delivery `data.detail` includes `messageId`, the same scope fields, status,
+result kind, last event and time, and events with only `type` and `createdAt`.
+Typed responses omit Bcc, provider identifiers, raw events and diagnostics.
+
+Partial, repeated, unknown or incompatible parameters return 400. Deleted,
+quarantined, mismatched or inaccessible rows and missing delivery details
+return 404. Object integrity failures return 409. Without a canonical body
+pointer, inbound plain text reaching the 128 KiB projection limit or within
+three bytes of it may be truncated by UTF-8 encoding. Those reads return
+409 `BODY_INCOMPLETE`, including exact fits. An unavailable storage
+binding returns 503. Never substitute a snippet or retry under another kind.
+
+For Web compatibility, a parameterless body request reads an active workspace
+message only. Trash uses a separate `trash=1&folder=sent`, `inbox` or `drafts`
+selection on the body route for deleted items only. A parameterless delivery
+request retains the provider identifiers used by the Web timeline for active
+Sent messages regardless of ID prefix. Trash search results use the same
+deleted-only reader as Trash. Neither delivery mode returns raw webhook payloads.
+
 Inbound `email_messages."to"` is the Cloudflare Email Routing envelope
 recipient. MIME `To` and `Cc` remain separate parsed headers, and raw
 `Delivered-To` remains a separate header snapshot. The detail view displays

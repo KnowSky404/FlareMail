@@ -1671,3 +1671,54 @@ test('paginates a Unicode search through the local Worker without accepting a ch
     expect((await cleanup.json()).result[0].success).toBe(true);
   }
 });
+
+test('reads a typed Sent body and timeline and isolates a same-ID trash draft', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'One local Worker contract run covers all viewports.');
+  expect(new URL(baseURL!).origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+  const id = 'e2e-sent-message';
+  const endpoint = `/api/workspace/messages/${id}`;
+  const query = '?entityKind=message&folder=sent';
+  const fixture = async (sql: string) => {
+    const response = await page.request.post(`/cdn-cgi/local/explorer/api/d1/database/${databaseId}/raw`, {
+      data: { batch: [{ sql, params: [id] }] }
+    });
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  expect((await page.request.get(endpoint + '/body' + query)).status()).toBe(401);
+  await login(page);
+  await fixture(`INSERT INTO workspace_drafts (id, user_id, subject, body, deleted_at)
+    SELECT id, user_id, 'E2E isolated trash draft', 'Deleted draft content', '2026-12-01T00:00:00.000Z'
+    FROM workspace_messages WHERE id = ? AND folder = 'sent'`);
+  try {
+    const body = await page.request.get(endpoint + '/body' + query);
+    expect(body.status()).toBe(200);
+    expect(await body.json()).toMatchObject({ data: {
+      id, entityKind: 'message', folder: 'sent', body: 'Seeded sent body', bodyState: 'text'
+    } });
+    const timeline = await page.request.get(endpoint + '/delivery' + query);
+    expect(timeline.status()).toBe(200);
+    expect(await timeline.json()).toMatchObject({ data: { detail: {
+      messageId: id, entityKind: 'message', folder: 'sent', status: 'sent'
+    } } });
+    expect(await timeline.text()).not.toMatch(/demo|provider|payload|Synthetic E2E|Seeded sent body/iu);
+    expect((await page.request.get(endpoint + '/body?entityKind=draft&folder=drafts')).status()).toBe(404);
+    expect((await page.request.get(endpoint + '/body?entityKind=message&folder=inbox')).status()).toBe(404);
+    expect((await page.request.get(endpoint + '/delivery?folder=sent')).status()).toBe(400);
+    await openFolder(page, '已发送');
+    await row(page, 'E2E Seeded Sent').click();
+    await expect(page.getByRole('article', { name: '邮件正文详情' })).toContainText('Seeded sent body');
+    await openFolder(page, '垃圾箱');
+    await row(page, 'E2E isolated trash draft').click();
+    await expect(page.getByRole('article', { name: '邮件正文详情' })).toContainText('Deleted draft content');
+    await page.goto('/?folder=drafts&q=is%3Atrash');
+    await row(page, 'E2E isolated trash draft').click();
+    await expect(page.getByRole('article', { name: '邮件正文详情' })).toContainText('Deleted draft content');
+    await fixture("UPDATE workspace_drafts SET deleted_at = NULL, body = '' WHERE id = ?");
+    expect((await page.request.get(endpoint + '/body?trash=1&folder=drafts')).status()).toBe(404);
+    const empty = await page.request.get(endpoint + '/body?entityKind=draft&folder=drafts');
+    expect(await empty.json()).toMatchObject({ data: { id, entityKind: 'draft', body: '', bodyState: 'empty' } });
+  } finally {
+    await fixture("DELETE FROM workspace_drafts WHERE id = ? AND subject = 'E2E isolated trash draft'");
+  }
+});

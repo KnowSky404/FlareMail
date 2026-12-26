@@ -7,6 +7,7 @@ import { changeDeliveryAttention, findCurrentDeliveryAttention, getDeliveryAtten
 import { loadMailboxPage } from './mailbox';
 import { parseMailboxQuery } from './mailbox-query';
 import { applyResendDeliveryWebhook, reconcileDeferredResendEvents, reconcilePendingResendEvents } from './delivery';
+import { GET as readDelivery } from '../../../routes/api/workspace/messages/[id]/delivery/+server';
 import { GET as getAttentionSummary, POST as refreshAttentionSummary } from '../../../routes/api/workspace/attention/summary/+server';
 
 class TestStatement {
@@ -1232,4 +1233,64 @@ describe('Owner delivery attention', () => {
     expect(database.query("SELECT id FROM workspace_delivery_attention WHERE message_id = 'included'").all()).toEqual([]);
     database.close();
   });
+});
+
+describe('typed delivery read scope', () => {
+  const sent = 'entityKind=message&folder=sent';
+  function request(env: ReturnType<typeof setup>['env'], query = sent, userId = 'user-1', id = 'message-1') {
+    const url = new URL(`https://flaremail.test/api/workspace/messages/${encodeURIComponent(id)}/delivery?${query}`);
+    return readDelivery({ url, request: new Request(url), params: { id },
+      platform: { env }, locals: { workspaceSession: { userId, storage: 'd1' } } } as never);
+  }
+
+  test('keeps the Web timeline bound to Sent even for an inbound-looking ID', async () => {
+    const { env, database } = setup();
+    addMessage(database, 'email:shared');
+    database.exec(`UPDATE workspace_delivery_statuses SET message_id = 'email:shared';
+      INSERT INTO email_messages (id, "from", "to", subject, "timestamp", snippet, raw_key, owner_user_id)
+        VALUES ('shared', '', '', '', '2026-01-01', 'secret', 'raw/shared', 'user-1')`);
+    for (const scope of ['', sent]) {
+      const result = await request(env, scope, 'user-1', 'email:shared');
+      expect(result.status).toBe(200);
+      expect(await result.text()).not.toContain('secret');
+    }
+    database.exec("UPDATE workspace_messages SET deleted_at = 'gone'");
+    expect((await request(env, '', 'user-1', 'email:shared')).status).toBe(404);
+    database.close();
+  });
+
+  test('allows only active owned Sent events and removes diagnostics and provider data from typed reads', async () => {
+    const { env, database } = setup();
+    database.exec(`INSERT INTO workspace_outbound_events
+      (svix_id, message_id, user_id, provider, provider_message_id, event_type, event_created_at, summary, payload_json)
+      VALUES ('private-id', 'message-1', 'user-1', 'resend', 'private-provider', 'email.sent',
+        '2026-10-01T00:00:00Z', 'private summary', '{"bcc":"private"}'),
+        ('foreign', 'message-1', 'user-2', 'resend', NULL, 'email.failed', '2026-10-01T00:00:00Z', '', '{}')`);
+    const response = await request(env);
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data).toMatchObject({ data: { detail: { messageId: 'message-1', ownerUserId: 'user-1', folder: 'sent',
+      entityKind: 'message', events: [{ type: 'email.sent', createdAt: '2026-10-01T00:00:00.000Z' }] } } });
+    expect(JSON.stringify(data)).not.toMatch(/provider|private|payload|bcc|resend|foreign|email.failed/iu);
+    const legacy = await request(env, '');
+    expect(await legacy.text()).not.toMatch(/payloadPreview|private summary|bcc/u);
+    expect((await request(env, sent, 'user-2')).status).toBe(404);
+    for (const invalid of ['entityKind=message&folder=inbox', 'entityKind=draft&folder=drafts', 'trash=1&folder=sent', sent + '&folder=sent']) {
+      expect((await request(env, invalid)).status).toBe(400);
+    }
+    database.close();
+  });
+
+  for (const change of ["deleted_at = 'gone'", "folder = 'inbox'", "user_id = 'other'"]) {
+    test('closes the batch after concurrent ' + change, async () => {
+      const { env, database } = setup();
+      await applyResendDeliveryWebhook(env, 'sent-event', payload('email.bounced', '2027-01-15T08:05:00Z'));
+      (env.DB as unknown as TestD1).beforeBatch = () => database.exec('UPDATE workspace_messages SET ' + change);
+      expect((await request(env)).status).toBe(404);
+      expect((await request(env, '')).status).toBe(404);
+      expect(await findDeliveryDetailRows(env.DB, 'user-1', 'message-1'))
+        .toEqual({ status: null, receipt: null, attention: null, events: [] });
+      database.close();
+    });
+  }
 });

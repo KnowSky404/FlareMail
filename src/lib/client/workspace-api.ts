@@ -222,9 +222,13 @@ export function mutateDeliveryAttention(action: DeliveryAttentionAction, signal?
   });
 }
 
-export function fetchMessageBody(messageId: string, signal?: AbortSignal) {
+export function fetchMessageBody(message: Pick<MailMessage, 'id' | 'folder'>, signal?: AbortSignal, trash = false) {
+  const { id, folder } = message;
+  const params = new URLSearchParams({ folder });
+  if (trash) params.set('trash', '1');
+  else params.set('entityKind', folder === 'drafts' ? 'draft' : 'message');
   return requestJson<{ body: string; attachments: NonNullable<ComposeInput['attachments']> }>(
-    `/api/workspace/messages/${encodeURIComponent(messageId)}/body`,
+    `/api/workspace/messages/${encodeURIComponent(id)}/body?${params}`,
     { signal }
   );
 }
