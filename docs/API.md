@@ -666,6 +666,65 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
+## Draft text operations v1 (schema 45)
+
+Use `/api/workspace/drafts/:id/text?entityKind=draft&folder=drafts` with the
+normal Owner session. Both query keys are mandatory. This resource edits an
+existing active plain-text draft. It cannot create, copy, send, restore,
+change identities, rewrite recipient lists or edit HTML. Keep the Web POST
+contract below for its existing callers.
+
+1. GET without operation headers returns `data.subject`, `body`, an active
+   `receipt` as below and an opaque `editRevision`. The latter covers the
+   saved sender, live address/domain identity, text and body metadata.
+   A selected sender must still be active in the Owner's enabled domain
+   with the same mailbox and resolved display name. Unassigned drafts keep
+   their saved From fields. Missing, foreign, trashed, rich or unavailable
+   drafts fail closed. Do not fall back to a whole replacement.
+2. After explicit confirmation, freeze a flat UTF-8 JSON object with exactly
+   the eight fields below. Submit one PATCH. Keep the exact submitted bytes
+   or their SHA-256 for reconciliation. Never automatically retry a write.
+
+| Field | Value |
+| --- | --- |
+| `operationId` | Current 10-digit Unix seconds, a dot, then a fresh lowercase UUIDv4. At most 60 seconds ahead of server time. |
+| `ownerUserId` | Exact receipt Owner, checked against the session |
+| `expectedUpdatedAt` | Exact receipt timestamp |
+| `bodyRevision` | Exact receipt body ID or explicit JSON null |
+| `attachmentRevision` | Exact nonnegative safe integer from the receipt |
+| `editRevision` | Unmodified value from GET |
+| `subject` | Plain string, at most 998 UTF-8 bytes. No CR, LF or NUL. |
+| `body` | Plain string, at most 8 MiB UTF-8. No NUL. |
+
+Both strings preserve whitespace and may be empty. The request and supported
+canonical body object are each bounded at 8 MiB plus 32 KiB including JSON
+escaping. An unchanged edit returns 409 without updating the draft. The CAS
+checks the active Owner, exact draft, sender, text and version tuple within
+one D1 transaction. Its only draft assignments are subject, text projection,
+body pointer and updated timestamp. A subject-only change retains the pointer.
+
+3. Acknowledgement is `data.operation` with `version: 1`, `outcome: "committed"`,
+   `operationId`, `ownerUserId`, `entityKind: "draft"`, `folder: "drafts"`,
+   `id`, `updatedAt`, `bodyRevision`, `attachmentRevision` and `expiresAt`
+   (Unix seconds). This proves the original commit only. Use a fresh GET
+   before another edit. Duplicate delivery of identical bytes returns the
+   original result while available. Reusing a committed key with other bytes,
+   a different draft or a different Owner cannot write.
+4. After a timeout or 503 `DRAFT_OPERATION_UNKNOWN`, only GET the same URL
+   with headers `X-Draft-Operation-Id` and `X-Draft-Request-SHA256` (lowercase
+   hex SHA-256 of the original PATCH bytes). Require the matching committed
+   operation. A 404, including during an in-flight commit or after deletion,
+   is inconclusive. A changed digest returns 409. An expired ID returns 410.
+   Preserve local edits on any unconfirmed outcome. No operation headers or
+   request bodies belong in logs.
+
+The logical lookup window ends 24 hours after the ID timestamp. Only
+committed operations consume the 1,024 live receipts per Owner. A full window
+returns 409. Successful edits lazily remove up to 16 expired records, so
+physical retention may exceed the lookup window. The table stores identifiers,
+versions, expiry and a digest, with no mail text. Older schema versions return
+503 on this resource. No automatic migration occurs.
+
 ## Draft concurrency and active receipt v1
 
 Use `GET /api/workspace/drafts/:id?entityKind=draft&folder=drafts` to load

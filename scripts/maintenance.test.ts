@@ -1,3 +1,5 @@
+import { Database } from 'bun:sqlite';
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import {
   bodyMetadataDeleteSql,
@@ -71,10 +73,23 @@ describe('maintenance CLI safety helpers', () => {
     expect(isManagedR2Key(objects[2].key)).toBe(false);
   });
 
+  test('reconciles missing failed draft uploads only after the reservation expires', () => {
+    using db = new Database(':memory:');
+    db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+    const keys = ['expired', 'future', 'active'].map(id => `body/v1/draft/draft/${id}-${'a'.repeat(64)}.json`);
+    keys.forEach((key, index) => db.query(`INSERT INTO mail_body_objects
+      VALUES (?, 'owner', 'draft', 'draft', ?, 1, 'hash', 1, 0, ?, 'now', 'now', ?)`)
+      .run(String(index), key, index === 2 ? 'active' : 'delete_pending', index === 1 ? '2999-01-01' : '2000-01-01'));
+    const sql = maintenanceSql({ sessions: 'now', webhookEvents: 'now' });
+    expect(db.query(sql.expiredDraftBodyKeys).all()).toEqual([{ key: keys[0] }]);
+    db.exec(metadataDeleteSql(keys)[0]);
+    expect(db.query('SELECT id FROM mail_body_objects ORDER BY id').all()).toEqual([{ id: '1' }, { id: '2' }]);
+  });
+
   test('deletes metadata only for reviewed managed body keys', () => {
     const key = `body/v1/draft/draft-1/object-id-${'a'.repeat(64)}.json`;
     expect(bodyMetadataDeleteSql([key, key, 'unmanaged/private'])).toEqual([
-      `DELETE FROM mail_body_objects WHERE state = 'delete_pending' AND r2_key IN ('${key}')`
+      `DELETE FROM mail_body_objects WHERE state = 'delete_pending' AND datetime(delete_after) <= datetime('now') AND r2_key IN ('${key}')`
     ]);
   });
 

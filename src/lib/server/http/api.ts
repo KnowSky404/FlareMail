@@ -179,6 +179,15 @@ export interface JsonBodyOptions {
 const DEFAULT_JSON_BODY_LIMIT = 64 * 1024;
 
 export async function readJsonBody<T>(event: RequestEvent, options: JsonBodyOptions = {}): Promise<T> {
+  const bytes = await readJsonBytes(event, options);
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  } catch {
+    throw new ApiError(400, 'INVALID_JSON', '请求正文必须是有效的 JSON。');
+  }
+}
+
+export async function readJsonBytes(event: RequestEvent, options: JsonBodyOptions = {}) {
   const contentType = event.request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (!contentType || (contentType !== 'application/json' && !/^application\/[a-z0-9.+-]+\+json$/u.test(contentType))) {
     throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', '请求正文必须使用 JSON。');
@@ -208,7 +217,7 @@ export async function readJsonBody<T>(event: RequestEvent, options: JsonBodyOpti
     const bytes = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+    return bytes;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw new ApiError(400, 'INVALID_JSON', '请求正文必须是有效的 JSON。');

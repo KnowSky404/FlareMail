@@ -57,6 +57,7 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   const version = await db.prepare('SELECT schema_version FROM workspace_schema_metadata WHERE schema_name = ?')
     .bind('flaremail').first<{ schema_version: number }>();
   if ((tables.results?.length ?? 0) !== REQUIRED_TABLES.length || !isWorkspaceRuntimeSchemaVersion(version?.schema_version)) return false;
+  if (version?.schema_version === 45 && !await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_draft_text_operations'").first()) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 

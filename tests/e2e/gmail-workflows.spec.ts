@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { verifyNavigationAttention } from './navigation-attention';
 import type { Page, Response } from '@playwright/test';
@@ -1816,4 +1817,66 @@ test('fences active draft CAS and attachment edits across concurrent local Worke
   expect(trash.ok()).toBe(true);
   for (const query of ['', '?active=1', scope]) expect((await page.request.get(url + query)).status()).toBe(404);
   expect((await post({ ...original, expectedUpdatedAt: final.updatedAt, attachmentRevision: 3, bodyRevision: final.bodyRevision })).status()).toBe(404);
+});
+
+test('commits only draft text and reconciles the exact operation through the local Worker', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'One local Worker contract run covers all viewports.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const drafts = '/api/workspace/drafts';
+  const scope = '?entityKind=draft&folder=drafts';
+  const headers = { origin, 'content-type': 'application/json' };
+  expect((await page.request.get(drafts + '/unknown/text' + scope)).status()).toBe(401);
+  expect((await page.request.patch(drafts + '/unknown/text' + scope, { headers, data: {} })).status()).toBe(401);
+  await login(page);
+  const create = await page.request.post(drafts, { headers, data: { subject: 'Draft text', body: 'start' } });
+  expect(create.status()).toBe(200);
+  const { receipt } = (await create.json()).data;
+  const base = drafts + '/' + encodeURIComponent(receipt.id);
+  const text = base + '/text' + scope;
+  const target = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+  const seed = await page.request.post(`/cdn-cgi/local/explorer/api/d1/database/${target.databaseId}/raw`, {
+    data: { batch: [{ sql: "UPDATE workspace_drafts SET bcc_json='[private', reply_to_json='[wrong', thread_key='pinned' WHERE id=? AND user_id=?",
+      params: [receipt.id, receipt.ownerUserId] }] }
+  });
+  expect((await seed.json()).result[0].success).toBe(true);
+  const get = async () => {
+    const response = await page.request.get(text);
+    expect(response.status()).toBe(200);
+    expect(await response.text()).not.toContain('[private');
+    return (await response.json()).data;
+  };
+  const snapshot = await get();
+  const operationId = () => Math.floor(Date.now() / 1000) + '.' + crypto.randomUUID();
+  const patch = (data: object) => page.request.patch(text, { headers, data: JSON.stringify(data) });
+  const edit = { operationId: operationId(), ownerUserId: receipt.ownerUserId, subject: '新主题',
+    body: '正文🙂'.repeat(30000), expectedUpdatedAt: receipt.updatedAt, bodyRevision: receipt.bodyRevision,
+    attachmentRevision: receipt.attachmentRevision, editRevision: snapshot.editRevision };
+  const status = (data: typeof edit) => page.request.get(text, { headers: {
+    'x-draft-operation-id': data.operationId,
+    'x-draft-request-sha256': createHash('sha256').update(JSON.stringify(data)).digest('hex')
+  } });
+  expect((await status(edit)).status()).toBe(404);
+  expect((await page.request.get(base + '/text')).status()).toBe(400);
+  expect((await page.request.get(text + '&folder=drafts')).status()).toBe(400);
+  expect((await patch({ ...edit, bcc: [] })).status()).toBe(400);
+  const saved = await patch(edit);
+  expect(saved.status()).toBe(200);
+  const committed = (await saved.json()).data.operation;
+  expect(committed).toMatchObject({ id: receipt.id, operationId: edit.operationId, outcome: 'committed', attachmentRevision: 0 });
+  expect(committed.bodyRevision).toBeTruthy();
+  expect((await (await status(edit)).json()).data.operation).toEqual(committed);
+  expect((await (await patch(edit)).json()).data.operation).toEqual(committed);
+  expect((await patch({ ...edit, subject: 'wrong' })).status()).toBe(409);
+  expect((await status({ ...edit, subject: 'wrong' })).status()).toBe(409);
+  const next = await get();
+  expect(next.body === edit.body).toBe(true);
+  const race = await Promise.all(['left', 'right'].map(body => patch({ ...edit, operationId: operationId(), body,
+    editRevision: next.editRevision, expectedUpdatedAt: committed.updatedAt, bodyRevision: committed.bodyRevision })));
+  expect(race.map(r => r.status()).sort()).toEqual([200, 409]);
+  expect((await (await status(edit)).json()).data.operation).toEqual(committed);
+  expect(['left','right']).toContain((await get()).body);
+  expect((await page.request.delete('/api/workspace/messages/' + receipt.id, { headers: { origin } })).ok()).toBe(true);
+  expect((await status(edit)).status()).toBe(404);
+  expect((await patch(edit)).status()).toBe(404);
 });
