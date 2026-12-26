@@ -1620,17 +1620,21 @@ test('keeps scoped attention counts after undoing a draft trash action', async (
 test('paginates a Unicode search through the local Worker without accepting a changed cursor', async ({ page, baseURL }, info) => {
   test.skip(info.project.name !== 'desktop', 'One Worker contract run covers all viewports.');
   const origin = new URL(baseURL!);
-  expect(origin.protocol).toBe('http:');
+  expect(origin.origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
   const target = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
   const sqlEndpoint = `/cdn-cgi/local/explorer/api/d1/database/${target.databaseId}/raw`;
   const query = '分页验证 🚀 e\u0301 a+b';
   const owner = 'e2e-admin-user';
   const prefix = 'e2e-unicode-cursor-';
+  // Binary DESC puts Z before .999Z. Normalizing the 40th key to .000Z would skip row 40.
+  const seconds = '2026-09-01T00:00:00Z';
+  const millis = '2026-09-01T00:00:00.999Z';
   const seed = await page.request.post(sqlEndpoint, { data: { batch: Array.from({ length: 42 }, (_, index) => ({
     sql: `INSERT INTO workspace_messages
       (id, user_id, folder, from_name, from_email, to_name, to_email, subject, body, sent_at)
-      VALUES (?, ?, 'inbox', 'Sender', 'from@example.test', 'Owner', 'to@example.test', ?, 'private fixture', '2026-09-01T00:00:00.000Z')`,
-    params: [prefix + String(index).padStart(2, '0'), index === 41 ? 'foreign-owner' : owner, query.normalize('NFC')]
+      VALUES (?, ?, 'inbox', 'Sender', 'from@example.test', 'Owner', 'to@example.test', ?, 'private fixture', ?)`,
+    params: [prefix + String(index).padStart(2, '0'), index === 41 ? 'foreign-owner' : owner, query.normalize('NFC'),
+      index === 40 ? millis : seconds]
   })) } });
   try {
     expect(seed.ok()).toBe(true);
@@ -1650,13 +1654,17 @@ test('paginates a Unicode search through the local Worker without accepting a ch
     expect(second).toMatchObject({ hasMore: false, nextCursor: null, query });
     expect(second.messages).toHaveLength(1);
     const rows = [...first.messages, ...second.messages];
-    expect(rows.map((row) => row.id)).toEqual(Array.from({ length: 41 }, (_, i) => prefix + String(40 - i).padStart(2, '0')));
+    expect(rows.map((row) => row.id)).toEqual([
+      ...Array.from({ length: 40 }, (_, i) => prefix + String(39 - i).padStart(2, '0')), prefix + '40'
+    ]);
     for (const row of rows) expect(row).toMatchObject({ ownerUserId: owner, entityKind: 'message', folder: 'inbox', body: '' });
 
     const changed = JSON.parse(Buffer.from(first.nextCursor, 'base64url').toString());
-    changed.id = prefix + '30';
+    expect(changed.timestamp).toBe(seconds);
+    const alter = (patch: Record<string, unknown>) => Buffer.from(JSON.stringify({ ...changed, ...patch })).toString('base64url');
     for (const [q, cursor] of [
-      [query, Buffer.from(JSON.stringify(changed)).toString('base64url')],
+      [query, alter({ id: prefix + '30' })], [query, alter({ timestamp: '2026-09-01T00:00:00.000Z' })],
+      [query, alter({ timestamp: '2026-02-30T00:00:00Z' })], [query, alter({ version: 2 })],
       [query.normalize('NFC'), first.nextCursor], [query, ''], [query, 'A'.repeat(4097)]
     ]) {
       const response = await mailbox({ q, cursor });
