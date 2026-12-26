@@ -2,19 +2,15 @@ import { fromInboundMessageId, isInboundMessageId, type MailFolder } from '$lib/
 import { utf8ByteLength } from '$lib/domain/utf8';
 import { BODY_LIMITS, readBodyObject } from '$lib/server/body';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
+import { mailReadSource, type MailReadTarget } from '$lib/server/db/mail-read';
 import { ApiError } from '$lib/server/http/api';
-
-type BodyTarget =
-  | { entityKind: 'message'; folder: 'sent' | 'inbox' | null; trash: boolean }
-  | { entityKind: 'draft'; folder: 'drafts'; trash: boolean }
-  | { entityKind: 'inbound'; folder: 'inbox'; trash: false };
 
 function invalidScope(): never {
   throw new ApiError(400, 'INVALID_MESSAGE_SCOPE', '邮件类型或文件夹无效。');
 }
 
 /** Only the exact, parameterless Web request may omit both discriminators. */
-export function parseMailRead(id: string, params: URLSearchParams, route: 'body' | 'delivery'): BodyTarget {
+export function parseMailRead(id: string, params: URLSearchParams, route: 'body' | 'delivery'): MailReadTarget {
   if (!/^[A-Za-z0-9:._-]{1,256}$/u.test(id)) invalidScope();
   const keys = [...params.keys()];
   if (!keys.length) {
@@ -52,25 +48,8 @@ type BodySnapshot = {
   object_revision: string | null;
 };
 
-// Each branch selects one table by declared kind. A stale pointer must never
-// expose the inline projection or resolve an object belonging to another row.
-function bodySnapshot(db: D1Database, owner: string, id: string, target: BodyTarget) {
-  const state = target.trash ? 'IS NOT NULL' : 'IS NULL';
-  const source = target.entityKind === 'inbound'
-    ? `SELECT e.owner_user_id AS owner, e.id, 'inbox' AS folder, 'email_message' AS kind,
-         e.created_at, s.updated_at AS revision, s.deleted_at, s.archived_at, e.body_object_id, e.text_body AS body
-       FROM email_messages e LEFT JOIN workspace_email_states s
-         ON s.email_message_id = e.id AND s.user_id = e.owner_user_id
-       WHERE e.owner_user_id = ? AND e.id = ? AND e.direction = 'inbound'
-         AND s.deleted_at IS NULL AND s.quarantined_at IS NULL`
-    : target.entityKind === 'draft'
-      ? `SELECT user_id AS owner, id, 'drafts' AS folder, 'draft' AS kind,
-           created_at, updated_at AS revision, deleted_at, NULL AS archived_at, body_object_id, body
-         FROM workspace_drafts WHERE user_id = ? AND id = ? AND deleted_at ${state}`
-      : `SELECT user_id AS owner, id, folder, 'workspace_message' AS kind,
-           created_at, updated_at AS revision, deleted_at, archived_at, body_object_id, body
-         FROM workspace_messages WHERE user_id = ? AND id = ? AND deleted_at ${state}
-           AND ${target.folder ? 'folder = ?' : "folder IN ('inbox', 'sent')"}`;
+function bodySnapshot(db: D1Database, owner: string, id: string, target: MailReadTarget) {
+  const { source, values } = mailReadSource(owner, id, target, 'body');
   return db.prepare(`WITH mail AS (${source})
     SELECT m.folder, m.created_at, m.revision, m.deleted_at, m.archived_at, m.body_object_id,
       CASE WHEN m.body_object_id IS NULL THEN m.body END AS body,
@@ -78,8 +57,7 @@ function bodySnapshot(db: D1Database, owner: string, id: string, target: BodyTar
     FROM mail m LEFT JOIN mail_body_objects o
       ON o.id = m.body_object_id AND o.entity_type = m.kind AND o.entity_id = m.id
         AND o.owner_user_id = m.owner AND o.state = 'active'`)
-    .bind(owner, target.entityKind === 'inbound' ? fromInboundMessageId(id) : id,
-      ...(target.entityKind === 'message' && target.folder ? [target.folder] : []))
+    .bind(...values)
     .first<BodySnapshot>();
 }
 
@@ -87,7 +65,7 @@ function missing(): never {
   throw new ApiError(404, 'MESSAGE_NOT_FOUND', '邮件不存在。');
 }
 
-export async function readMailBody(env: CloudflareEnv, owner: string, id: string, target: BodyTarget) {
+export async function readMailBody(env: CloudflareEnv, owner: string, id: string, target: MailReadTarget) {
   const row = await bodySnapshot(env.DB, owner, id, target);
   if (!row) missing();
   let body = row.body;

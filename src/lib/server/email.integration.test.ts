@@ -842,6 +842,8 @@ describe('inbound email persistence', () => {
     expect(test.database.query('SELECT COUNT(*) AS count FROM email_messages').get()).toEqual({ count: 1 });
     expect(test.database.query('SELECT COUNT(*) AS count FROM workspace_attachments').get()).toEqual({ count: 1 });
     expect(test.database.query('SELECT owner_user_id FROM email_messages').get()).toEqual({ owner_user_id: 'user-1' });
+    const raw = test.database.query('SELECT raw_key FROM email_messages').get() as { raw_key: string };
+    expect(test.BUCKET.checksums.get(raw.raw_key)).toBe(new Bun.CryptoHasher('sha256').update(fixtureBytes()).digest('hex'));
     const attachment = test.database.query('SELECT r2_key, sha256 FROM workspace_attachments').get() as { r2_key: string; sha256: string };
     const r2Checksum = test.BUCKET.checksums.get(attachment.r2_key);
     expect(r2Checksum).toBeString();

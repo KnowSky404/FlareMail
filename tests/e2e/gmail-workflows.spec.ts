@@ -1722,3 +1722,30 @@ test('reads a typed Sent body and timeline and isolates a same-ID trash draft', 
     await fixture("DELETE FROM workspace_drafts WHERE id = ? AND subject = 'E2E isolated trash draft'");
   }
 });
+
+test('verifies typed and Web attachment and raw exports against the local Worker', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'One local Worker contract run covers all viewports.');
+  expect(new URL(baseURL!).origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const path = '/api/workspace/messages/email%3Ae2e-html-inbox-message';
+  const query = '?entityKind=inbound&folder=inbox';
+  const files = [path + '/raw', path + '/attachments/e2e-html-cid'];
+  for (const file of files) expect((await page.request.get(file + query)).status()).toBe(401);
+  await login(page);
+  for (const file of files) {
+    const typed = await page.request.get(file + query);
+    expect(typed.status()).toBe(200);
+    const bytes = await typed.body();
+    const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes));
+    expect(typed.headers()['content-digest']).toBe(`sha-256=:${Buffer.from(digest).toString('base64')}:`);
+    expect(typed.headers()['content-length']).toBe(String(bytes.byteLength));
+    expect(typed.headers()['content-disposition']).toMatch(/^attachment;/u);
+    expect(typed.headers()['cache-control']).toContain('no-store');
+    expect(typed.headers()['x-content-type-options']).toBe('nosniff');
+    expect((await page.request.get(file + query + '&inline=1')).status()).toBe(400);
+    const web = await page.request.get(file);
+    expect(web.status()).toBe(200);
+    expect(await web.body()).toEqual(bytes);
+    if (file.endsWith('/raw')) expect(bytes.toString()).toContain('Synthetic MIME');
+    else expect(bytes.subarray(1, 4).toString()).toBe('PNG');
+  }
+});

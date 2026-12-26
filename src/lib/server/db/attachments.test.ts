@@ -48,8 +48,8 @@ describe('outbound attachment repository', () => {
       id: 'inbound-1', userId: 'owner-1', messageId: 'email-1', filename: 'inbound.txt',
       contentType: 'text/plain', size: 4, inline: false, contentId: null, r2Key: 'inbound/email-1/inbound.txt'
     }).run();
-    expect(await findOwnedAttachment(db, 'owner-1', 'email-1', 'inbound-1')).toMatchObject({ relation_type: 'inbound', state: 'ready' });
-    expect(await findOwnedAttachment(db, 'owner-2', 'email-1', 'inbound-1')).toBeNull();
+    expect(await findOwnedAttachment(db, 'owner-1', 'email:email-1', 'inbound-1', { entityKind: 'inbound', folder: 'inbox', trash: false })).toMatchObject({ relation_type: 'inbound', state: 'ready' });
+    expect(await findOwnedAttachment(db, 'owner-2', 'email:email-1', 'inbound-1', { entityKind: 'inbound', folder: 'inbox', trash: false })).toBeNull();
 
     await insertUploadingAttachment(db, {
       id: 'draft-attachment-1', userId: 'owner-1', draftId: 'draft-1', filename: 'draft.txt',

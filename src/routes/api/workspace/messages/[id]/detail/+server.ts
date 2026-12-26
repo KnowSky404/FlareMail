@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types';
 import { fromInboundMessageId, isInboundMessageId, parseAddressJson, parseAddressList } from '$lib/domain/mail';
 import type { MailAuthenticationResult } from '$lib/domain/mail';
 import { readInboundHeaders } from '$lib/server/inbound/headers';
-import { listAttachmentsForMessage } from '$lib/server/db/attachments';
+import { listAttachmentsForEntity } from '$lib/server/db/attachments';
 import { findBodyObject } from '$lib/server/db/body';
 import { readBodyObject } from '$lib/server/body';
 import { findOwnedInboundMessage } from '$lib/server/db/inbound';
@@ -50,7 +50,7 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
       throw new ApiError(409, 'BODY_OBJECT_INTEGRITY', '入站正文完整性校验失败。', undefined, { reason: error instanceof Error ? error.message : 'unknown' });
     }
   }
-  const attachments = await listAttachmentsForMessage(env.DB, session.userId, messageId);
+  const attachments = await listAttachmentsForEntity(env.DB, session.userId, 'inbound', messageId);
   const storedToAddresses = parseAddressJson(record.to_json);
   const storedCcAddresses = parseAddressJson(record.cc_json);
   const { headers, unsubscribe } = readInboundHeaders(record.headers_json, event.url.origin);

@@ -1,7 +1,7 @@
 import { fromInboundMessageId, isInboundMessageId } from '$lib/domain/mail';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { findBodyObject } from '$lib/server/db/body';
-import { listAttachmentsForMessage } from '$lib/server/db/attachments';
+import { listAttachmentsForEntity } from '$lib/server/db/attachments';
 import { findOwnedInboundMessage } from '$lib/server/db/inbound';
 import { ApiError } from '$lib/server/http/api';
 import { readBodyObject } from '$lib/server/body';
@@ -75,7 +75,7 @@ export async function renderOwnedSafeHtml(
   }
   if (!html.trim()) throw new ApiError(404, 'HTML_BODY_NOT_FOUND', '当前邮件没有可读取的 HTML 正文。');
 
-  const attachments = await listAttachmentsForMessage(env.DB, session.userId, messageId);
+  const attachments = await listAttachmentsForEntity(env.DB, session.userId, 'inbound', messageId);
   const inlineAttachments = attachments.filter((attachment) => {
     const cid = normalizeContentId(attachment.content_id);
     const contentType = attachment.content_type.trim().toLowerCase();
