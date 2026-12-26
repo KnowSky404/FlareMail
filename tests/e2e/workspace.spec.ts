@@ -2208,11 +2208,12 @@ test('uploads, restores, edits, sends and downloads outbound attachments', async
   await login(page);
   await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
   const subject = 'E2E outbound attachments';
+  const content = Buffer.from('kept attachment bytes'.repeat(8192));
   await page.getByLabel('收件人').fill('attachment-recipient@flaremail.test');
   await page.getByRole('textbox', { name: '主题', exact: true }).fill(subject);
   await page.getByRole('textbox', { name: '正文', exact: true }).fill('Two files enter; one verified file is sent.');
   await page.getByLabel('选择附件').setInputFiles([
-    { name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('kept attachment bytes') },
+    { name: 'keep.txt', mimeType: 'text/plain', buffer: content },
     { name: 'discard.txt', mimeType: 'text/plain', buffer: Buffer.from('discarded attachment bytes') }
   ]);
   await expect(page.getByLabel('附件名称 keep.txt')).toHaveValue('keep.txt', { timeout: 12_000 });
@@ -2237,11 +2238,24 @@ test('uploads, restores, edits, sends and downloads outbound attachments', async
   expect(href).toBeTruthy();
   const response = await page.request.get(href!);
   expect(response.ok(), await response.text()).toBe(true);
-  expect(await response.body()).toEqual(Buffer.from('kept attachment bytes'));
+  expect(await response.body()).toEqual(content);
   const typed = await page.request.get(href! + '?entityKind=message&folder=sent');
   expect(typed.status()).toBe(200);
   expect(typed.headers()['content-digest']).toMatch(/^sha-256=:/u);
-  expect(await typed.body()).toEqual(Buffer.from('kept attachment bytes'));
+  expect(await typed.body()).toEqual(content);
+
+  const endpoint = href! + '/export?entityKind=message&folder=sent&mode=';
+  const metadata = await page.request.get(endpoint + 'metadata');
+  expect(metadata.status()).toBe(200);
+  const selection = (await metadata.json()).data;
+  expect(selection).toMatchObject({ version: 2, entityKind: 'message', folder: 'sent', filename: 'renamed-evidence.txt' });
+  const pinned = await page.request.get(endpoint + 'download', { headers: {
+    'X-Attachment-Revision': selection.exportRevision, 'X-Attachment-SHA256': selection.sha256
+  } });
+  expect(pinned.status()).toBe(200);
+  expect(pinned.headers()['x-attachment-revision']).toBe(selection.exportRevision);
+  expect(pinned.headers()['content-digest']).toBe(typed.headers()['content-digest']);
+  expect(await pinned.body()).toEqual(content);
 
   await detail.getByRole('button', { name: '转发', exact: true }).click();
   const forwardDialog = page.getByRole('dialog', { name: '转发邮件' });

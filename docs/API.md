@@ -817,6 +817,61 @@ objects. `GET /api/workspace/messages/:id/body` includes sent attachment
 summaries, and the owned attachment route forces safe download headers after a
 fresh integrity check.
 
+## Pinned attachment export v2
+
+For a client that needs to download exactly the file reviewed by its user,
+use the following GET resource with the authenticated Owner session.
+
+`/api/workspace/messages/:id/attachments/:attachmentId/export?entityKind=inbound&folder=inbox&mode=metadata`
+
+The only other scopes are `entityKind=message` with `folder=sent` or
+`folder=inbox`. Use the public message ID including the inbound `email:`
+prefix. All three query keys are required exactly once. No other selectors,
+CID credentials, inline display or byte ranges are supported. Archive keeps
+the underlying folder. Drafts, Trash and quarantine are excluded.
+
+1. After selecting one file, GET `mode=metadata` without pin headers. This
+   reads D1 and R2 HEAD only. Check the returned `data` against the selected
+   account, mail, file and all previously displayed metadata. Show any
+   changes for fresh review. Treat the digest as expected, pending verification.
+2. Freeze that response for confirmation. On explicit download, use the same
+   path and scope with `mode=download`. Send both `X-Attachment-Revision`
+   equal to `exportRevision` and `X-Attachment-SHA256` equal to `sha256`.
+   Never put the pins in the URL. The existing v1 attachment path rejects
+   these headers. Never retry a failed selection on v1 or with a new pin
+   without fresh confirmation.
+3. Require status 200, the exact echoed `X-Attachment-Revision`, attachment
+   disposition, `application/octet-stream`, exact length and
+   `Content-Digest: sha-256=:<base64>:`. Independently bound and hash the
+   received bytes against the frozen digest before releasing the file.
+   Discard incomplete or mismatched output.
+
+| Metadata field | Value |
+| --- | --- |
+| `version`, `state` | 2 and `ready` |
+| `ownerUserId`, `id`, `entityKind`, `folder`, `attachmentId` | Exact Owner, public mail ID, kind, folder and file ID |
+| `filename`, `contentType`, `size` | Stored name, declared MIME and bytes. Limits are 15 MiB inbound and 8 MiB workspace. |
+| `inline`, `contentId`, `disposition` | Boolean, string or null, and stored disposition. Download always forces attachment. |
+| `sha256` | Expected D1 SHA-256 as 64 lowercase hex characters, including for inbound mail |
+| `exportRevision` | Opaque `v2.` followed by 64 lowercase hex characters. Compare literally. |
+
+The revision binds that metadata to the Owner, active parent and attachment
+revisions, body pointer, archive state, private object key and R2 version.
+Inbound mail without a state row is bound to its creation snapshot and
+absence of state. Creating state invalidates that selection. The revision
+grants no access. Every request rechecks current ownership and eligibility.
+A download checks R2 HEAD before GET, reads the bounded object once, verifies
+its digest and size, then rechecks R2 HEAD and D1 before returning bytes.
+The checks cover the observed snapshots, without locking later mailbox changes.
+
+Bad or mixed requests return 400. Missing authentication returns 401.
+Inaccessible, missing or ambiguous files return 404. Stale selections,
+unknown checksums, unsafe or unrepresentable metadata and integrity conflicts
+return 409. Oversize files return 413 and storage outages can return 503.
+Errors contain no file bytes. Neither the current v1 inbound detail nor
+the v1 workspace body is a pinned selection. Their response shapes are
+unchanged. No schema migration or checksum repair runs during reads.
+
 ## Attachment and raw exports v1
 
 Use the public row ID and append both `entityKind` and the actual `folder` to the
