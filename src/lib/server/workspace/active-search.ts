@@ -62,13 +62,22 @@ function target(query: ActiveSearch, params: URLSearchParams): SearchTarget {
   return { id, entityKind, domainId, addressId };
 }
 
-async function signer(db: D1Database, workspace: WorkspaceContext) {
+async function signer(env: CloudflareEnv, workspace: WorkspaceContext) {
+  const db = env.DB;
+  const secret = env.SEARCH_PROOF_SIGNING_KEY;
+  if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/u.test(secret) || /^(..)(?:\1){31}$/u.test(secret)) {
+    throw new ApiError(503, 'SEARCH_PROOF_UNAVAILABLE', '搜索凭证服务暂不可用。');
+  }
   const session = await currentSearchSession(db, workspace.id);
   if (!session?.token_hash || session.user_id !== workspace.userId) denied();
   const until = Math.floor(Date.parse(session.expires_at) / 1000);
   if (!Number.isSafeInteger(until) || until <= now()) denied();
-  const sign = (purpose: string, value: unknown) => createHmac('sha256', session.token_hash)
-    .update(JSON.stringify(['flaremail-active-search-v1', purpose, workspace.userId, workspace.id, value]))
+  // The cookie holder can compute token_hash. It only binds the session context.
+  const sessionKey = createHmac('sha256', Buffer.from(secret, 'hex'))
+    .update(JSON.stringify(['flaremail-active-search-session-v1', workspace.userId, workspace.id, session.token_hash]))
+    .digest();
+  const sign = (purpose: 'cursor' | 'revision' | 'proof', value: unknown) => createHmac('sha256', sessionKey)
+    .update(JSON.stringify(['flaremail-active-search-v1', purpose, value]))
     .digest('base64url');
   return {
     expiresAt: Math.min(until, now() + lifetime),
@@ -106,9 +115,10 @@ function checkRow(row: ResultRow) {
   }
 }
 
-export async function activeSearchPage(db: D1Database, workspace: WorkspaceContext, params: URLSearchParams) {
+export async function activeSearchPage(env: CloudflareEnv, workspace: WorkspaceContext, params: URLSearchParams) {
   const query = parse(params, false);
-  const auth = await signer(db, workspace);
+  const db = env.DB;
+  const auth = await signer(env, workspace);
   verifyMailboxCursor(query, auth.cursor);
   if (query.identityFilter && !await mailboxIdentityFilterExists(db, workspace.userId, query.identityFilter)) {
     throw new ApiError(404, 'MAIL_IDENTITY_NOT_FOUND', '所选邮件身份不可用。');
@@ -140,7 +150,7 @@ export async function activeSearchBody(env: CloudflareEnv, workspace: WorkspaceC
   if (!match || !proof) invalid();
   const expiresAt = Number(match[1]);
   const revision = match[2]!;
-  const auth = await signer(env.DB, workspace);
+  const auth = await signer(env, workspace);
   if (!timingSafeEqual(Buffer.from(proof), Buffer.from(auth.proof(query, selected, revision, expiresAt)))) invalid();
   if (expiresAt <= now() || expiresAt > auth.expiresAt) stale();
 

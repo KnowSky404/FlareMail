@@ -6,5 +6,5 @@ import { activeSearchPage } from '$lib/server/workspace/active-search';
 export const GET: RequestHandler = withApiHandler(async event => {
   const workspace = await requireWorkspaceMailboxSession(event);
   if (event.request.headers.has('x-search-proof')) throw new ApiError(400, 'INVALID_ACTIVE_SEARCH', '请使用搜索正文接口。');
-  return apiSuccess(event, { page: await activeSearchPage(getRequestEnv(event)!.DB, workspace, event.url.searchParams) });
+  return apiSuccess(event, { page: await activeSearchPage(getRequestEnv(event)!, workspace, event.url.searchParams) });
 });
