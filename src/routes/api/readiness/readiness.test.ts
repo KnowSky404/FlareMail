@@ -153,6 +153,14 @@ describe('/api/readiness', () => {
     expect((await health(database)).status).toBe(503);
   });
 
+  test('requires organization generations and receipts on 47', async () => {
+    using database = new Database(':memory:');
+    applyMigrations(database);
+    expect((await health(database)).status).toBe(200);
+    database.exec('DROP TRIGGER organization_link_delete');
+    expect((await health(database)).status).toBe(503);
+  });
+
   test('checks the configured shared registry and reports the read-only preview scope', async () => {
     using database = new Database(':memory:');
     using registry = new Database(':memory:');

@@ -1052,10 +1052,89 @@ returns `searchTotal` and `searchHitFields`; each result can include a bounded
 `searchSnippet` whose private-use delimiters are rendered as text highlights,
 never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 
+### Typed organization v1
+
+Use the existing authenticated Owner session, JSON responses under `data`, and
+the normal same-origin write protections. All routes require schema 47 and
+reject URL parameters. Both POST requests take UTF-8 JSON of at most 32 KiB
+with exactly the keys specified below. Duplicate keys, unknown fields, implicit
+selections and fallback to older mutations are forbidden.
+
+1. `GET /api/workspace/organization/v1` returns
+   `{version:1,ownerUserId,labels:[{id,name,nameKey,revision}],items:[]}`.
+   Pin the explicit label ID and revision. For deletion, confirm removal
+   of that label from **all** its links. No message is deleted.
+2. For mail actions, `POST /api/workspace/organization/v1/selection` with
+   `{ownerUserId,targets:[{entityKind,id,folder,addressId,domainId}]}` reads
+   1–8 distinct typed items. Use exact IDs from a trusted list and managed
+   identity. Never infer the address from display headers. Use `message`
+   for underlying `inbox` or `sent`, `inbound` with exactly one `email:`
+   prefix for `inbox`, and `draft` for `drafts`. Archive uses the underlying
+   folder and non-null `archivedAt`. The catalog response now has ordered
+   `items`, each echoing its five fields plus `addressEmail`, `subject`,
+   `read`, `starred`, `archivedAt`, `labelIds` and `revision`. Drafts report
+   read. Show this fresh preview before confirmation. Freeze this order,
+   these revisions and the label from this same response. If the client
+   cannot establish the exact selection, disable the action.
+3. `POST /api/workspace/organization/v1` takes
+   `{operationId,ownerUserId,action,labelId,labelRevision,name,targets}`.
+   All fields are required. Use explicit JSON nulls for unused scalar fields.
+   Send only the five selector keys plus `revision` per item. Every item must
+   change as requested. A stale, unavailable or already satisfied item rejects
+   the entire batch. No thread expansion, partial success or automatic splitting.
+
+| Action | Label ID and revision | Name | Targets |
+| --- | --- | --- | --- |
+| `renameLabel` | required | canonical new name | empty array |
+| `deleteLabel` | required | null | empty array |
+| `addLabel`, `removeLabel` | required | null | 1–8 items |
+| `star`, `unstar` | null | null | 1–8 items |
+| `read`, `unread` | null | null | 1–8 non-drafts |
+| `archive`, `unarchive` | null | null | 1–8 underlying Inbox items |
+
+Names must already be NFC, trimmed, with internal whitespace runs represented
+by a single ASCII space. Use 1–48 Unicode scalar values and at most 96 UTF-8
+bytes, excluding controls, format characters and unpaired surrogates. The
+server enforces the Web `name_key` rule (lowercase under `und`) per Owner.
+Revisions are opaque, session-bound SHA-256 comparison values. Authorization
+always uses current SQL state. The singleton catalog generation covers label
+and typed link changes, including remove and re-add within the same millisecond.
+State changes can also invalidate unrelated item selections. Address and domain
+checks compare current values and versions, with no history guarantee if all
+values and timestamps return to their original state.
+
+Generate a fresh operation ID as ten Unix seconds digits, a dot and a lowercase
+UUIDv4, up to 60 seconds ahead. Save the ID and digest before submission. The
+digest is lowercase hexadecimal SHA-256 over UTF-8 ECMAScript `JSON.stringify`
+of this array with no spacing, slash escaping or extra Unicode escaping.
+
+```js
+["organization-v1", operationId, ownerUserId, action, labelId, labelRevision, name,
+ targets.map(t => [t.entityKind, t.id, t.folder, t.addressId, t.domainId, t.revision])]
+```
+
+Commit and reconciliation return `data.operation` with `version:1`,
+`outcome:"committed"`, `ownerUserId`, `operationId`, `requestSha256`, `action`,
+`affected` (one for a label command), `committedAt` (UTC) and `expiresAt`
+(Unix seconds, issuance + 86400). Verify the receipt against the frozen
+request. It proves the historical commit. Refresh to obtain current state.
+The transaction records one receipt with the changes. Identical concurrent
+requests converge on that receipt. A changed payload conflicts. Limit 1024
+live receipts per Owner with up to 16 expired receipts pruned per commit.
+
+After a timeout or uncertain result use **only** GET on the same base path
+with both headers `X-Organization-Operation-Id` and
+`X-Organization-Request-SHA256`. Missing confirmation (404), expiry (410),
+a service error (503) or transport loss leaves the outcome unresolved.
+Never retry the mutation automatically or infer success from mailbox state.
+Malformed input returns 400. Conflict (409) requires inspection and fresh
+confirmation for any new command. A stale or changed session requires
+reauthentication. Older schemas return 503 for this opt-in feature.
+
 ### Verified collection details v1
 
 Use these two opt-in GET endpoints with an active Owner session. They are
-available on schema 46 with the separately approved server-only
+available on schemas 46 and 47 with the separately approved server-only
 `SEARCH_PROOF_SIGNING_KEY`. They derive a collection-specific session key
 with HMAC-SHA256 and separate purposes for cursors, revisions and selections.
 Search proofs and ordinary mailbox cursors cannot be interchanged with them.
@@ -1284,7 +1363,7 @@ maintenance command does not perform remote destructive trash cleanup.
 ### Typed single-item Trash restore v1
 
 Use only `/api/workspace/trash/restore/v1` with a current Owner mailbox session and
-schema 46. This opt-in contract never falls back to ID-only Web operations.
+schema 46 or 47. This opt-in contract never falls back to ID-only Web operations.
 Responses below describe the normal `data` envelope. No R2, send, purge, read
 flag change or release from quarantine is part of this contract.
 
