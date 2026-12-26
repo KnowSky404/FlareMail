@@ -1,3 +1,5 @@
+import { activeSearchPage, activeSearchBody } from './active-search';
+import { prepareBodyObject } from '$lib/server/body';
 import { FLAREMAIL_SCHEMA_VERSION } from '$lib/server/db/schema-version';
 import { patchWorkspaceMessage } from './message';
 import { patchInboundFlags } from '$lib/server/db/messages';
@@ -1695,4 +1697,226 @@ describe('session-bound mailbox keysets', () => {
     const page = await loadMailboxPage(env, workspace, query('sent'));
     expect(page.messages[0]).toMatchObject({ entityKind: 'message', folder: 'sent', ownerUserId: 'user-1', deliveryAttemptStartedAt: null });
   });
+});
+
+describe('active search result proofs', () => {
+  const sent = 'folder=sent&query=report&identity=domain:zone&status=delivered';
+  const inbox = 'folder=inbox&query=alert';
+  const drafts = 'folder=drafts&query=alert';
+  type Hit = Awaited<ReturnType<typeof activeSearchPage>>['messages'][number];
+  const selected = (query: string, hit: Hit) => {
+    const params = new URLSearchParams(query);
+    params.delete('cursor');
+    params.delete('limit');
+    for (const field of ['entityKind', 'id', 'addressId', 'domainId'] as const) params.set(field, hit[field]);
+    return params;
+  };
+
+  function setup() {
+    const { env, database, workspace } = fixture();
+    database.exec(`INSERT INTO workspace_owner VALUES (1,'user-1');
+      INSERT INTO mail_domains (id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+        VALUES ('zone','user-1','example.test','zone','worker'),('other','other','other.test','other','worker');
+      INSERT INTO mail_addresses (id,owner_user_id,domain_id,email,local_part,display_name)
+        VALUES ('addr','user-1','zone','ada@example.test','ada','Ada'),('other','other','other','other@other.test','other','Other');
+      UPDATE workspace_messages SET recipient_address_id='addr',direction='inbound' WHERE folder='inbox';
+      UPDATE workspace_messages SET sender_address_id='addr',bcc_json='[private-bcc]' WHERE folder='sent';
+      UPDATE email_messages SET mail_address_id='addr',mail_domain_id='zone',recipient_status='managed';
+      UPDATE workspace_drafts SET sender_address_id='addr', from_email='ada@example.test', from_name='Ada'`);
+    const page = (query: string) => activeSearchPage(env.DB, workspace, new URLSearchParams(query));
+    const first = async (query: string) => {
+      const rows = (await page(query)).messages;
+      expect(rows).toHaveLength(1);
+      return rows[0]!;
+    };
+    const body = (query: string, hit: Hit, proof: string | null = hit.proof) =>
+      activeSearchBody(env, workspace, selected(query, hit), proof);
+    return { env, workspace, database, page, body, first };
+  }
+
+  test('proves each typed source without body prefetch, hidden fields or writes', async () => {
+    const { env, first, body } = setup();
+    for (const [scope, kind, value] of [[sent, 'message', 'sent body'], [inbox, 'inbound', 'incoming body'],
+      [drafts, 'draft', 'draft body'], ['folder=inbox&query=Alpha&filter=unread&identity=address:addr', 'message', 'body z']] as const) {
+      const hit = await first(scope);
+      expect(hit).toMatchObject({ status: 'active', entityKind: kind, domainId: 'zone', addressId: 'addr', ownerUserId: 'user-1' });
+      expect(hit.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now()/1000) + 300);
+      expect(hit.proof).toHaveLength(102);
+      expect(Object.keys(hit).sort()).toEqual(['addressId', 'deliveryStatus', 'domainId', 'entityKind', 'expiresAt',
+        'folder', 'id', 'ownerUserId', 'proof', 'read', 'revision', 'sentAt', 'starred', 'status', 'subject']);
+      expect(hit.subject).not.toMatch(/private|body|bcc|token|synthetic-hash|objectKey|provider|snippet/iu);
+      const text = await body(scope, hit);
+      expect(text).toMatchObject({ id: hit.id, revision: hit.revision, body: value, bodyState: 'text' });
+      expect(await body(scope, hit)).toEqual(text);
+    }
+    const logs = (env.DB as unknown as TestD1).queries;
+    expect(logs.every(sql => sql.trimStart().startsWith('SELECT'))).toBe(true);
+    expect(logs.find(sql => sql.includes('AS generation'))).not.toContain('AS selectedBody');
+  });
+
+  test('rechecks advanced filters and never interprets another source as an attachment', async () => {
+    const { database, first, page, body } = setup();
+    database.exec(`INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key,relation_type,state)
+      VALUES('f','user-1','sent-1','f','test','inbound','ready')`);
+    const scope = 'folder=sent&query=' + encodeURIComponent('subject:report to:bob date:2026-08-13 has:attachment status:delivered');
+    expect((await page(scope)).messages).toHaveLength(0);
+    database.exec("UPDATE workspace_attachments SET relation_type='message'");
+    const hit = await first(scope);
+    database.exec("UPDATE workspace_attachments SET state='delete_pending'");
+    await expect(body(scope, hit)).rejects.toMatchObject({ status: 409 });
+    expect((await page('folder=sent&query=report&filter=attention')).messages).toHaveLength(0);
+    const label = await first('folder=inbox&query=label:Inbound&category=primary');
+    expect(label.entityKind).toBe('inbound');
+  });
+
+  test('refuses ambiguous, empty or inactive scopes even with quoting or escaping', async () => {
+    const { page } = setup();
+    for (const raw of ['is:trash', '"is:trash"', 'is\\:trash', 'is:archived', '""', '  a ', ' ', 'a\0b']) {
+      await expect(page('folder=inbox&query=' + encodeURIComponent(raw))).rejects.toMatchObject({ status: 400 });
+    }
+    for (const scope of ['folder=archive&query=alert', 'query=alert', 'folder=inbox', inbox + '&folder=inbox',
+      inbox + '&query=alert', inbox + '&identity=', inbox + '&section=trash', inbox + '&unknown=a',
+      inbox + '&limit=01', inbox + '&limit=101', sent + '&status=sent']) {
+      await expect(page(scope)).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(page(inbox + '&identity=domain:other')).rejects.toMatchObject({ status: 404 });
+  });
+
+  test('checks signature, exact Unicode and typed selection before querying any message', async () => {
+    const { env, database, workspace, first, body } = setup();
+    database.exec("UPDATE workspace_messages SET subject='邮件 Café+🙂' WHERE id='sent-1'");
+    const scope = 'folder=sent&query=' + encodeURIComponent('邮件 Café+🙂');
+    const hit = await first(scope);
+    const log = (env.DB as unknown as TestD1).queries;
+    log.length = 0;
+    for (const token of [null, '', 'x'.repeat(4097), hit.proof + '=', hit.proof.replace(/^sp1\.\d+/u, 'sp1.0000000000'),
+      hit.proof.slice(0, -1) + (hit.proof.endsWith('x') ? 'y' : 'x'), hit.proof + ',' + hit.proof]) {
+      await expect(body(scope, hit, token)).rejects.toMatchObject({ status: 400 });
+    }
+    for (const other of [scope.replace('Cafe%CC%81','Caf%C3%A9'), scope + '&filter=unread', scope + '&identity=domain:zone',
+      scope + '&status=delivered', scope.replace('sent','inbox')]) {
+      await expect(body(other, hit)).rejects.toMatchObject({ status: 400 });
+    }
+    for (const [key, value] of [['id','other'], ['entityKind','inbound'], ['domainId','other'], ['addressId','other']] as const) {
+      const params = selected(scope, hit);
+      params.set(key, value);
+      await expect(activeSearchBody(env, workspace, params, hit.proof)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(log.some(sql => sql.includes('workspace_messages'))).toBe(false);
+  });
+
+  test('separates cursor purposes and ties across identical public IDs', async () => {
+    const { database, page, env, workspace, body } = setup();
+    database.exec(`UPDATE workspace_messages SET id='email:incoming-1', subject='Inbound alert',
+      sent_at='2026-08-13T13:00:00.000Z' WHERE id='inbox-z'`);
+    const first = await page(inbox + '&limit=1');
+    expect(first.nextCursor).toBeTruthy();
+    const next = inbox + '&cursor=' + first.nextCursor;
+    const second = await page(next);
+    expect(second.nextCursor).toBeNull();
+    const left = first.messages[0]!, right = second.messages[0]!;
+    expect(left.id).toBe(right.id);
+    expect([left.entityKind,right.entityKind]).toEqual(['message','inbound']);
+    expect((await body(inbox, left)).body).toBe('body z');
+    expect((await body(inbox, right)).body).toBe('incoming body');
+    await expect(body(inbox, right, left.proof)).rejects.toMatchObject({ status: 400 });
+    await expect(page(next + '&filter=starred')).rejects.toMatchObject({ status: 400 });
+    await expect(loadMailboxPage(env, workspace, parseMailboxQuery(new URLSearchParams(next)))).rejects.toMatchObject({ code: 'INVALID_CURSOR' });
+    const old = await loadMailboxPage(env, workspace, parseMailboxQuery(new URLSearchParams(inbox + '&limit=1')));
+    await expect(page(inbox + '&cursor=' + old.nextCursor)).rejects.toMatchObject({ code: 'INVALID_CURSOR' });
+  });
+
+  test.each([
+    [sent,"UPDATE workspace_messages SET body='different' WHERE id='sent-1'"],
+    [sent,"UPDATE workspace_messages SET archived_at='now'"],
+    [sent,"UPDATE workspace_messages SET deleted_at='now'"],
+    [sent,"UPDATE workspace_messages SET sender_address_id=NULL"],
+    [sent,"UPDATE workspace_messages SET user_id='other'"],
+    [sent,"UPDATE workspace_delivery_statuses SET status='failed'"],
+    [sent,"UPDATE mail_addresses SET updated_at='changed'"],
+    [sent,"UPDATE mail_addresses SET lifecycle_status='disabled'"],
+    [sent,"UPDATE mail_addresses SET owner_user_id='other'"],
+    [sent,"UPDATE mail_domains SET owner_user_id='other'"],
+    [sent,"UPDATE mail_domains SET enabled=0"],
+    [sent,"UPDATE workspace_search_documents SET mail_address_id='other'"],
+    [sent,"UPDATE workspace_search_documents SET subject_text='unrelated' WHERE entity_kind='message'"],
+    [inbox,"UPDATE email_messages SET mail_domain_id='other'"],
+    [inbox,"UPDATE email_messages SET recipient_status='unregistered'"],
+    [inbox,"UPDATE email_messages SET direction='outbound'"],
+    [inbox,"UPDATE email_messages SET text_body='different'"],
+    [inbox,"INSERT INTO workspace_email_states(id,user_id,email_message_id,quarantined_at) VALUES('s','user-1','incoming-1','now')"],
+    [inbox,"INSERT INTO workspace_email_states(id,user_id,email_message_id,deleted_at) VALUES('s','user-1','incoming-1','now')"],
+    [drafts,"UPDATE workspace_drafts SET attachment_revision=attachment_revision+1"],
+    [drafts,"UPDATE workspace_drafts SET deleted_at='now'"],
+    [drafts,"UPDATE workspace_drafts SET body='different'"]
+  ])('refuses a changed result for %s after %s', async (scope, sql) => {
+    const { database, first, body } = setup();
+    const hit = await first(scope);
+    database.exec(sql);
+    await expect(body(scope, hit)).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('returns no text when the singleton Owner changes during final session confirmation', async () => {
+    const { env, database, first, body } = setup();
+    const hit = await first(sent);
+    let lookups = 0;
+    (env.DB as unknown as TestD1).beforePrepare = sql => {
+      if (sql.includes('FROM workspace_sessions s') && ++lookups === 2) database.exec("UPDATE workspace_owner SET user_id='other'");
+    };
+    await expect(body(sent, hit)).rejects.toMatchObject({ status: 401 });
+  });
+
+  test('distinguishes verified empty text, an incomplete projection and a missing canonical object', async () => {
+    const { database, first, body, page } = setup();
+    database.exec("UPDATE email_messages SET text_body=''");
+    expect(await body(inbox, await first(inbox))).toMatchObject({ body: '', bodyState: 'empty' });
+    database.query('UPDATE email_messages SET text_body=?').run('a'.repeat(128 * 1024 - 3));
+    await expect(body(inbox, await first(inbox))).rejects.toMatchObject({ code: 'BODY_INCOMPLETE' });
+    const hit = await first(sent);
+    database.exec("UPDATE workspace_messages SET body_object_id='absent'");
+    await expect(body(sent, hit)).rejects.toMatchObject({ status: 409 });
+    expect((await page(sent)).messages).toHaveLength(0);
+  });
+
+  test('isolates sessions and owners, caps expiry and rejects old proofs', async () => {
+    const { database, workspace, first, body } = setup();
+    const until = Math.floor(Date.now()/1000) + 30;
+    database.query('UPDATE workspace_sessions SET expires_at=?').run(new Date(until * 1000).toISOString());
+    const hit = await first(sent);
+    expect(hit.expiresAt).toBe(until);
+    database.exec("INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at) VALUES('new','user-1','new-hash','2999-01-01T00:00:00.000Z')");
+    workspace.id = 'new';
+    await expect(body(sent, hit)).rejects.toMatchObject({ status: 400 });
+    workspace.userId = 'other';
+    await expect(body(sent, hit)).rejects.toMatchObject({ status: 401 });
+    workspace.userId = 'user-1';
+    workspace.id = 'session-1';
+    database.exec("UPDATE workspace_sessions SET expires_at='2999-01-01T00:00:00.000Z'");
+    const original = Date.now;
+    try {
+      Date.now = () => until * 1000;
+      await expect(body(sent, hit)).rejects.toMatchObject({ status: 409 });
+    } finally { Date.now = original; }
+    database.exec("UPDATE workspace_sessions SET revoked_at='revoked'");
+    await expect(body(sent, hit)).rejects.toMatchObject({ status: 401 });
+  });
+
+  test.each(["UPDATE workspace_messages SET subject='changed'", "UPDATE mail_body_objects SET state='delete_pending'",
+    "UPDATE workspace_owner SET user_id='other'", "UPDATE workspace_sessions SET revoked_at='now'"])(
+    'rechecks after a verified canonical read racing %s', async sql => {
+      const { env, database, first, body } = setup();
+      const object = (await prepareBodyObject('workspace_message', 'sent-1', 'canonical', '<p>private</p>', { force: true }))!;
+      database.query(`INSERT INTO mail_body_objects(id,owner_user_id,entity_type,entity_id,r2_key,size_bytes,sha256,created_at,updated_at)
+        VALUES (?,'user-1','workspace_message','sent-1',?,?,?,'then','then')`).run(object.id, object.key, object.sizeBytes, object.sha256);
+      database.query("UPDATE workspace_messages SET body_object_id=? WHERE id='sent-1'").run(object.id);
+      const hit = await first(sent);
+      let race = false;
+      env.BUCKET = { get: async () => ({ size: object.sizeBytes, arrayBuffer: async () => {
+        if (race) database.exec(sql);
+        return object.bytes.buffer;
+      } }) } as unknown as R2Bucket;
+      expect((await body(sent, hit)).body).toBe('canonical');
+      race = true;
+      await expect(body(sent, hit)).rejects.toMatchObject({ status: sql.includes('sessions') ? 401 : 409 });
+    });
 });

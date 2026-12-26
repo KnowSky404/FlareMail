@@ -1923,3 +1923,43 @@ test('pins inbound attachment metadata and digest before a verified local Worker
     await rename('logo.png');
   }
 });
+
+test('binds current active search hits to typed bodies on the local Worker', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'One local Worker contract run covers all viewports.');
+  expect(new URL(baseURL!).origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const route = '/api/workspace/mailbox/search';
+  const sent = 'folder=sent&query=subject%3ASeeded&status=sent';
+  const inbound = 'folder=inbox&query=subject%3ASafety&identity=address%3A00000000-0000-4000-8000-000000000021';
+  const pageFor = (query: string) => page.request.get(route + '?' + query);
+  expect((await pageFor(sent)).status()).toBe(401);
+  expect((await page.request.get(route + '/body?' + sent)).status()).toBe(401);
+  await login(page);
+  for (const [query, kind, expected] of [[sent, 'message', 'Seeded sent body'], [inbound, 'inbound', 'Safe HTML fixture text fallback.']]) {
+    const result = await pageFor(query!);
+    expect(result.status()).toBe(200);
+    const { messages } = (await result.json()).data.page;
+    expect(messages).toHaveLength(1);
+    const hit = messages[0];
+    expect(hit).toMatchObject({ status: 'active', entityKind: kind, addressId: '00000000-0000-4000-8000-000000000021',
+      domainId: '00000000-0000-4000-8000-000000000011' });
+    expect(Object.keys(hit).sort()).toEqual(['addressId', 'deliveryStatus', 'domainId', 'entityKind', 'expiresAt',
+      'folder', 'id', 'ownerUserId', 'proof', 'read', 'revision', 'sentAt', 'starred', 'status', 'subject']);
+    expect(hit.subject).not.toMatch(/private|body|bcc|token|synthetic-hash|objectKey|provider|snippet/iu);
+    const selector = new URLSearchParams({ id: hit.id, entityKind: hit.entityKind, addressId: hit.addressId, domainId: hit.domainId });
+    const url = route + '/body?' + query + '&' + selector;
+    const get = (proof: string) => page.request.get(url, { headers: { 'x-search-proof': proof } });
+    expect((await page.request.get(url)).status()).toBe(400);
+    expect((await get(hit.proof + 'x')).status()).toBe(400);
+    const body = await get(hit.proof);
+    expect(body.status()).toBe(200);
+    expect((await body.json()).data).toMatchObject({ body: expected, revision: hit.revision, id: hit.id, entityKind: kind });
+    expect((await page.request.get(url + '&filter=starred', { headers: { 'x-search-proof': hit.proof } })).status()).toBe(400);
+  }
+  expect((await pageFor('folder=inbox&query=%22is%3Atrash%22')).status()).toBe(400);
+  const original = 'folder=inbox&query=E2E&limit=1';
+  const first = (await (await pageFor(original)).json()).data.page;
+  expect(first.nextCursor).toBeTruthy();
+  const next = (await (await pageFor(original + '&cursor=' + first.nextCursor)).json()).data.page;
+  expect(next.messages[0].id).not.toBe(first.messages[0].id);
+  expect((await page.request.get('/api/workspace/mailbox?' + original + '&cursor=' + first.nextCursor)).status()).toBe(400);
+});
