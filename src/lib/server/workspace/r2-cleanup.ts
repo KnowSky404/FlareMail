@@ -326,6 +326,17 @@ async function processJob(env: CloudflareEnv | undefined, db: D1Database, job: C
     return;
   }
   try {
+    // A historical alias can survive a typed purge. Never retire bytes still
+    // referenced by any owner or kind, including when resuming an old job.
+    const referenced = await db.prepare(`SELECT 1 FROM workspace_attachments WHERE r2_key=?
+      UNION ALL SELECT 1 FROM mail_body_objects WHERE r2_key=?
+      UNION ALL SELECT 1 FROM email_messages WHERE raw_key=? LIMIT 1`)
+      .bind(job.r2_key, job.r2_key, job.r2_key).first();
+    if (referenced) {
+      if (await quarantineJob(db, job, now, 'invalid_key_scope')) result.manualReview += 1;
+      else result.lostClaim += 1;
+      return;
+    }
     await env.BUCKET.delete(job.r2_key);
   } catch {
     const failed = await failJob(db, job, now, 'r2_delete_failed');

@@ -38,7 +38,7 @@ function expiry(operation: string) {
 export async function requireTextSchema(db: D1Database) {
   const row = await db.prepare("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name = 'flaremail'")
     .first<{ schema_version: number }>();
-  if (row?.schema_version !== 45) {
+  if (row?.schema_version !== 45 && row?.schema_version !== 46) {
     throw new ApiError(503, 'DRAFT_TEXT_UNAVAILABLE', '当前版本暂不支持草稿文本编辑。', undefined, undefined, false);
   }
 }
