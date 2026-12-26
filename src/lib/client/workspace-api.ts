@@ -108,7 +108,7 @@ function uploadError(xhr: XMLHttpRequest) {
 
   return new ClientApiError(
     xhr.status,
-    payload?.error?.code ?? 'ATTACHMENT_UPLOAD_FAILED',
+    payload?.error?.code ?? (xhr.status >= 400 && xhr.status < 500 ? 'ATTACHMENT_UPLOAD_FAILED' : 'DRAFT_SAVE_UNKNOWN'),
     payload?.error?.message ?? '附件上传失败。',
     payload?.requestId,
     undefined,
@@ -117,12 +117,26 @@ function uploadError(xhr: XMLHttpRequest) {
 }
 
 /** XHR is used only because fetch does not expose browser upload progress. */
+type DraftObservation = Pick<ComposeInput, 'expectedUpdatedAt' | 'bodyRevision'>;
+
+function attachmentScope(observed?: DraftObservation) {
+  const params = new URLSearchParams();
+  if (observed) {
+    params.set('entityKind', 'draft');
+    params.set('folder', 'drafts');
+    params.set('expectedUpdatedAt', observed.expectedUpdatedAt ?? '');
+    params.set('bodyRevision', observed.bodyRevision ?? 'null');
+  }
+  return params;
+}
+
 export function uploadDraftAttachment(
   draftId: string,
   attachmentId: string,
   file: File,
   attachmentRevision: number,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number) => void,
+  observed?: DraftObservation
 ) {
   let xhr: XMLHttpRequest | null = null;
   let cancelled = false;
@@ -133,6 +147,7 @@ export function uploadDraftAttachment(
     const checksum = await sha256Hex(file);
     if (cancelled) throw new ClientApiError(499, 'ATTACHMENT_UPLOAD_CANCELLED', '附件上传已取消。');
     const params = new URLSearchParams({
+      ...Object.fromEntries(attachmentScope(observed)),
       filename: file.name,
       size: String(file.size),
       attachmentRevision: String(attachmentRevision)
@@ -172,16 +187,19 @@ export function renameDraftAttachment(
   draftId: string,
   attachmentId: string,
   filename: string,
-  attachmentRevision: number
+  attachmentRevision: number,
+  observed?: DraftObservation
 ) {
+  const params = attachmentScope(observed);
   return requestJson<DraftAttachmentResponse>(
-    `/api/workspace/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    `/api/workspace/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(attachmentId)}${params.size ? '?' + params : ''}`,
     { method: 'PATCH', body: JSON.stringify({ filename, attachmentRevision }) }
   );
 }
 
-export function deleteDraftAttachment(draftId: string, attachmentId: string, attachmentRevision: number) {
-  const params = new URLSearchParams({ attachmentRevision: String(attachmentRevision) });
+export function deleteDraftAttachment(draftId: string, attachmentId: string, attachmentRevision: number, observed?: DraftObservation) {
+  const params = attachmentScope(observed);
+  params.set('attachmentRevision', String(attachmentRevision));
   return requestJson<DraftAttachmentResponse>(
     `/api/workspace/drafts/${encodeURIComponent(draftId)}/attachments/${encodeURIComponent(attachmentId)}?${params}`,
     { method: 'DELETE' }

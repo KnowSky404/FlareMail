@@ -1,12 +1,15 @@
+import { cleanupKeyHasEntityScope } from './r2-cleanup';
 import { sanitizeFilename } from '$lib/domain/mail';
 import { utf8ByteLength } from '$lib/domain/utf8';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import {
+  assertDraftAttachmentTarget,
   bumpDraftAttachmentRevision,
   deleteDraftAttachmentAttempt,
   findOwnedDraftAttachment,
   insertDraftAttachmentCancellation,
   insertDraftAttachment,
+  draftAttachmentsQuery,
   listAttachmentsForDraft,
   markDraftAttachmentDeletePending,
   markDraftAttachmentFailed,
@@ -15,13 +18,14 @@ import {
   restartDraftAttachment,
   type StoredAttachmentRow
 } from '$lib/server/db/attachments';
-import { findOwnedDraft } from '$lib/server/db/drafts';
+import { draftReceipt, draftOutcomeUnknown, nextDraftTime, type DraftVersion } from './draft-version';
+import { assertActiveDraft, assertOneDraftChange, draftGuardFailed, findOwnedDraft } from '$lib/server/db/drafts';
 import {
   MAX_OUTBOUND_ATTACHMENT_BYTES,
   MAX_OUTBOUND_ATTACHMENT_COUNT,
   MAX_OUTBOUND_ATTACHMENT_TOTAL_BYTES
 } from '$lib/server/outbound/gateway';
-import type { WorkspaceContext } from '$lib/server/workspace/shared';
+import type { WorkspaceContext, WorkspaceDraftRow } from '$lib/server/workspace/shared';
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const ATTACHMENT_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
@@ -119,25 +123,45 @@ async function ownedDraft(
   db: D1Database,
   userId: string,
   draftId: string,
-  expectedRevision?: number
+  expectedRevision?: number,
+  version?: DraftVersion
 ) {
-  const draft = await findOwnedDraft(db, userId, draftId);
+  const draft = await findOwnedDraft(db, userId, draftId, { activeOnly: true });
   if (!draft) throw new DraftAttachmentError('ATTACHMENT_NOT_FOUND', '附件所属草稿不存在。', 404);
   const revision = Number(draft.attachment_revision ?? 0);
-  if (expectedRevision !== undefined && revision !== expectedRevision) {
+  if ((expectedRevision !== undefined && revision !== expectedRevision)
+    || (version && (draft.updated_at !== version.expectedUpdatedAt || (draft.body_object_id ?? null) !== version.bodyRevision))) {
     throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '草稿附件已在其他会话中更新，请重新载入。', 409);
   }
   return { draft, revision };
 }
 
-export async function draftAttachmentSnapshot(db: D1Database, userId: string, draftId: string) {
-  const { draft, revision } = await ownedDraft(db, userId, draftId);
-  const rows = await listAttachmentsForDraft(db, userId, draftId);
+export function visibleAttachments(rows: StoredAttachmentRow[]) {
+  return rows.filter((row) => row.state !== 'delete_pending').map(summary);
+}
+
+function snapshot(userId: string, draft: WorkspaceDraftRow, rows: StoredAttachmentRow[]) {
+  const receipt = draftReceipt(userId, draft);
   return {
-    attachments: rows.filter((row) => row.state !== 'delete_pending').map(summary),
-    attachmentRevision: revision,
-    draftUpdatedAt: draft.updated_at
+    attachments: visibleAttachments(rows),
+    attachmentRevision: receipt.attachmentRevision,
+    draftUpdatedAt: receipt.updatedAt,
+    receipt
   };
+}
+
+export async function draftAttachmentSnapshot(db: D1Database, userId: string, draftId: string, expected?: WorkspaceDraftRow) {
+  const rows = await listAttachmentsForDraft(db, userId, draftId);
+  const { draft } = await ownedDraft(db, userId, draftId, expected?.attachment_revision, expected && {
+    expectedUpdatedAt: expected.updated_at, bodyRevision: expected.body_object_id ?? null
+  });
+  return snapshot(userId, draft, rows);
+}
+
+function requireOutboundKey(row: StoredAttachmentRow) {
+  if (!row.r2_key.startsWith('outbound/v1/') || !cleanupKeyHasEntityScope(row.r2_key, row.message_id, row.id)) {
+    throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '附件存储位置无效。', 409);
+  }
 }
 
 function attachmentKey(attachmentId: string, now = new Date()) {
@@ -174,10 +198,37 @@ function boundedUploadBody(body: ReadableStream | null, expectedSize: number) {
   return { body: counted, completion: Promise.resolve() };
 }
 
-function requireChanged(results: D1Result[]) {
-  if (results.length !== 2 || results.some((result) => Number(result.meta?.changes ?? 0) !== 1)) {
-    throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '草稿附件已在其他会话中更新，请重新载入。', 409);
+// The version is captured before any R2 work. Check it again in each D1
+// transaction. A missing attachment row must abort the revision bump too.
+async function guardedBatch(db: D1Database, userId: string, draft: WorkspaceDraftRow, statements: D1PreparedStatement[]) {
+  const batch = [assertActiveDraft(db, userId, draft), ...statements];
+  try {
+    const results = await db.batch<StoredAttachmentRow>(batch);
+    if (results.length !== batch.length || results.some((result) => !result.success)) throw draftOutcomeUnknown(draft.id);
+    return results.at(-1)!.results;
+  } catch (error) {
+    if (draftGuardFailed(error) || (error instanceof Error && /UNIQUE constraint failed: workspace_attachments/iu.test(error.message))) {
+      throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '草稿附件已在其他会话中更新，请重新载入。', 409);
+    }
+    throw draftOutcomeUnknown(draft.id);
   }
+}
+
+async function commitAttachment(
+  db: D1Database, userId: string, draft: WorkspaceDraftRow, mutation: D1PreparedStatement, target?: D1PreparedStatement
+) {
+  const updatedAt = nextDraftTime(draft.updated_at);
+  const expectedRevision = draft.attachment_revision ?? 0;
+  const rows = await guardedBatch(db, userId, draft, [
+    ...(target ? [target] : []),
+    mutation,
+    assertOneDraftChange(db),
+    bumpDraftAttachmentRevision(db, { userId, draftId: draft.id, updatedAt, expectedRevision }),
+    assertOneDraftChange(db),
+    draftAttachmentsQuery(db, userId, draft.id)
+  ]);
+  if (!rows) throw draftOutcomeUnknown(draft.id);
+  return snapshot(userId, { ...draft, updated_at: updatedAt, attachment_revision: expectedRevision + 1 }, rows);
 }
 
 export async function uploadDraftAttachment(
@@ -185,6 +236,7 @@ export async function uploadDraftAttachment(
   session: WorkspaceContext,
   input: {
     draftId: string;
+    version?: DraftVersion;
     attachmentId: string;
     filename: string;
     contentType: string | null;
@@ -201,12 +253,12 @@ export async function uploadDraftAttachment(
   const size = safeSize(input.size);
   const checksum = safeChecksum(input.sha256);
   const expectedRevision = safeRevision(input.attachmentRevision);
-  await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision);
+  const { draft } = await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision, input.version);
 
   const existing = await findOwnedDraftAttachment(storage.DB, session.userId, input.draftId, attachmentId);
   if (existing?.state === 'ready') {
     if (existing.sha256 === checksum && existing.size === size) {
-      return draftAttachmentSnapshot(storage.DB, session.userId, input.draftId);
+      return draftAttachmentSnapshot(storage.DB, session.userId, input.draftId, draft);
     }
     throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '该附件标识已用于其他内容。', 409);
   }
@@ -214,6 +266,8 @@ export async function uploadDraftAttachment(
     throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '附件正在上传、删除或已由其他请求更新。', 409);
   }
   if (existing) {
+    requireOutboundKey(existing);
+    await guardedBatch(storage.DB, session.userId, draft, [assertDraftAttachmentTarget(storage.DB, existing, true)]);
     try {
       await storage.BUCKET.delete(existing.r2_key);
     } catch {
@@ -240,9 +294,10 @@ export async function uploadDraftAttachment(
 
   const now = new Date().toISOString();
   const r2Key = attachmentKey(attachmentId);
-  try {
-    const writeAttempt = existing ? restartDraftAttachment : insertDraftAttachment;
-    const inserted = await writeAttempt(storage.DB, {
+  const writeAttempt = existing ? restartDraftAttachment : insertDraftAttachment;
+  await guardedBatch(storage.DB, session.userId, draft, [
+    ...(existing ? [assertDraftAttachmentTarget(storage.DB, existing, true)] : []),
+    writeAttempt(storage.DB, {
       id: attachmentId,
       userId: session.userId,
       draftId: input.draftId,
@@ -253,10 +308,11 @@ export async function uploadDraftAttachment(
       createdAt: now,
       deleteAfter: cleanupAfter(),
       expectedRevision
-    }).run();
-    if (Number(inserted.meta?.changes ?? 0) !== 1) {
-      throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '草稿附件已在其他会话中更新，请重新载入。', 409);
-    }
+    }),
+    assertOneDraftChange(storage.DB)
+  ]);
+  let committing = false;
+  try {
     const upload = boundedUploadBody(input.body, size);
     const [object] = await Promise.all([
       storage.BUCKET.put(r2Key, upload.body, {
@@ -269,32 +325,14 @@ export async function uploadDraftAttachment(
     if (!object || object.size !== size) {
       throw new Error('R2 object size did not match the declared upload size.');
     }
-    const completedAt = new Date().toISOString();
-    const results = await storage.DB.batch([
-      markDraftAttachmentReady(storage.DB, {
-        userId: session.userId,
-        draftId: input.draftId,
-        attachmentId,
-        r2Key,
-        sha256: checksum,
-        size,
-        updatedAt: completedAt,
-        expectedRevision
-      }),
-      bumpDraftAttachmentRevision(storage.DB, {
-        userId: session.userId,
-        draftId: input.draftId,
-        updatedAt: completedAt,
-        expectedRevision
-      })
-    ]);
-    requireChanged(results);
-    const ready = await findOwnedDraftAttachment(storage.DB, session.userId, input.draftId, attachmentId);
-    if (ready?.state !== 'ready' || ready.sha256 !== checksum || ready.r2_key !== r2Key) {
-      throw new DraftAttachmentError('ATTACHMENT_CONFLICT', '附件状态发生并发变化，请重试。', 409);
-    }
-    return draftAttachmentSnapshot(storage.DB, session.userId, input.draftId);
+    committing = true;
+    return await commitAttachment(storage.DB, session.userId, draft, markDraftAttachmentReady(storage.DB, {
+      userId: session.userId, draftId: input.draftId, attachmentId, r2Key, sha256: checksum,
+      size, updatedAt: new Date().toISOString(), expectedRevision
+    }));
   } catch (error) {
+    // A lost response can leave a ready attachment. Never clean it up.
+    if (committing && !(error instanceof DraftAttachmentError)) throw error;
     let objectDeleted = false;
     try {
       await storage.BUCKET.delete(r2Key);
@@ -302,10 +340,7 @@ export async function uploadDraftAttachment(
     } catch {
       // Keep the attempt row as the durable cleanup reference.
     }
-    if (
-      (error instanceof DraftAttachmentError && error.code === 'ATTACHMENT_CONFLICT')
-      || (error instanceof Error && /unique constraint|constraint failed/iu.test(error.message))
-    ) {
+    if (error instanceof DraftAttachmentError) {
       if (objectDeleted) {
         await deleteDraftAttachmentAttempt(storage.DB, session.userId, input.draftId, attachmentId, r2Key).run().catch(() => undefined);
       } else {
@@ -318,9 +353,7 @@ export async function uploadDraftAttachment(
           deleteAfter: cleanupAfter()
         }).run().catch(() => undefined);
       }
-      throw error instanceof DraftAttachmentError
-        ? error
-        : new DraftAttachmentError('ATTACHMENT_CONFLICT', '草稿附件已在其他会话中更新，请重新载入。', 409);
+      throw error;
     }
     await markDraftAttachmentFailed(storage.DB, {
       userId: session.userId,
@@ -337,110 +370,53 @@ export async function uploadDraftAttachment(
 export async function updateDraftAttachmentName(
   env: CloudflareEnv | undefined,
   session: WorkspaceContext,
-  input: { draftId: string; attachmentId: string; filename: string; attachmentRevision: number }
+  input: { draftId: string; version?: DraftVersion; attachmentId: string; filename: string; attachmentRevision: number }
 ) {
   const storage = requireStorage(env, session);
   const expectedRevision = safeRevision(input.attachmentRevision);
   const attachmentId = safeAttachmentId(input.attachmentId);
   const filename = safeFilename(input.filename);
-  await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision);
+  const { draft } = await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision, input.version);
   const attachment = await findOwnedDraftAttachment(storage.DB, session.userId, input.draftId, attachmentId);
   if (!attachment || attachment.state !== 'ready') {
     throw new DraftAttachmentError('ATTACHMENT_NOT_FOUND', '找不到可重命名的附件。', 404);
   }
-  const now = new Date().toISOString();
-  const results = await storage.DB.batch([
-    renameDraftAttachment(storage.DB, {
-      userId: session.userId,
-      draftId: input.draftId,
-      attachmentId,
-      filename,
-      updatedAt: now,
-      expectedRevision
-    }),
-    bumpDraftAttachmentRevision(storage.DB, {
-      userId: session.userId,
-      draftId: input.draftId,
-      updatedAt: now,
-      expectedRevision
-    })
-  ]);
-  requireChanged(results);
-  return draftAttachmentSnapshot(storage.DB, session.userId, input.draftId);
+  return commitAttachment(storage.DB, session.userId, draft, renameDraftAttachment(storage.DB, {
+    userId: session.userId, draftId: input.draftId, attachmentId, filename,
+    updatedAt: new Date().toISOString(), expectedRevision
+  }), assertDraftAttachmentTarget(storage.DB, attachment, false));
 }
 
 export async function removeDraftAttachment(
   env: CloudflareEnv | undefined,
   session: WorkspaceContext,
-  input: { draftId: string; attachmentId: string; attachmentRevision: number }
+  input: { draftId: string; version?: DraftVersion; attachmentId: string; attachmentRevision: number }
 ) {
   const storage = requireStorage(env, session);
   const expectedRevision = safeRevision(input.attachmentRevision);
   const attachmentId = safeAttachmentId(input.attachmentId);
-  await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision);
+  const { draft } = await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision, input.version);
   const attachment = await findOwnedDraftAttachment(storage.DB, session.userId, input.draftId, attachmentId);
   if (!attachment) {
-    const now = new Date().toISOString();
-    try {
-      const results = await storage.DB.batch([
-        insertDraftAttachmentCancellation(storage.DB, {
-          id: attachmentId,
-          userId: session.userId,
-          draftId: input.draftId,
-          filename: 'cancelled-upload',
-          contentType: 'application/octet-stream',
-          size: 0,
-          r2Key: attachmentKey(attachmentId),
-          createdAt: now,
-          deleteAfter: cleanupAfter(),
-          expectedRevision
-        }),
-        bumpDraftAttachmentRevision(storage.DB, {
-          userId: session.userId,
-          draftId: input.draftId,
-          updatedAt: now,
-          expectedRevision
-        })
-      ]);
-      requireChanged(results);
-      return draftAttachmentSnapshot(storage.DB, session.userId, input.draftId);
-    } catch (error) {
-      if (!(error instanceof Error) || !/unique constraint|constraint failed/iu.test(error.message)) throw error;
-      const latest = await ownedDraft(storage.DB, session.userId, input.draftId);
-      return removeDraftAttachment(env, session, {
-        ...input,
-        attachmentRevision: latest.revision
-      });
-    }
+    return commitAttachment(storage.DB, session.userId, draft, insertDraftAttachmentCancellation(storage.DB, {
+      id: attachmentId, userId: session.userId, draftId: input.draftId, filename: 'cancelled-upload',
+      contentType: 'application/octet-stream', size: 0, r2Key: attachmentKey(attachmentId),
+      createdAt: new Date().toISOString(), deleteAfter: cleanupAfter(), expectedRevision
+    }));
   }
-  if (attachment.state !== 'delete_pending') {
-    const now = new Date().toISOString();
-    const results = await storage.DB.batch([
-      markDraftAttachmentDeletePending(storage.DB, {
-        userId: session.userId,
-        draftId: input.draftId,
-        attachmentId,
-        deleteAfter: cleanupAfter(),
-        updatedAt: now,
-        expectedRevision
-      }),
-      bumpDraftAttachmentRevision(storage.DB, {
-        userId: session.userId,
-        draftId: input.draftId,
-        updatedAt: now,
-        expectedRevision
-      })
-    ]);
-    requireChanged(results);
+  if (attachment.state === 'delete_pending') {
+    return draftAttachmentSnapshot(storage.DB, session.userId, input.draftId, draft);
   }
+  requireOutboundKey(attachment);
+  const committed = await commitAttachment(storage.DB, session.userId, draft, markDraftAttachmentDeletePending(storage.DB, {
+    userId: session.userId, draftId: input.draftId, attachmentId,
+    deleteAfter: cleanupAfter(), updatedAt: new Date().toISOString(), expectedRevision
+  }), assertDraftAttachmentTarget(storage.DB, attachment, true));
   try {
     await storage.BUCKET.delete(attachment.r2_key);
     await deleteDraftAttachmentAttempt(storage.DB, session.userId, input.draftId, attachmentId, attachment.r2_key).run();
   } catch {
-    return {
-      ...await draftAttachmentSnapshot(storage.DB, session.userId, input.draftId),
-      cleanupPending: true
-    };
+    return { ...committed, cleanupPending: true };
   }
-  return draftAttachmentSnapshot(storage.DB, session.userId, input.draftId);
+  return committed;
 }

@@ -10,13 +10,28 @@ class Statement {
   bind(...values: unknown[]) { this.values = values as SQLQueryBindings[]; return this as unknown as D1PreparedStatement; }
   async first<T>() { return (this.db.query(this.sql).get(...this.values) as T | null) ?? null; }
   async all<T>() { return { success: true, results: this.db.query(this.sql).all(...this.values) as T[] }; }
-  async run() { this.db.query(this.sql).run(...this.values); return { success: true, meta: { changes: Number((this.db.query('SELECT changes() AS changes').get() as { changes: number }).changes) } }; }
+  async run() { const results = this.db.query(this.sql).all(...this.values); return { success: true, results, meta: { changes: Number((this.db.query('SELECT changes() AS changes').get() as { changes: number }).changes) } }; }
 }
 
 class D1 {
   constructor(readonly database: Database) {}
   prepare(sql: string) { return new Statement(this.database, sql) as unknown as D1PreparedStatement; }
-  async batch(statements: D1PreparedStatement[]) { return Promise.all(statements.map((statement) => statement.run())); }
+  beforeBatch?: () => void;
+  afterCommit?: () => void;
+  async batch(statements: D1PreparedStatement[]) {
+    this.beforeBatch?.();
+    this.database.exec('BEGIN');
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      this.database.exec('COMMIT');
+      this.afterCommit?.();
+      return results;
+    } catch (error) {
+      if (this.database.inTransaction) this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
 }
 
 class Bucket {
@@ -165,5 +180,71 @@ describe('draft optimistic concurrency', () => {
       html: '<p>Hello <strong>again</strong></p>'
     }));
     expect(updated.html).toBe('<p>Hello <strong>again</strong></p>');
+  });
+});
+
+describe('active draft version contract', () => {
+  for (const [label, sql, code] of [
+    ['attachment change', 'UPDATE workspace_drafts SET attachment_revision = 1', 'DRAFT_CONFLICT'],
+    ['timestamp change', "UPDATE workspace_drafts SET updated_at = '2099-01-01T00:00:00.000Z'", 'DRAFT_CONFLICT'],
+    ['pointer change', 'UPDATE workspace_drafts SET body_object_id = NULL', 'DRAFT_CONFLICT'],
+    ['metadata replacement', "UPDATE mail_body_objects SET r2_key = 'other'", 'DRAFT_CONFLICT'],
+    ['trash', "UPDATE workspace_drafts SET deleted_at = '2099-01-01T00:00:00.000Z'", 'DRAFT_NOT_FOUND'],
+    ['delete', 'DELETE FROM workspace_drafts', 'DRAFT_NOT_FOUND']
+  ] as const) {
+    test(`rolls back the entire staged update after concurrent ${label}`, async () => {
+      const { DB, database, bucket, env, session } = fixture();
+      const { receipt } = await saveWorkspaceDraft(env, session, input({ html: '<p>Original</p>' }));
+      DB.beforeBatch = () => database.exec(sql);
+      await expect(saveWorkspaceDraft(env, session, input({
+        draftId: receipt.id, expectedUpdatedAt: receipt.updatedAt, bodyRevision: receipt.bodyRevision,
+        attachmentRevision: 0, overwrite: true, subject: 'attempt', html: '<p>Edit</p>'
+      }))).rejects.toMatchObject({ code });
+      expect(database.query("SELECT id FROM workspace_drafts WHERE subject = 'attempt'").get()).toBeNull();
+      expect(database.query('SELECT id, state FROM mail_body_objects').all()).toEqual([{ id: receipt.bodyRevision, state: 'active' }]);
+      expect(bucket.objects.size).toBe(1);
+    });
+  }
+
+  test('rejects foreign, stale, missing and malformed observations even with legacy overwrite', async () => {
+    const { session, env, database } = fixture();
+    const { receipt } = await saveWorkspaceDraft(env, session, input());
+    const version = { draftId: receipt.id, expectedUpdatedAt: receipt.updatedAt, bodyRevision: null, attachmentRevision: 0 };
+    await expect(saveWorkspaceDraft(env, { ...session, userId: 'foreign' }, input(version), true))
+      .rejects.toMatchObject({ code: 'DRAFT_NOT_FOUND' });
+    for (const extra of [{ draftId: '' }, { overwrite: 'true' }, { expectedUpdatedAt: [] }, { attachmentRevision: -1 }, { ownerUserId: 'other' }]) {
+      await expect(saveWorkspaceDraft(env, session, input({ ...version, ...extra }))).rejects.toMatchObject({ code: 'DRAFT_VERSION_INVALID' });
+    }
+    for (const extra of [{ expectedUpdatedAt: undefined }, { bodyRevision: 'old' }, { attachmentRevision: 1 }]) {
+      await expect(saveWorkspaceDraft(env, session, input({ ...version, overwrite: true, ...extra })))
+        .rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+    }
+    database.exec('UPDATE workspace_drafts SET attachment_revision = 1');
+    await expect(saveWorkspaceDraft(env, session, input({ ...version, attachmentRevision: undefined })))
+      .rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
+  });
+
+  test('does not adopt newer server versions when forming a committed receipt', async () => {
+    const { DB, database, env, session } = fixture();
+    DB.afterCommit = () => database.exec("UPDATE workspace_drafts SET updated_at = '2099-01-01T00:00:00.000Z', attachment_revision = 9");
+    const saved = await saveWorkspaceDraft(env, session, input());
+    expect(saved.receipt).toMatchObject({ updatedAt: saved.message.sentAt, attachmentRevision: 0, bodyRevision: null });
+    expect(saved.receipt.updatedAt).not.toContain('2099');
+  });
+
+  test('lost commit acknowledgement preserves the active R2 bytes and refuses replay', async () => {
+    const { DB, database, env, bucket, session } = fixture();
+    const { receipt } = await saveWorkspaceDraft(env, session, input({ html: '<p>Original</p>' }));
+    const update = input({ draftId: receipt.id, expectedUpdatedAt: receipt.updatedAt, bodyRevision: receipt.bodyRevision,
+      attachmentRevision: 0, html: '<p>Committed</p>' });
+    DB.afterCommit = () => { throw new Error('lost acknowledgement'); };
+    await expect(saveWorkspaceDraft(env, session, update, true)).rejects.toMatchObject({
+      code: 'DRAFT_SAVE_UNKNOWN', retryable: false, details: { draftId: receipt.id }
+    });
+    const row = database.query(`SELECT r2_key FROM mail_body_objects b JOIN workspace_drafts d ON d.body_object_id = b.id
+      WHERE b.state = 'active' AND d.id = ?`).get(receipt.id) as { r2_key: string };
+    expect(bucket.objects.has(row.r2_key)).toBe(true);
+    expect(database.query("SELECT state FROM mail_body_objects WHERE id = ?").get(receipt.bodyRevision)).toEqual({ state: 'delete_pending' });
+    await expect(saveWorkspaceDraft(env, session, update, true)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
   });
 });

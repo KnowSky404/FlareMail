@@ -1,3 +1,4 @@
+import { attachmentVersion } from '$lib/server/workspace/draft-version';
 import type { RequestHandler } from './$types';
 import {
   ApiError,
@@ -16,7 +17,7 @@ import {
 
 function integerParam(url: URL, name: string) {
   const raw = url.searchParams.get(name);
-  const value = raw === null ? Number.NaN : Number(raw);
+  const value = raw !== null && /^(0|[1-9]\d*)$/u.test(raw) ? Number(raw) : Number.NaN;
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new ApiError(400, 'ATTACHMENT_VALIDATION_FAILED', `附件参数 ${name} 无效。`);
   }
@@ -39,6 +40,7 @@ export const PUT: RequestHandler = withApiHandler(async (event) => {
   }
   try {
     const result = await uploadDraftAttachment(getRequestEnv(event), session, {
+      version: attachmentVersion(event.url, 'PUT'),
       draftId: requirePathParam(event, 'id'),
       attachmentId: requirePathParam(event, 'attachmentId'),
       filename: event.url.searchParams.get('filename') ?? '',
@@ -57,11 +59,12 @@ export const PUT: RequestHandler = withApiHandler(async (event) => {
 export const PATCH: RequestHandler = withApiHandler(async (event) => {
   const session = await requireWorkspaceMailboxSession(event);
   const payload = await readJsonBody<{ filename?: unknown; attachmentRevision?: unknown }>(event, { maxBytes: 8 * 1024 });
-  if (typeof payload.filename !== 'string' || !Number.isSafeInteger(payload.attachmentRevision) || Number(payload.attachmentRevision) < 0) {
+  if (!payload || Object.keys(payload).some((key) => !['filename', 'attachmentRevision'].includes(key)) || typeof payload.filename !== 'string' || !Number.isSafeInteger(payload.attachmentRevision) || Number(payload.attachmentRevision) < 0) {
     throw new ApiError(400, 'ATTACHMENT_VALIDATION_FAILED', '附件重命名参数无效。');
   }
   try {
     return apiSuccess(event, await updateDraftAttachmentName(getRequestEnv(event), session, {
+      version: attachmentVersion(event.url, 'PATCH'),
       draftId: requirePathParam(event, 'id'),
       attachmentId: requirePathParam(event, 'attachmentId'),
       filename: payload.filename,
@@ -76,6 +79,7 @@ export const DELETE: RequestHandler = withApiHandler(async (event) => {
   const session = await requireWorkspaceMailboxSession(event);
   try {
     return apiSuccess(event, await removeDraftAttachment(getRequestEnv(event), session, {
+      version: attachmentVersion(event.url, 'DELETE'),
       draftId: requirePathParam(event, 'id'),
       attachmentId: requirePathParam(event, 'attachmentId'),
       attachmentRevision: integerParam(event.url, 'attachmentRevision')

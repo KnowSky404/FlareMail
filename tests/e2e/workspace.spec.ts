@@ -3399,3 +3399,108 @@ test('requires explicit sync to discover Cloudflare domains and keeps partial re
   await page.screenshot({ path: `/tmp/flaremail-cloudflare-sync-addresses-${testInfo.project.name}.png` });
   await assertNoConsoleErrors(consoleErrors);
 });
+
+for (const operation of ['manual', 'attachment', 'upload', 'late-reload'] as const) {
+  test(`pauses draft creation after a lost ${operation} save response`, async ({ page }, info) => {
+    test.skip(info.project.name !== 'desktop', 'Contract test for Web draft reconciliation.');
+    await login(page);
+    let calls = 0;
+    let createdId = '';
+    await page.route('**/api/workspace/drafts', async (route) => {
+      calls++;
+      const response = await route.fetch();
+      createdId = (await response.json()).data.receipt.id;
+      if (operation === 'manual') return route.abort('failed');
+      if (operation === 'upload') return route.fulfill({ response });
+      await route.fulfill({ status: 503, json: { ok: false, error: {
+        code: 'DRAFT_SAVE_UNKNOWN', message: 'Unknown', retryable: false, details: { draftId: createdId }
+      } } });
+    });
+    await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+    const body = page.getByRole('textbox', { name: '正文', exact: true });
+    if (operation === 'upload') {
+      await page.route('**/api/workspace/drafts/*/attachments/*', async (route) => {
+        const result = await route.fetch();
+        expect(result.status()).toBe(200);
+        await route.abort('failed');
+      });
+    }
+    await body.fill('E2E unknown ' + operation);
+    if (operation === 'manual') {
+      await page.getByRole('button', { name: '保存草稿', exact: true }).click();
+    } else {
+      await page.getByLabel('选择附件').setInputFiles(['one', 'two'].map((name) => ({
+        name: name + '.txt', mimeType: 'text/plain', buffer: Buffer.from(name)
+      })));
+    }
+    await expect(page.getByRole('alert').filter({ hasText: /无法确认保存结果。请先/u })).toBeVisible();
+    await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled();
+    await expect(page.getByLabel('选择附件')).toBeDisabled();
+    await body.fill('Local edit after uncertain acknowledgement');
+    await page.waitForTimeout(2000); // Longer than the 1500 ms autosave interval.
+    expect(calls).toBe(1);
+    expect((await readDraft(page, createdId)).body).toBe('E2E unknown ' + operation);
+    if (operation === 'late-reload') {
+      const detail = '/api/workspace/drafts/' + createdId;
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => { release = resolve; });
+      await page.route('**' + detail, async (route) => {
+        const response = await route.fetch();
+        await paused;
+        await route.fulfill({ response });
+      });
+      const request = page.waitForRequest((request) => request.url().endsWith(detail));
+      await page.getByRole('button', { name: '载入服务器版本' }).click();
+      await request;
+      const loaded = page.waitForResponse((response) => response.url().endsWith(detail));
+      try {
+        await page.getByRole('button', { name: '取消', exact: true }).click();
+        await page.getByRole('button', { name: '放弃改动' }).click();
+        await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+        await body.fill('Another editor');
+      } finally {
+        release();
+      }
+      await (await loaded).finished();
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(body).toHaveValue('Another editor');
+    } else if (operation !== 'manual') {
+      await page.getByRole('button', { name: '载入服务器版本' }).click();
+      await expect(body).toHaveValue('E2E unknown ' + operation);
+      if (operation === 'upload') await expect(page.getByLabel('附件名称 one.txt')).toBeVisible();
+    }
+  });
+}
+
+test('queues typing during a slow attachment upload against the committed revision', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Contract test for Web autosave coordination.');
+  await login(page);
+  let release!: () => void;
+  const paused = new Promise<void>((resolve) => { release = resolve; });
+  let uploading = false;
+  let saves = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/workspace/drafts')) saves++;
+  });
+  await page.route('**/api/workspace/drafts/*/attachments/*', async (route) => {
+    uploading = true;
+    await paused;
+    await route.continue();
+  });
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const body = page.getByRole('textbox', { name: '正文', exact: true });
+  await body.fill('Before upload');
+  await page.getByLabel('选择附件').setInputFiles({ name: 'slow.txt', mimeType: 'text/plain', buffer: Buffer.from('slow') });
+  try {
+    await expect.poll(() => uploading).toBe(true);
+    await body.fill('Edited during upload');
+    await page.waitForTimeout(2000);
+    expect(saves).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(page.getByLabel('附件名称 slow.txt')).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '已自动保存于' })).toBeVisible();
+  expect(saves).toBe(2);
+  await expect(body).toHaveValue('Edited during upload');
+});

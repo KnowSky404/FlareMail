@@ -13,24 +13,28 @@ class Statement {
   async first<T>() { return (this.database.query(this.sql).get(...this.values) as T | null) ?? null; }
   async all<T>() { return { success: true, results: this.database.query(this.sql).all(...this.values) as T[] }; }
   async run<T>() {
-    this.database.query(this.sql).run(...this.values);
+    const results = this.database.query(this.sql).all(...this.values) as T[];
     const changes = Number((this.database.query('SELECT changes() AS changes').get() as { changes: number }).changes);
-    return { success: true, results: [] as T[], meta: { changes } };
+    return { success: true, results, meta: { changes } };
   }
 }
 
 class TestD1 {
   constructor(readonly database: Database) {}
   prepare(sql: string) { return new Statement(this.database, sql) as unknown as D1PreparedStatement; }
+  beforeBatch?: () => void;
+  afterCommit?: () => void;
   async batch(statements: D1PreparedStatement[]) {
+    this.beforeBatch?.();
     this.database.exec('BEGIN');
     try {
       const results = [];
       for (const statement of statements) results.push(await statement.run());
       this.database.exec('COMMIT');
+      this.afterCommit?.();
       return results;
     } catch (error) {
-      this.database.exec('ROLLBACK');
+      if (this.database.inTransaction) this.database.exec('ROLLBACK');
       throw error;
     }
   }
@@ -226,4 +230,82 @@ describe('draft attachment lifecycle', () => {
     expect(database.query(`SELECT schema_name FROM workspace_schema_metadata WHERE schema_name = '__draft_attachment_set_guard__'`).get())
       .toBeNull();
   });
+});
+
+describe('versioned attachment writes', () => {
+  const ref = { draftId: 'draft-1', attachmentId: '019d1234-5678-4abc-8def-8123456789ab', attachmentRevision: 0 };
+  const upload = async () => ({
+    ...ref, filename: 'version.txt', contentType: 'text/plain', size: bytes.byteLength,
+    sha256: await checksum(bytes), body: new Blob([ownedBuffer(bytes)]).stream()
+  });
+
+  for (const mutation of ["deleted_at = '2026-01-01'", "updated_at = '2099-01-01'", "body_object_id = 'other'", 'attachment_revision = 1']) {
+    test(`rejects completion after concurrent ${mutation}`, async () => {
+      const { env, database, session, bucket } = fixture();
+      const db = env.DB as unknown as TestD1;
+      db.afterCommit = () => database.exec('UPDATE workspace_drafts SET ' + mutation);
+      await expect(uploadDraftAttachment(env, session(), await upload())).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+      expect(database.query("SELECT id FROM workspace_attachments WHERE state = 'ready'").get()).toBeNull();
+      expect(bucket.objects.size).toBe(0);
+    });
+  }
+
+  test('preserves ready bytes after an unknown upload outcome and fences rename and cancellation', async () => {
+    const { env, database, session, bucket } = fixture();
+    const db = env.DB as unknown as TestD1;
+    let batches = 0;
+    db.afterCommit = () => { if (++batches === 2) throw new Error('lost acknowledgement'); };
+    await expect(uploadDraftAttachment(env, session(), await upload())).rejects.toMatchObject({ code: 'DRAFT_SAVE_UNKNOWN', retryable: false });
+    expect(bucket.objects.size).toBe(1);
+    expect(database.query('SELECT state FROM workspace_attachments').get()).toEqual({ state: 'ready' });
+    await expect(removeDraftAttachment(env, session(), ref)).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    db.beforeBatch = () => database.exec("UPDATE workspace_drafts SET updated_at = '2099-01-01'");
+    await expect(updateDraftAttachmentName(env, session(), { ...ref, attachmentRevision: 1, filename: 'edit.txt' }))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    db.beforeBatch = () => database.exec("UPDATE workspace_drafts SET deleted_at = '2099-01-01'");
+    await expect(removeDraftAttachment(env, session(), { ...ref, attachmentRevision: 1 })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(database.query('SELECT state, filename FROM workspace_attachments').get()).toEqual({ state: 'ready', filename: 'version.txt' });
+    expect(bucket.objects.size).toBe(1);
+    await expect(removeDraftAttachment(env, session(), { ...ref, attachmentRevision: 1 })).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' });
+  });
+});
+
+test('rejects an ambiguous key or a replaced attachment before delete without advancing the draft', async () => {
+  const { env, session, database, bucket } = fixture();
+  const attachmentId = '019d1234-5678-4abc-8def-1123456789ab';
+  await uploadDraftAttachment(env, session(), {
+    draftId: 'draft-1', attachmentId, filename: 'file.txt', contentType: 'text/plain', size: bytes.byteLength,
+    sha256: await checksum(bytes), attachmentRevision: 0, body: new Blob([ownedBuffer(bytes)]).stream()
+  });
+  const remove = () => removeDraftAttachment(env, session(), { draftId: 'draft-1', attachmentId, attachmentRevision: 1 });
+  database.exec(`INSERT INTO workspace_attachments (id, user_id, message_id, filename, content_type, r2_key)
+    SELECT 'duplicate', 'owner-2', 'inbound', filename, content_type, r2_key FROM workspace_attachments`);
+  await expect(remove()).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+  database.exec("DELETE FROM workspace_attachments WHERE id = 'duplicate'");
+  (env.DB as unknown as TestD1).beforeBatch = () => database.exec("UPDATE workspace_attachments SET r2_key = 'changed'");
+  await expect(remove()).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+  expect(database.query('SELECT attachment_revision FROM workspace_drafts').get()).toEqual({ attachment_revision: 1 });
+  expect(bucket.objects.size).toBe(1);
+});
+
+test('refuses raw, body or another attachment key on both retry and removal', async () => {
+  const { env, session, database, bucket } = fixture();
+  const ref = { draftId: 'draft-1', attachmentId: '019d1234-5678-4abc-8def-8123456789ab', attachmentRevision: 0 };
+  for (const key of [
+    'inbound/2026-01-01/email-2/message.eml',
+    `body/v1/draft/draft-2/body-id-${'a'.repeat(64)}.json`,
+    'outbound/v1/2026-01-01/019d1234-5678-4abc-8def-9123456789ab/019d1234-5678-4abc-8def-0123456789ab.bin'
+  ]) {
+    bucket.objects.set(key, bytes);
+    database.query(`INSERT OR REPLACE INTO workspace_attachments (id, user_id, message_id, filename, content_type, r2_key, relation_type, state)
+      VALUES (?, 'owner-1', 'draft-1', 'test.txt', 'text/plain', ?, 'draft', 'failed')`).run(ref.attachmentId, key);
+    await expect(uploadDraftAttachment(env, session(), {
+      ...ref, filename: 'retry.txt', contentType: 'text/plain', size: bytes.byteLength,
+      sha256: await checksum(bytes), body: new Blob([ownedBuffer(bytes)]).stream()
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    database.exec("UPDATE workspace_attachments SET state = 'ready'");
+    await expect(removeDraftAttachment(env, session(), ref)).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(bucket.objects.has(key)).toBe(true);
+  }
+  expect(database.query('SELECT attachment_revision FROM workspace_drafts').get()).toEqual({ attachment_revision: 0 });
 });

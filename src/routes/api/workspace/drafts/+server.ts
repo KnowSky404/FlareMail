@@ -1,3 +1,4 @@
+import { typedDraftScope } from '$lib/server/workspace/draft-version';
 import type { RequestHandler } from './$types';
 import type { ComposeInput } from '$lib/domain/mail';
 import { ApiError, apiSuccess, readJsonBody, withApiHandler } from '$lib/server/http/api';
@@ -15,8 +16,12 @@ export const POST: RequestHandler = withApiHandler(async (event) => {
   if (!validation.ok) {
     throw new ApiError(400, 'VALIDATION_FAILED', '草稿内容未通过验证。', fieldErrorsFromIssues(validation.issues));
   }
+  const typed = typedDraftScope(event.url, 'POST');
+  if (typed && (typeof payload.subject !== 'string' || (typeof payload.body !== 'string' && typeof payload.html !== 'string'))) {
+    throw new ApiError(400, 'VALIDATION_FAILED', '请提供草稿主题和正文。');
+  }
   try {
-    return apiSuccess(event, await saveWorkspaceDraft(getRequestEnv(event), session, validation.value));
+    return apiSuccess(event, await saveWorkspaceDraft(getRequestEnv(event), session, validation.value, typed));
   } catch (error) {
     if (error instanceof SafeHtmlError) {
       throw new ApiError(400, 'VALIDATION_FAILED', error.message, fieldErrorsFromIssues([{ field: 'html', message: error.message }]));

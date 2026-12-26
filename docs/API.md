@@ -661,27 +661,67 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
-## Draft concurrency
+## Draft concurrency and active receipt v1
 
-`GET /api/workspace/drafts/:id` returns the current owned draft with its full
-text body, server-owned `senderAddressId` and From snapshot, an opaque
-`bodyRevision`, visible attachment lifecycle summaries, and an integer
-`attachmentRevision`. Use `?active=1` to return HTTP `404` for drafts in Trash.
-Draft writes include `senderAddressId` when changing the
-selected identity and `expectedUpdatedAt`,
-the version observed by the editor, and echo `bodyRevision` after a canonical
-body write. A client must present that revision before changing a tiered body;
-an edit based only on a list projection returns `DRAFT_BODY_RELOAD_REQUIRED`.
+Use `GET /api/workspace/drafts/:id?entityKind=draft&folder=drafts` to load
+the active draft. Bare GET and `?active=1` remain Web aliases. A foreign,
+trashed or absent draft returns 404. The read-only Trash body route remains
+separate. Archive is unsupported for drafts. The server verifies the canonical
+body and rechecks the active version after reading storage. Reload on 409.
 
-The server updates only when that version still matches. A stale write returns
-HTTP `409` with a typed `DRAFT_CONFLICT` error containing only `draftId` and
-`updatedAt`. The server validates the sender against the same Owner and stores
-its current identity snapshot; client From/Reply-To headers do not override
-that snapshot. The client keeps the local edit visible and explicitly fetches the
-owned current draft if the user chooses the server version; error envelopes do
-not reflect a mail body.
+For an edit or autosave, use
+`POST /api/workspace/drafts?entityKind=draft&folder=drafts`. Send the full
+compose input plus all four fields from the observed draft. Include an explicit
+subject and text or HTML, with empty strings to clear content. This is a
+replacement. Omitted recipient lists are empty. The server owns
+the From snapshot and resolves `senderAddressId` within the session Owner.
+Client From and Reply-To headers cannot override that identity.
+
+| JSON field | Required typed update value |
+| --- | --- |
+| `draftId` | Active draft ID from the detail response |
+| `expectedUpdatedAt` | Exact `receipt.updatedAt` string |
+| `bodyRevision` | Opaque canonical body ID or JSON null for inline text |
+| `attachmentRevision` | Nonnegative safe integer |
+
+Detail and successful writes return `data.receipt` with `version: 1`,
+`ownerUserId`, `entityKind: "draft"`, `folder: "drafts"`, `id`,
+`status: "active"`, `updatedAt`, `bodyRevision` and `attachmentRevision`.
+The attachment list and write receipt reflect one D1 transaction. Mailbox
+metrics are read separately. An in-progress or failed upload is a temporary
+reservation and can change independently of the committed attachment set.
+
+Invalid or duplicate scope and malformed versions return 400. The typed path
+rejects creation, copy and overwrite flags. In the original unqualified Web
+POST, omit ID for creation or explicitly request `saveAsCopy: true` for a new
+server ID without inherited attachment references. Existing drafts always
+require the observed time, including confirmed overwrite. A missing attachment
+revision denotes zero. Omitting a canonical body ID is safe only for an
+unchanged text projection without HTML. Other projection edits return
+`DRAFT_BODY_RELOAD_REQUIRED`. A supplied revision must always match.
+
+An edit or replay using an obsolete version returns 409 `DRAFT_CONFLICT`
+with only the draft ID and current timestamp in error details. Trash and
+restore invalidate both timestamps and attachment revisions. On 503
+`DRAFT_SAVE_UNKNOWN` the response is non-retryable and provides the draft ID.
+Re-read active detail and compare content and revisions before taking further
+action. A missing response can also mean the write committed. Never replay
+creation or copy automatically. There is no durable operation history or
+idempotency key for these requests. A later edit may supersede the observed
+state. Staged R2 keys without confirmed rollback can require reconciliation.
 
 ## Outbound attachments
+
+For versioned PUT, PATCH and DELETE add `entityKind=draft&folder=drafts`,
+`expectedUpdatedAt` and `bodyRevision` to the query. URL-encode each value
+and use the literal `null` for inline text. Pass the attachment revision in
+the location specified below. Partial scope is invalid. The Web editor now
+uses this contract. Older calls with none of those four keys compare the
+attachment revision and fence the active draft version observed at request
+start. They cannot detect an earlier body-only edit. Stale versions return
+409 `ATTACHMENT_CONFLICT`. Reload detail before retrying an uncertain upload
+or cancellation. A repeat PUT with the current version, same ready ID,
+checksum and size returns the existing snapshot.
 
 Attachment bytes never enter the compose JSON or D1. The browser computes a
 SHA-256 digest, then sends the raw request body to

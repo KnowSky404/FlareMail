@@ -43,6 +43,7 @@
     createEmptyComposeInput,
     formatComposeSavedAt,
     hasComposeContent,
+    mergePreparedComposeInput,
     mergeSavedDraftMetadata,
     serializeComposeInput,
     withComposePersistence
@@ -303,6 +304,7 @@
   let composeLiveInput = $state<ComposeInput | null>(null);
   let composeTouched = $state(false);
   let composeAutosavePending = $state(false);
+  let composeAttachmentsBusy = $state(false);
   let composeClosePending = $state(false);
   let composeAutosaveStatus = $state<ComposeAutosaveStatus>('idle');
   let composeAutosaveMessage = $state(t('compose.autosaveIdle'));
@@ -943,6 +945,7 @@
   const resetComposeState = () => {
     clearComposeAutosaveTimer();
     composeAutosave.reset();
+    composeAttachmentsBusy = false;
     composeOpen = false;
     composeMode = 'new';
     composeInitialInput = null;
@@ -1082,9 +1085,12 @@
     if (
       !composeOpen ||
       !composeTouched ||
+      draftConflict ||
+      composeAutosaveStatus === 'error' ||
       !input ||
       pending ||
       composeAutosavePending ||
+      composeAttachmentsBusy ||
       composeClosePending ||
       authExpired ||
       authRecoverySaveRequired ||
@@ -1300,8 +1306,15 @@
     );
   }
 
-  function draftConflictFromError(error: unknown): DraftConflictInfo | null {
-    if (!(error instanceof ClientApiError) || error.code !== 'DRAFT_CONFLICT') return null;
+  function draftConflictFromError(error: unknown, input: ComposeInput): DraftConflictInfo | null {
+    if (!(error instanceof ClientApiError)) return null;
+    if (error.code === 'DRAFT_SAVE_UNKNOWN' || error.status === 0 || error.status >= 500 || error.code === 'INVALID_RESPONSE') {
+      // A lost create/copy response may have no recoverable ID. Keep the
+      // editor paused until the user checks Drafts and chooses an action.
+      const knownId = input.saveAsCopy ? '' : input.draftId ?? composeDraftId ?? '';
+      return { id: typeof error.details?.draftId === 'string' ? error.details.draftId : knownId, sentAt: '' };
+    }
+    if (error.code !== 'DRAFT_CONFLICT') return null;
     const draftId = error.details?.draftId;
     const updatedAt = error.details?.updatedAt;
     return typeof draftId === 'string' && draftId.length > 0 && typeof updatedAt === 'string' && updatedAt.length > 0
@@ -2201,6 +2214,7 @@
     const nextInitialInput = { ...(initialInput ?? createEmptyComposeInput()), senderAddressId };
     clearComposeAutosaveTimer();
     composeAutosave.reset();
+    composeAttachmentsBusy = false;
     composeMode = mode;
     composeInitialInput = nextInitialInput;
     composeDraftId = nextInitialInput.draftId;
@@ -2303,7 +2317,7 @@
           composeLastSavedSignature = serializeComposeInput({ ...input, draftId: result.message.id, bodyRevision: result.bodyRevision ?? undefined });
         }
       } catch (error) {
-        const conflict = draftConflictFromError(error);
+        const conflict = draftConflictFromError(error, input);
         if (conflict) {
           draftConflict = conflict;
           draftConflictLocalEditedAt = new Date().toISOString();
@@ -2405,7 +2419,7 @@
   }
 
   async function saveDraft(input: ComposeInput) {
-    if (authExpired) return;
+    if (authExpired || draftConflict || composeAttachmentsBusy || pending || composeAutosavePending) return;
     clearComposeAutosaveTimer();
     pending = true;
 
@@ -2420,7 +2434,7 @@
       resetComposeState();
       notify((input.draftId ?? composeDraftId) ? t('notify.draftUpdated') : t('notify.draftSaved'), 'success');
     } catch (error) {
-      const conflict = draftConflictFromError(error);
+      const conflict = draftConflictFromError(error, input);
       if (conflict) {
         draftConflict = conflict;
         draftConflictLocalEditedAt = new Date().toISOString();
@@ -2436,7 +2450,7 @@
   async function performAutosaveDraft() {
     const liveInput = composeLiveInput;
 
-    if (authExpired || authRecoverySaveRequired || !liveInput || !composeOpen || draftConflict) {
+    if (authExpired || authRecoverySaveRequired || composeAttachmentsBusy || !liveInput || !composeOpen || draftConflict) {
       return;
     }
 
@@ -2483,7 +2497,7 @@
       }
     } catch (error) {
       if (save.isActive()) {
-        const conflict = draftConflictFromError(error);
+        const conflict = draftConflictFromError(error, input);
         if (conflict) {
           draftConflict = conflict;
           draftConflictLocalEditedAt = new Date().toISOString();
@@ -2510,7 +2524,12 @@
   async function prepareComposeAttachments(input: ComposeInput) {
     if (authExpired) throw new ClientApiError(401, 'AUTH_SESSION_EXPIRED', t('auth.sessionExpiredTitle'));
     clearComposeAutosaveTimer();
-    if (composeSavePromise) await composeSavePromise;
+    const pendingSave = composeSavePromise;
+    if (pendingSave) await pendingSave;
+    if (draftConflict || !composeOpen || pending || composeAutosavePending || authExpired) {
+      throw new LocalizedError(t('compose.draftUnavailable'));
+    }
+    if (pendingSave && composeLiveInput) input = mergePreparedComposeInput(input, composeLiveInput);
     composeAutosavePending = true;
     composeAutosaveStatus = 'saving';
     composeAutosaveMessage = t('compose.preparingAttachments');
@@ -2526,7 +2545,7 @@
       );
       return composeLiveInput!;
     } catch (error) {
-      const conflict = draftConflictFromError(error);
+      const conflict = draftConflictFromError(error, input);
       if (conflict) {
         draftConflict = conflict;
         draftConflictLocalEditedAt = new Date().toISOString();
@@ -2747,10 +2766,12 @@
   });
 
   async function loadServerDraft() {
-    if (!draftConflict) return;
+    if (!draftConflict?.id) return;
     const conflict = draftConflict;
+    const local = composeLiveInput;
     try {
       const { message, bodyRevision, attachments, attachmentRevision } = await fetchDraftDetail(conflict.id);
+      if (conflict !== draftConflict || !composeOpen || composeLiveInput !== local) return;
       composeInitialInput = composeInputFromSavedDraft(message, bodyRevision, attachments, attachmentRevision);
       syncComposeDraftState(message, t('compose.serverDraftLoaded'), bodyRevision, attachments, attachmentRevision);
       draftConflict = null;
@@ -2770,12 +2791,25 @@
 
   async function overwriteServerDraft() {
     const local = composeLiveInput;
-    if (!local || !draftConflict) return;
-    const expectedUpdatedAt = draftConflict.sentAt;
-    const draftId = draftConflict.id;
-    draftConflict = null;
-    draftConflictLocalEditedAt = null;
-    await saveDraft({ ...local, draftId, expectedUpdatedAt, overwrite: true });
+    if (!local || !draftConflict?.sentAt) return;
+    const conflict = draftConflict;
+    try {
+      const current = await fetchDraftDetail(conflict.id, undefined, { activeOnly: true });
+      if (conflict !== draftConflict || !composeOpen) return;
+      if (current.message.sentAt !== conflict.sentAt) {
+        draftConflict = { id: conflict.id, sentAt: current.message.sentAt };
+        notify(t('compose.conflictAutosave'), 'error');
+        return;
+      }
+      draftConflict = null;
+      draftConflictLocalEditedAt = null;
+      await saveDraft({
+        ...composeLiveInput!, draftId: conflict.id, expectedUpdatedAt: conflict.sentAt, overwrite: true,
+        bodyRevision: current.bodyRevision ?? undefined, attachmentRevision: current.attachmentRevision
+      });
+    } catch (error) {
+      notifyError(error, t('notify.loadServerDraftFailed'));
+    }
   }
 
   async function handleSelectMessage(message: MailMessage) {
@@ -4004,6 +4038,12 @@
           onLoadServerDraft={loadServerDraft}
           onSaveDraftCopy={saveDraftCopy}
           onOverwriteServerDraft={overwriteServerDraft}
+          onAttachmentUncertain={(id) => {
+            if (!draftConflict) draftConflict = { id, sentAt: '' };
+            composeAutosaveStatus = 'error';
+            composeAutosaveMessage = t('compose.saveUnknown');
+          }}
+          onAttachmentBusyChange={(busy) => { composeAttachmentsBusy = busy; }}
           onPrepareAttachments={prepareComposeAttachments}
           onInputChange={(input) => {
             composeAutosave.changed();

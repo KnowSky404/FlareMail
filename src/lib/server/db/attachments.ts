@@ -129,7 +129,7 @@ export function insertDraftAttachment(db: D1Database, attachment: DraftAttachmen
       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), ?
     FROM workspace_drafts
-    WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+    WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
   `).bind(
     attachment.id,
     attachment.userId,
@@ -162,7 +162,7 @@ export function insertDraftAttachmentCancellation(db: D1Database, attachment: Dr
       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), ?
     FROM workspace_drafts
-    WHERE id = ? AND user_id = ? AND attachment_revision = ?
+    WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND attachment_revision = ?
   `).bind(
     attachment.id,
     attachment.userId,
@@ -193,7 +193,7 @@ export function restartDraftAttachment(db: D1Database, attachment: DraftAttachme
     WHERE id = ? AND user_id = ? AND message_id = ? AND relation_type = 'draft' AND state = 'failed'
       AND EXISTS (
         SELECT 1 FROM workspace_drafts
-        WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
       )
   `).bind(
     attachment.filename,
@@ -214,14 +214,33 @@ export function restartDraftAttachment(db: D1Database, attachment: DraftAttachme
   );
 }
 
-export async function listAttachmentsForDraft(db: D1Database, userId: string, draftId: string) {
-  const result = await db.prepare(`
+export function draftAttachmentsQuery(db: D1Database, userId: string, draftId: string) {
+  return db.prepare(`
     SELECT ${attachmentColumns}
     FROM workspace_attachments
     WHERE user_id = ? AND message_id = ? AND relation_type = 'draft'
     ORDER BY created_at ASC, id ASC
-  `).bind(userId, draftId).all<StoredAttachmentRow>();
+  `).bind(userId, draftId);
+}
+
+export async function listAttachmentsForDraft(db: D1Database, userId: string, draftId: string) {
+  const result = await draftAttachmentsQuery(db, userId, draftId).all<StoredAttachmentRow>();
   return result.results ?? [];
+}
+
+// A failed attempt can be replaced without advancing the ready-set revision.
+// Bind the exact row too, especially before releasing the prior R2 key.
+export function assertDraftAttachmentTarget(db: D1Database, row: StoredAttachmentRow, release: boolean) {
+  return db.prepare(`
+    INSERT INTO workspace_schema_metadata (schema_name, schema_version, updated_at)
+    SELECT '__draft_attachment_target__', 0, ''
+    WHERE NOT EXISTS (
+      SELECT 1 FROM workspace_attachments a
+      WHERE a.id = ? AND a.user_id = ? AND a.message_id = ? AND a.relation_type = 'draft'
+        AND a.state = ? AND a.r2_key = ? AND a.updated_at = ? AND a.sha256 IS ? AND a.size = ?
+        ${release ? 'AND NOT EXISTS (SELECT 1 FROM workspace_attachments x WHERE x.r2_key = a.r2_key AND x.id IS NOT a.id)' : ''}
+    )
+  `).bind(row.id, row.user_id, row.message_id, row.state, row.r2_key, row.updated_at, row.sha256, row.size);
 }
 
 export async function findOwnedDraftAttachment(db: D1Database, userId: string, draftId: string, attachmentId: string) {
@@ -244,7 +263,7 @@ export function markDraftAttachmentReady(db: D1Database, input: {
       AND state IN ('uploading', 'failed')
       AND EXISTS (
         SELECT 1 FROM workspace_drafts
-        WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
       )
   `).bind(input.sha256, input.size, input.updatedAt, input.attachmentId, input.userId, input.draftId, input.r2Key,
     input.draftId, input.userId, expected ?? null, expected ?? null);
@@ -270,7 +289,7 @@ export function markDraftAttachmentFailed(db: D1Database, input: {
       AND state = 'uploading'
       AND EXISTS (
         SELECT 1 FROM workspace_drafts
-        WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
       )
   `).bind(input.deleteAfter ?? null, input.updatedAt, input.attachmentId, input.userId, input.draftId, input.r2Key,
     input.draftId, input.userId, expected ?? null, expected ?? null);
@@ -296,7 +315,7 @@ export function renameDraftAttachment(db: D1Database, input: {
       AND state <> 'delete_pending'
       AND EXISTS (
         SELECT 1 FROM workspace_drafts
-        WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
       )
   `).bind(input.filename, input.updatedAt, input.attachmentId, input.userId, input.draftId,
     input.draftId, input.userId, expected ?? null, expected ?? null);
@@ -322,7 +341,7 @@ export function markDraftAttachmentDeletePending(db: D1Database, input: {
       AND state <> 'delete_pending'
       AND EXISTS (
         SELECT 1 FROM workspace_drafts
-        WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
       )
   `).bind(input.deleteAfter, input.updatedAt, input.attachmentId, input.userId, input.draftId,
     input.draftId, input.userId, expected ?? null, expected ?? null);
@@ -354,6 +373,7 @@ export function deleteDraftAttachmentAttempt(
   return db.prepare(`
     DELETE FROM workspace_attachments
     WHERE id = ? AND user_id = ? AND message_id = ? AND r2_key = ? AND relation_type = 'draft'
+      AND state IN ('uploading', 'delete_pending')
   `).bind(attachmentId, userId, draftId, r2Key);
 }
 
@@ -366,7 +386,7 @@ export function deleteAttachmentRow(db: D1Database, input: {
     WHERE id = ? AND user_id = ? AND message_id = ? AND relation_type = 'draft'
       AND EXISTS (
         SELECT 1 FROM workspace_drafts
-        WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
       )
   `).bind(input.attachmentId, input.userId, input.entityId, input.entityId, input.userId, expected ?? null, expected ?? null);
 }
@@ -450,6 +470,6 @@ export function bumpDraftAttachmentRevision(db: D1Database, input: {
   return db.prepare(`
     UPDATE workspace_drafts
     SET attachment_revision = attachment_revision + 1, updated_at = ?
-    WHERE id = ? AND user_id = ? AND (? IS NULL OR attachment_revision = ?)
+    WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND (? IS NULL OR attachment_revision = ?)
   `).bind(input.updatedAt, input.draftId, input.userId, expected ?? null, expected ?? null);
 }
