@@ -1,7 +1,12 @@
+import { Buffer } from 'node:buffer';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { findActiveSessionCapability } from '$lib/server/db/sessions';
+import type { WorkspaceContext } from './shared';
 import type {
   DeliveryStatus,
   InboxCategoryFilter,
   MailFolder,
+  MailboxEntityKind,
   MailboxFilter,
   MailboxIdentityFilter,
   MailboxSection,
@@ -37,18 +42,17 @@ export function buildD1LikeSearchPattern(query: string): string {
   return pattern;
 }
 
-export interface MailboxCursor {
-  category?: InboxCategoryFilter;
-  version: 2;
-  folder: MailFolder | 'starred' | 'label';
-  section?: MailboxSection;
+interface MailboxPosition {
   timestamp: string;
   id: string;
-  query: string;
-  filter: MailboxFilter;
-  identityFilter?: MailboxIdentityFilter | null;
-  deliveryStatus: DeliveryStatus | null;
-  labelId?: string | null;
+  entityKind: MailboxEntityKind;
+}
+
+export interface MailboxCursor extends MailboxPosition, MailboxCursorContext {
+  version: 3;
+  folder: MailboxQuery['folder'];
+  section: MailboxSection;
+  mac: string;
 }
 
 export interface MailboxCursorContext {
@@ -60,18 +64,12 @@ export interface MailboxCursorContext {
   labelId?: string | null;
 }
 
-export interface MailboxQuery {
-  category?: InboxCategoryFilter;
+export interface MailboxQuery extends MailboxCursorContext {
   folder: MailFolder | 'starred' | 'label';
   section?: MailboxSection;
   cursor: MailboxCursor | null;
   limit: number;
-  query: string;
   search: MailSearchQuery | null;
-  filter: MailboxFilter;
-  identityFilter?: MailboxIdentityFilter | null;
-  deliveryStatus: DeliveryStatus | null;
-  labelId?: string | null;
 }
 
 export function parseIdentityFilter(value: string | null): MailboxIdentityFilter | null {
@@ -91,68 +89,93 @@ export function parseIdentityFilter(value: string | null): MailboxIdentityFilter
   return { kind, id };
 }
 
-function sameIdentityFilter(left: MailboxIdentityFilter | null | undefined, right: MailboxIdentityFilter | null | undefined) {
-  return (left?.kind ?? null) === (right?.kind ?? null) && (left?.id ?? null) === (right?.id ?? null);
+const maxCursorLength = 4096;
+
+function invalidCursor() {
+  return new ApiError(400, 'INVALID_CURSOR', '分页游标无效或与当前查询不匹配。', {
+    cursor: ['请刷新列表并使用最新响应的 nextCursor。']
+  });
 }
 
-const isIsoTimestamp = (value: string) => {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) && date.toISOString() === value;
-};
-
-export function encodeMailboxCursor(cursor: Omit<MailboxCursor, 'version'>): string {
-  return btoa(JSON.stringify({ version: 2, ...cursor }))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/u, '');
+/** One canonical representation for all views, including legacy category aliases. */
+function cursorPayload(scope: MailboxCursorContext & Pick<MailboxQuery, 'folder' | 'section'>, position: MailboxPosition) {
+  return {
+    version: 3 as const, folder: scope.folder, section: scope.section ?? scope.folder,
+    query: scope.query, filter: scope.filter, category: scope.category ?? 'all',
+    identityFilter: scope.identityFilter ? { kind: scope.identityFilter.kind, id: scope.identityFilter.id } : null,
+    deliveryStatus: scope.deliveryStatus, labelId: scope.labelId ?? null,
+    timestamp: position.timestamp, id: position.id, entityKind: position.entityKind
+  };
 }
 
+type CursorBinding = { userId: string; sessionId: string; tokenHash: string };
+
+function cursorMac(binding: CursorBinding, payload: ReturnType<typeof cursorPayload>) {
+  return createHmac('sha256', binding.tokenHash)
+    .update(JSON.stringify(['flaremail-mailbox-v3', binding.userId, binding.sessionId, payload]))
+    .digest('base64url');
+}
+
+function serializeCursor(cursor: MailboxCursor) {
+  const encoded = Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+  if (encoded.length > maxCursorLength) throw invalidCursor();
+  return encoded;
+}
+
+type CursorInput = MailboxPosition & MailboxCursorContext & Pick<MailboxQuery, 'folder' | 'section'>;
+
+export function encodeMailboxCursor(cursor: CursorInput, binding: CursorBinding) {
+  const payload = cursorPayload(cursor, cursor);
+  return serializeCursor({ ...payload, mac: cursorMac(binding, payload) });
+}
+
+/** Structural and scope checks only. Verify the MAC before using any seek key. */
 export function decodeMailboxCursor(
   value: string,
-  folder: MailFolder | 'starred' | 'label',
-  section: MailboxSection = folder,
+  folder: MailboxQuery['folder'],
+  section: MailboxSection,
   expected: MailboxCursorContext
 ): MailboxCursor {
+  if (!value || value.length > maxCursorLength || !/^[A-Za-z0-9_-]+$/u.test(value)) throw invalidCursor();
   try {
-    const normalized = value.replaceAll('-', '+').replaceAll('_', '/');
-    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-    const parsed = JSON.parse(atob(padded)) as Partial<MailboxCursor>;
-    if (parsed && typeof parsed === 'object' && 'category' in parsed) parsed.category = normalizeInboxCategory(parsed.category) as InboxCategoryFilter;
-    if (
-      parsed.version !== 2 ||
-      parsed.folder !== folder ||
-      (parsed.section !== undefined && parsed.section !== section) ||
-      typeof parsed.timestamp !== 'string' ||
-      !isIsoTimestamp(parsed.timestamp) ||
-      typeof parsed.id !== 'string' ||
-      !/^[A-Za-z0-9:._-]{1,256}$/u.test(parsed.id) ||
-      typeof parsed.query !== 'string' ||
-      parsed.query.length > 200 ||
-      !filters.has(parsed.filter as MailboxFilter) ||
-      (parsed.deliveryStatus !== null && !deliveryStatuses.has(parsed.deliveryStatus as DeliveryStatus)) ||
-      (parsed.identityFilter !== undefined && parsed.identityFilter !== null && (
-        typeof parsed.identityFilter !== 'object' ||
-        !['domain', 'address'].includes(parsed.identityFilter.kind) ||
-        typeof parsed.identityFilter.id !== 'string' ||
-        !/^[A-Za-z0-9:._-]{1,128}$/u.test(parsed.identityFilter.id)
-      )) ||
-      (parsed.category !== undefined && !isInboxCategoryFilter(parsed.category)) ||
-      (parsed.category ?? 'all') !== (expected.category ?? 'all') ||
-      parsed.query !== expected.query ||
-      parsed.filter !== expected.filter ||
-      !sameIdentityFilter(parsed.identityFilter, expected.identityFilter) ||
-      parsed.deliveryStatus !== expected.deliveryStatus ||
-      (parsed.labelId ?? null) !== (expected.labelId ?? null)
-    ) throw new Error('invalid cursor');
-    return parsed as MailboxCursor;
+    const bytes = Buffer.from(value, 'base64url');
+    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as MailboxCursor;
+    if (typeof parsed.timestamp !== 'string' || new Date(parsed.timestamp).toISOString() !== parsed.timestamp ||
+      typeof parsed.id !== 'string' || !/^[A-Za-z0-9:._-]{1,256}$/u.test(parsed.id) ||
+      !['message', 'draft', 'inbound'].includes(parsed.entityKind) ||
+      typeof parsed.mac !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(parsed.mac)) throw invalidCursor();
+    // Rebuild from validated request fields. This also rejects missing/extra keys,
+    // duplicate JSON keys, noncanonical base64url and pre-v3 cursors.
+    const cursor = { ...cursorPayload({ ...expected, folder, section }, parsed), mac: parsed.mac };
+    if (serializeCursor(cursor) !== value) throw invalidCursor();
+    return cursor;
   } catch {
-    throw new ApiError(400, 'INVALID_CURSOR', '分页游标无效或与当前文件夹不匹配。', {
-      cursor: ['请从上一页响应的 nextCursor 继续分页。']
-    });
+    throw invalidCursor();
   }
 }
 
+/** Use the existing active-session capability, only when consuming or issuing a cursor. */
+export async function mailboxPager(db: D1Database, workspace: WorkspaceContext, query: MailboxQuery) {
+  async function getBinding() {
+    const session = await findActiveSessionCapability(db, workspace.id);
+    if (!session?.token_hash || session.user_id !== workspace.userId) throw invalidCursor();
+    return { userId: workspace.userId, sessionId: workspace.id, tokenHash: session.token_hash };
+  }
+  const binding = query.cursor ? await getBinding() : null;
+  if (query.cursor && binding) {
+    const expected = cursorMac(binding, cursorPayload(query, query.cursor));
+    if (!timingSafeEqual(Buffer.from(expected), Buffer.from(query.cursor.mac))) throw invalidCursor();
+  }
+  return async (position: MailboxPosition) =>
+    encodeMailboxCursor({ ...query, ...position }, binding ?? await getBinding());
+}
+
 export function parseMailboxQuery(params: URLSearchParams): MailboxQuery {
+  if (params.getAll('cursor').length > 1) throw invalidCursor();
+  if (['folder', 'section', 'label', 'category', 'filter', 'query', 'q', 'identity', 'status', 'limit']
+    .some((key) => params.getAll(key).length > 1) || (params.has('q') && params.has('query'))) {
+    throw new ApiError(400, 'INVALID_MAILBOX_QUERY', '邮件查询参数不能重复。');
+  }
   const folderValue = params.get('folder') ?? 'inbox';
   const sectionValue = params.get('section') ?? folderValue;
   if (folderValue !== 'archive' && folderValue !== 'starred' && folderValue !== 'label' && !folders.has(folderValue as MailFolder)) {
@@ -165,14 +188,8 @@ export function parseMailboxQuery(params: URLSearchParams): MailboxQuery {
     throw new ApiError(400, 'INVALID_SECTION', '邮件分区无效。');
   }
   const folder = section === 'archive' ? 'inbox' : folderValue as MailFolder | 'starred' | 'label';
-  if (section === 'archive' && folderValue !== 'archive' && folderValue !== 'inbox') {
-    throw new ApiError(400, 'INVALID_SECTION', '归档分区必须使用 inbox 或 archive 查询。');
-  }
-  if ((section === 'starred') !== (folderValue === 'starred')) {
-    throw new ApiError(400, 'INVALID_SECTION', '星标分区必须使用 starred 查询。');
-  }
-  if ((section === 'label') !== (folderValue === 'label')) {
-    throw new ApiError(400, 'INVALID_SECTION', '标签分区必须使用 label 查询。');
+  if (folderValue !== section && !(section === 'archive' && folderValue === 'inbox')) {
+    throw new ApiError(400, 'INVALID_SECTION', '邮件分区与文件夹不匹配。');
   }
   const labelId = params.get('label');
   if (section === 'label' && (!labelId || !/^[A-Za-z0-9:._-]{1,128}$/u.test(labelId))) {
@@ -240,24 +257,9 @@ export function parseMailboxQuery(params: URLSearchParams): MailboxQuery {
   const deliveryStatus = statusValue ? statusValue as DeliveryStatus : null;
   const identityFilter = parseIdentityFilter(params.get('identity'));
   const cursorValue = params.get('cursor');
+  const scope = { folder, section, query, filter: filterValue as MailboxFilter, identityFilter, deliveryStatus, labelId, category };
   return {
-    folder,
-    cursor: cursorValue ? decodeMailboxCursor(cursorValue, folder, section, {
-      query,
-      filter: filterValue as MailboxFilter,
-      identityFilter,
-      deliveryStatus,
-      labelId,
-      category
-    }) : null,
-    section,
-    limit,
-    query,
-    search,
-    filter: filterValue as MailboxFilter,
-    identityFilter,
-    deliveryStatus,
-    labelId,
-    category
+    ...scope, limit, search,
+    cursor: cursorValue === null ? null : decodeMailboxCursor(cursorValue, folder, section, scope)
   };
 }

@@ -1,6 +1,6 @@
 import { pendingDeliveryAttentionMessageIds } from './delivery-attention';
 import { inboxCategorySql } from './inbox-categories';
-import type { DeliveryStatus, InboxCategoryFilter, MailFolder, MailboxFilter, MailboxIdentityFilter, MailboxSection, MailSearchQuery, WorkspaceMetrics } from '$lib/domain/mail';
+import type { DeliveryStatus, InboxCategoryFilter, MailFolder, MailboxEntityKind, MailboxFilter, MailboxIdentityFilter, MailboxSection, MailSearchQuery, WorkspaceMetrics } from '$lib/domain/mail';
 import { buildFtsSearchPlan, buildLabelSearchPredicate } from '$lib/server/search/fts';
 import type {
   WorkspaceDraftRow,
@@ -14,6 +14,7 @@ export interface MailboxRepositoryQuery {
   section?: MailboxSection;
   timestamp?: string;
   cursorId?: string;
+  cursorKind?: MailboxEntityKind;
   limit: number;
   includeSearchTotal?: boolean;
   query: string;
@@ -28,6 +29,12 @@ export interface MailboxRepositoryQuery {
   threadKeys?: string[];
   /** Explicitly selected unthreaded Sent messages that must satisfy the same filters. */
   unthreadedIds?: string[];
+}
+
+// Each SQL source has a constant kind. A later kind in the descending
+// (timestamp, public ID, kind) order still owes the row at the exact boundary.
+export function cursorOperator(kind: MailboxEntityKind, boundary?: MailboxEntityKind) {
+  return boundary && kind < boundary ? '<=' : '<';
 }
 
 export interface WorkspaceMessagePageRow extends WorkspaceMessageRow {
@@ -136,7 +143,7 @@ export async function listWorkspaceMessagePage(
     }
   }
   if (input.timestamp && input.cursorId) {
-    conditions.push('(m.sent_at < ? OR (m.sent_at = ? AND m.id < ?))');
+    conditions.push(`(m.sent_at < ? OR (m.sent_at = ? AND m.id ${cursorOperator('message', input.cursorKind)} ?))`);
     bindings.push(input.timestamp, input.timestamp, input.cursorId);
   }
   if (input.deliveryStatus) {
@@ -195,7 +202,7 @@ export async function listWorkspaceMessagePage(
       r.last_event AS delivery_last_event,
       r.last_event_at AS delivery_last_event_at,
       ds.idempotency_key AS delivery_idempotency_key,
-      (SELECT MAX(a.started_at) FROM workspace_delivery_attempts AS a WHERE a.message_id = m.id) AS delivery_attempt_started_at` : `NULL AS delivery_status,
+      (SELECT MAX(a.started_at) FROM workspace_delivery_attempts AS a WHERE a.message_id = m.id AND a.user_id = m.user_id) AS delivery_attempt_started_at` : `NULL AS delivery_status,
       NULL AS delivery_attempts,
       NULL AS delivery_delivered_at,
       NULL AS delivery_last_error,
@@ -266,7 +273,7 @@ export async function listDraftPage(
     if (input.search.filters.status.length && !input.search.filters.status.includes('draft')) conditions.push('1 = 0');
   }
   if (input.timestamp && input.cursorId) {
-    conditions.push('(d.updated_at < ? OR (d.updated_at = ? AND d.id < ?))');
+    conditions.push(`(d.updated_at < ? OR (d.updated_at = ? AND d.id ${cursorOperator('draft', input.cursorKind)} ?))`);
     bindings.push(input.timestamp, input.timestamp, input.cursorId);
   }
   if (input.labelId) {

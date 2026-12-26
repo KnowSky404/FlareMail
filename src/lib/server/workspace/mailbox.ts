@@ -7,6 +7,7 @@ import { attachMailLabels, requireMailLabel } from '$lib/server/db/labels';
 import { listMailboxIdentityOptions, mailboxIdentityFilterExists } from '$lib/server/db/mail-identities';
 import { buildFtsSearchPlan, buildLabelSearchPredicate } from '$lib/server/search/fts';
 import {
+  cursorOperator,
   getMailboxMetrics,
   listDraftPage,
   listWorkspaceMessagePage,
@@ -24,16 +25,17 @@ import {
   mapUserRowToProfile,
   mapWorkspaceMessageRow,
   serializeWorkspace,
-  sortMessages,
   type WorkspaceInboundRow,
   type WorkspaceContext,
   type WorkspaceSession
 } from '$lib/server/workspace/shared';
-import { encodeMailboxCursor, parseMailboxQuery, type MailboxQuery } from '$lib/server/workspace/mailbox-query';
+import { mailboxPager, parseMailboxQuery, type MailboxQuery } from '$lib/server/workspace/mailbox-query';
 import type {
   DeliveryStatus,
   InboxCategoryFilter,
   MailFolder,
+  MailMessage,
+  MailboxEntityKind,
   MailboxFilter,
   MailboxMessageSummary,
   MailboxMovement,
@@ -365,6 +367,22 @@ export async function refreshD1Session(env: CloudflareEnv | undefined, sessionId
   return loadD1Session(env!, sessionId);
 }
 
+function entityKind(message: MailMessage): MailboxEntityKind {
+  if (message.source === 'inbound') return 'inbound';
+  return message.folder === 'drafts' ? 'draft' : 'message';
+}
+
+// Match D1 BINARY ordering for the ISO timestamps and ASCII public IDs.
+// Locale-sensitive comparison can skip rows even without an exact tie.
+function descending(a: string, b: string) {
+  return a === b ? 0 : a > b ? -1 : 1;
+}
+
+function sortMailboxRows(messages: MailMessage[]) {
+  return messages.sort((a, b) =>
+    descending(a.sentAt, b.sentAt) || descending(a.id, b.id) || descending(entityKind(a), entityKind(b)));
+}
+
 export async function loadMailboxPage(
   env: CloudflareEnv,
   workspace: WorkspaceContext,
@@ -373,12 +391,31 @@ export async function loadMailboxPage(
   timing?: (phase: string, duration: number) => void
 ): Promise<MailboxPage> {
   const section = query.section ?? query.folder;
+  const nextCursor = await mailboxPager(env.DB, workspace, query);
+  async function finishPage(messages: MailMessage[]) {
+    const hasMore = messages.length > query.limit;
+    const visible = messages.slice(0, query.limit).map((message) => ({
+      ...message, entityKind: entityKind(message), ownerUserId: workspace.userId
+    }));
+    const labelsStarted = performance.now();
+    await attachMailLabels(env.DB, workspace.userId, visible);
+    timing?.('labels', performance.now() - labelsStarted);
+    const last = visible.at(-1);
+    return {
+      folder: section, section, messages: visible, hasMore,
+      nextCursor: hasMore && last
+        ? await nextCursor({ timestamp: last.sentAt, id: last.id, entityKind: last.entityKind }) : null,
+      limit: query.limit, query: query.query, filter: query.filter,
+      category: query.category ?? 'all', identityFilter: query.identityFilter ?? null,
+      deliveryStatus: query.deliveryStatus, labelId: query.labelId ?? null
+    };
+  }
   if (query.identityFilter && !(await mailboxIdentityFilterExists(env.DB, workspace.userId, query.identityFilter))) {
     throw new ApiError(404, 'MAIL_IDENTITY_NOT_FOUND', '所选邮件身份不存在或不属于当前工作区。');
   }
   if (section === 'starred' || section === 'label') {
     if (section === 'label') await requireMailLabel(env.DB, workspace.userId, query.labelId!);
-    return loadCrossFolderMailboxPage(env, workspace, query, knownMetrics);
+    return loadCrossFolderMailboxPage(env, workspace, query, finishPage, knownMetrics);
   }
   const persistedFolder: MailFolder = query.folder as MailFolder;
   const repositoryQuery = {
@@ -387,6 +424,7 @@ export async function loadMailboxPage(
     category: query.category ?? 'all',
     timestamp: query.cursor?.timestamp,
     cursorId: query.cursor?.id,
+    cursorKind: query.cursor?.entityKind,
     limit: query.limit + 1,
     query: query.query,
     search: query.search,
@@ -420,42 +458,17 @@ export async function loadMailboxPage(
       listWorkspaceMessagePage(env.DB, workspace.userId, repositoryQuery),
       listInboundMessageSummaryPage(env.DB, workspace.userId, repositoryQuery)
     ]);
-    messages = sortMessages([
+    messages = sortMailboxRows([
       ...(workspacePage.results ?? []).map((row) => mapWorkspaceMessageRow(row, undefined, searchHitFields)),
       ...(inboundPage.results ?? []).map((row) => ({ ...mapInboundRow(row, workspace.profile, searchHitFields), body: '' }))
     ]);
     searchTotal = Number(workspacePage.results?.[0]?.search_total ?? 0) + Number(inboundPage.results?.[0]?.search_total ?? 0);
   }
 
-  const hasMore = messages.length > query.limit;
   timing?.('list', performance.now() - listStarted);
-  const visible = messages.slice(0, query.limit);
-  const labelsStarted = performance.now();
-  await attachMailLabels(env.DB, workspace.userId, visible);
-  timing?.('labels', performance.now() - labelsStarted);
-  const last = visible.at(-1);
-  const metrics = await metricsPromise;
+  const [page, metrics] = await Promise.all([finishPage(messages), metricsPromise]);
   return {
-    folder: section,
-    category: query.category ?? 'all',
-    messages: visible,
-    nextCursor: hasMore && last ? encodeMailboxCursor({
-      folder: persistedFolder,
-      section,
-      timestamp: last.sentAt,
-      id: last.id,
-      query: query.query,
-      filter: query.filter,
-      identityFilter: query.identityFilter,
-      category: query.category ?? 'all',
-      deliveryStatus: query.deliveryStatus
-    }) : null,
-    hasMore,
-    limit: query.limit,
-    query: query.query,
-    filter: query.filter,
-    identityFilter: query.identityFilter,
-    deliveryStatus: query.deliveryStatus,
+    ...page,
     ...((query.search || query.filter === 'attention' || (query.category && query.category !== 'all')) && !query.cursor ? { searchTotal, searchHitFields } : {}),
     ...(metrics ? { metrics } : {})
   };
@@ -466,6 +479,7 @@ async function loadCrossFolderMailboxPage(
   env: CloudflareEnv,
   workspace: WorkspaceContext,
   query: MailboxQuery,
+  finishPage: (messages: MailMessage[]) => Promise<MailboxPage>,
   knownMetrics?: WorkspaceMetrics | Promise<WorkspaceMetrics>
 ): Promise<MailboxPage> {
   const searchHitFields = query.search ? buildFtsSearchPlan(query.search).hitFields : [];
@@ -477,6 +491,7 @@ async function loadCrossFolderMailboxPage(
   const common = {
     timestamp: query.cursor?.timestamp,
     cursorId: query.cursor?.id,
+    cursorKind: query.cursor?.entityKind,
     limit: query.limit + 1,
     query: query.query,
     search: query.search,
@@ -496,7 +511,7 @@ async function loadCrossFolderMailboxPage(
       archivedOnly ? Promise.resolve([]) : listInboundMessageSummaryPage(env.DB, workspace.userId, { ...common, section: 'inbox' }).then((page) => page.results ?? []),
       listInboundMessageSummaryPage(env.DB, workspace.userId, { ...common, section: 'archive' }).then((page) => page.results ?? [])
     ]);
-  const messages = sortMessages([
+  const messages = sortMailboxRows([
     ...inbox.map((row) => mapWorkspaceMessageRow(row, undefined, searchHitFields)),
     ...archive.map((row) => mapWorkspaceMessageRow(row, undefined, searchHitFields)),
     ...sent.map((row) => mapWorkspaceMessageRow(row, mapPageDeliveryStatus(row), searchHitFields)),
@@ -504,34 +519,11 @@ async function loadCrossFolderMailboxPage(
     ...inbound.map((row) => ({ ...mapInboundRow(row, workspace.profile, searchHitFields), body: '' })),
     ...inboundArchive.map((row) => ({ ...mapInboundRow(row, workspace.profile, searchHitFields), body: '' }))
   ]);
-  const hasMore = messages.length > query.limit;
-  const visible = messages.slice(0, query.limit);
-  await attachMailLabels(env.DB, workspace.userId, visible);
-  const last = visible.at(-1);
-  const metrics = await metricsPromise;
+  const [page, metrics] = await Promise.all([finishPage(messages), metricsPromise]);
   const searchTotal = [inbox, archive, sent, drafts, inbound, inboundArchive]
     .reduce((total, rows) => total + Number(rows[0]?.search_total ?? 0), 0);
   return {
-    folder: query.section === 'label' ? 'label' : 'starred',
-    messages: visible,
-    nextCursor: hasMore && last ? encodeMailboxCursor({
-      folder: query.section === 'label' ? 'label' : 'starred',
-      section: query.section === 'label' ? 'label' : 'starred',
-      timestamp: last.sentAt,
-      id: last.id,
-      query: query.query,
-      filter: query.filter,
-      identityFilter: query.identityFilter,
-      deliveryStatus: null,
-      labelId: query.labelId
-    }) : null,
-    hasMore,
-    limit: query.limit,
-    query: query.query,
-    filter: query.filter,
-    identityFilter: query.identityFilter,
-    deliveryStatus: null,
-    labelId: query.labelId,
+    ...page,
     ...((query.search || query.section === 'label') && !query.cursor ? { searchTotal, searchHitFields } : {}),
     ...(metrics ? { metrics } : {})
   };
@@ -542,6 +534,7 @@ interface MailboxSummaryQuery {
   section?: MailboxSection;
   timestamp?: string;
   cursorId?: string;
+  cursorKind?: MailboxEntityKind;
   limit: number;
   includeSearchTotal?: boolean;
   envelopeRecipient?: string;
@@ -622,7 +615,7 @@ export async function listInboundMessageSummaryPage(
     if (input.search.filters.status.length) conditions.push('1 = 0');
   }
   if (input.timestamp && input.cursorId) {
-    conditions.push(`(e."timestamp" < ? OR (e."timestamp" = ? AND ('email:' || e.id) < ?))`);
+    conditions.push(`(e."timestamp" < ? OR (e."timestamp" = ? AND ('email:' || e.id) ${cursorOperator('inbound', input.cursorKind)} ?))`);
     bindings.push(input.timestamp, input.timestamp, input.cursorId);
   }
   if (input.threadKeys?.length) {

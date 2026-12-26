@@ -93,6 +93,8 @@ function fixture(beforeBlocklistMigration?: (database: Database) => void) {
   } else {
     database.exec(readFileSync(resolve(import.meta.dir, '../../../../schema.sql'), 'utf8'));
   }
+  database.exec(`INSERT INTO workspace_sessions (id, user_id, token_hash, expires_at)
+    VALUES ('session-1', 'user-1', 'synthetic-hash', '2999-01-01T00:00:00.000Z')`);
   const insertWorkspace = database.query(`
     INSERT INTO workspace_messages (
       id, user_id, folder, from_name, from_email, to_name, to_email,
@@ -600,15 +602,7 @@ describe('D1 mailbox pages', () => {
     expect(first.hasMore).toBe(true);
     expect(first.nextCursor).not.toBeNull();
 
-    const second = await loadMailboxPage(env, workspace, query('inbox', {
-      limit: 2,
-      cursor: {
-        version: 1,
-        folder: 'inbox',
-        timestamp: first.messages.at(-1)!.sentAt,
-        id: first.messages.at(-1)!.id
-      }
-    }));
+    const second = await loadMailboxPage(env, workspace, parseMailboxQuery(new URLSearchParams({ cursor: first.nextCursor! })));
     expect(second.messages.map(({ id }) => id)).toEqual(['inbox-a']);
     expect(second.hasMore).toBe(false);
   });
@@ -758,14 +752,7 @@ describe('D1 mailbox pages', () => {
     expect(firstPage.hasMore).toBe(true);
     expect(firstPage.nextCursor).not.toBeNull();
 
-    const nextPage = await loadMailboxPage(env, workspace, query('inbox', {
-      cursor: {
-        version: 1,
-        folder: 'inbox',
-        timestamp: firstPage.messages.at(-1)!.sentAt,
-        id: firstPage.messages.at(-1)!.id
-      }
-    }));
+    const nextPage = await loadMailboxPage(env, workspace, parseMailboxQuery(new URLSearchParams({ cursor: firstPage.nextCursor! })));
     expect(nextPage.messages.length).toBeGreaterThan(0);
     expect(nextPage.metrics).toBeUndefined();
   });
@@ -1645,4 +1632,65 @@ test('flag writes preserve archive and never resurrect deleted mail', async () =
   await env.DB.batch([patchInboundFlags(env.DB, workspace.userId, 'incoming-1', { read: false }, '2026-10-09T00:02:00.000Z')]);
   expect(database.query("SELECT is_read, deleted_at FROM workspace_email_states WHERE email_message_id = 'incoming-1'").get()).toEqual({ is_read: 1, deleted_at: '2026-10-09T00:01:00.000Z' });
   expect(await patchWorkspaceMessage(env, workspace, 'inbox-a', { read: true })).toBeNull();
+});
+
+describe('session-bound mailbox keysets', () => {
+  test('orders same-time, same-ID messages, inbound and drafts across one-row page boundaries', async () => {
+    const { env, workspace, database } = fixture();
+    database.exec(`
+      UPDATE workspace_messages SET id = 'email:incoming-1', sent_at = '2026-08-13T13:00:00.000Z' WHERE id = 'inbox-z';
+      UPDATE workspace_drafts SET id = 'email:incoming-1', updated_at = '2026-08-13T13:00:00.000Z';
+      INSERT INTO workspace_email_states (id, user_id, email_message_id, is_starred)
+        VALUES ('state', 'user-1', 'incoming-1', 1);
+      INSERT INTO workspace_messages (id, user_id, folder, from_name, from_email, to_name, to_email, subject, body, sent_at, is_starred)
+        VALUES ('Z', 'user-1', 'sent', '', '', '', '', '', '', '2026-08-13T13:00:00.000Z', 1),
+               ('a', 'user-1', 'sent', '', '', '', '', '', '', '2026-08-13T13:00:00.000Z', 1),
+               ('foreign', 'user-2', 'inbox', '', '', '', '', '', '', '2026-08-13T13:00:00.000Z', 1);
+    `);
+    const params = new URLSearchParams({ folder: 'starred', limit: '1' });
+    for (const [id, entityKind, folder] of [
+      ['email:incoming-1', 'message', 'inbox'], ['email:incoming-1', 'inbound', 'inbox'],
+      ['email:incoming-1', 'draft', 'drafts'], ['a', 'message', 'sent'], ['Z', 'message', 'sent']
+    ]) {
+      const page = await loadMailboxPage(env, workspace, parseMailboxQuery(params));
+      expect(page).toMatchObject({ folder: 'starred', section: 'starred', category: 'all', labelId: null,
+        messages: [{ id, entityKind, folder, ownerUserId: workspace.userId }] });
+      if (id === 'Z') expect(page.nextCursor).toBeNull();
+      else params.set('cursor', page.nextCursor!);
+    }
+  });
+
+  test('rejects forged positions, changed scope, foreign owners, switched and revoked sessions before listing', async () => {
+    const { env, workspace, database } = fixture();
+    const first = await loadMailboxPage(env, workspace, query('inbox', { limit: 1 }));
+    const cursor = first.nextCursor!;
+    const raw = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+    const db = env.DB as unknown as TestD1;
+    db.queries = [];
+    const reject = async (session: WorkspaceContext, token: string, q = '') => {
+      await expect(loadMailboxPage(env, session, parseMailboxQuery(new URLSearchParams({ cursor: token, q }))))
+        .rejects.toMatchObject({ status: 400, code: 'INVALID_CURSOR' });
+    };
+    for (const change of [{ id: 'other' }, { timestamp: '2026-09-01T12:00:00.000Z' }, { entityKind: 'message' },
+      { query: 'changed' }, { mac: 'a'.repeat(43) }]) {
+      await reject(workspace, Buffer.from(JSON.stringify({ ...raw, ...change })).toString('base64url'), change.query);
+    }
+    database.exec(`INSERT INTO workspace_sessions (id, user_id, token_hash, expires_at) VALUES
+      ('other', 'user-2', 'second-hash', '2999-01-01T00:00:00.000Z'),
+      ('switched', 'user-1', 'third-hash', '2999-01-01T00:00:00.000Z')`);
+    await reject({ ...workspace, id: 'other', userId: 'user-2' }, cursor);
+    await reject({ ...workspace, id: 'switched' }, cursor);
+    await reject({ ...workspace, userId: 'user-2' }, cursor);
+    database.exec("UPDATE workspace_sessions SET revoked_at = '2026-08-13T12:00:00.000Z'");
+    await reject(workspace, cursor);
+    expect(db.queries.every((sql) => sql.includes('FROM workspace_sessions'))).toBe(true);
+  });
+
+  test('keeps foreign delivery attempt timestamps out of sent rows', async () => {
+    const { env, workspace, database } = fixture();
+    database.exec(`INSERT INTO workspace_delivery_attempts (id, message_id, user_id, attempt_number, status, started_at)
+      VALUES ('foreign-attempt', 'sent-1', 'user-2', 1, 'failed', '2026-08-13T12:00:00.000Z')`);
+    const page = await loadMailboxPage(env, workspace, query('sent'));
+    expect(page.messages[0]).toMatchObject({ entityKind: 'message', folder: 'sent', ownerUserId: 'user-1', deliveryAttemptStartedAt: null });
+  });
 });

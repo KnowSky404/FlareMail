@@ -72,14 +72,36 @@ continues to use the existing stable idempotency key.
 
 ## Mailbox pages
 
-`GET /api/workspace/mailbox?folder=inbox|sent|drafts|archive&limit=...&cursor=...`
-returns a page with an opaque cursor. `q`, `filter`, and `identity` are optional
-server-side query parameters; `identity` accepts `domain:<owned-id>` or
-`address:<owned-id>`. A cursor is only valid for the same folder, section,
-query, filter, delivery status, and identity. The selected scope applies before
-pagination to inbound mail, sent mail, drafts, search results, and metrics.
-Unknown or foreign identity IDs are rejected; identity filters do not rely on
-the current browser page.
+`GET /api/workspace/mailbox` accepts one `folder` (default `inbox`, or `sent`,
+`drafts`, `archive`, `starred`, `label`). Supply an owned `label` ID only for
+the label view. An explicit `section` must match the folder, with
+`folder=inbox&section=archive` also accepted. Send each parameter once.
+Use either `q` or `query` and URL-encode literal plus signs as `%2B`.
+`identity` accepts `domain:<owned-id>` or `address:<owned-id>`. Unknown or
+foreign identities and labels are rejected. Scope applies before pagination.
+
+`data.page` echoes the selected view as both `folder` and `section`, the trimmed
+`query`, `filter`, normalized `category`, `identityFilter`, `deliveryStatus`
+(from `status`), `labelId` and `limit` (1–100, default 40). Absent identity,
+status and label are null. Each row carries `ownerUserId`, `entityKind`
+(`message`, `inbound` or `draft`), its stored `folder`, and the existing `source`
+and `id`. Archived rows retain `folder=inbox`. IDs may repeat across kinds.
+The server derives ownership from the authenticated session.
+
+### Mailbox cursor v3
+
+Omit `cursor` on the first page. Pass the opaque `nextCursor` unchanged in the
+same Owner session with the same effective scope, including category and label.
+A valid page size may change. A null cursor ends pagination. Results are ordered
+by timestamp, public ID and entity kind descending, using binary comparisons.
+The boundary survives removal of the last row. Concurrent edits can change
+membership between pages.
+
+The cursor uses canonical UTF-8 JSON encoded as unpadded base64url (at most
+4096 characters) with a session-bound integrity check. It can contain search
+terms, so keep it out of logs. Empty, stale (including all v2), malformed,
+altered or mismatched cursors return HTTP 400 `INVALID_CURSOR`. The server
+never silently restarts the list. Refresh explicitly to begin a new search.
 
 Mailbox list rows contain metadata and a short snippet but do not select or
 return stored inbound, sent, or draft bodies. Inbound text is loaded through
@@ -749,7 +771,7 @@ operators, malformed quotes, dates and statuses return
 `INVALID_SEARCH_QUERY`; no user input is interpolated as SQL or as an FTS
 column name.
 
-Search pages keep the normal opaque timestamp/id cursor. The first page also
+Search pages use the [mailbox cursor](#mailbox-cursor-v3). The first page also
 returns `searchTotal` and `searchHitFields`; each result can include a bounded
 `searchSnippet` whose private-use delimiters are rendered as text highlights,
 never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
