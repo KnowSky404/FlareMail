@@ -36,12 +36,16 @@ class D1 {
 class Bucket {
   readonly objects = new Map<string, Uint8Array>();
 
+  async head(key: string) {
+    return { key, version: 'v1', size: this.objects.get(key)?.byteLength };
+  }
+
   async get(key: string) {
     const bytes = this.objects.get(key);
     if (!bytes) return null;
     const body = new Response(bytes.slice().buffer as ArrayBuffer).body;
     return {
-      body,
+      body, key, version: 'v1',
       size: bytes.byteLength,
       arrayBuffer: async () => bytes.slice().buffer as ArrayBuffer
     } as R2ObjectBody;
@@ -111,15 +115,15 @@ function fixture() {
   database.query(`
     INSERT INTO workspace_attachments (id, user_id, message_id, filename, content_type, size, inline, content_id, r2_key)
     VALUES
-      ('att-png', 'user-1', 'mail-1', 'logo.png', 'image/png', 3, 1, '<logo@example.test>', 'attachments/logo'),
-      ('att-svg', 'user-1', 'mail-1', 'vector.svg', 'image/svg+xml', 5, 1, '<vector@example.test>', 'attachments/vector'),
-      ('att-other', 'user-2', 'mail-1', 'other.png', 'image/png', 3, 1, '<other@example.test>', 'attachments/other')
+      ('att-png', 'user-1', 'mail-1', 'logo.png', 'image/png', 3, 1, '<logo@example.test>', 'inbound/2026-08-19/mail-1/attachments/att-png/image'),
+      ('att-svg', 'user-1', 'mail-1', 'vector.svg', 'image/svg+xml', 5, 1, '<vector@example.test>', 'inbound/2026-08-19/mail-1/attachments/att-svg/image'),
+      ('att-other', 'user-2', 'mail-1', 'other.png', 'image/png', 3, 1, '<other@example.test>', 'inbound/2026-08-19/mail-1/attachments/att-other/image')
   `).run();
   const DB = new D1(database);
   const BUCKET = new Bucket();
-  BUCKET.objects.set('attachments/logo', new Uint8Array([1, 2, 3]));
-  BUCKET.objects.set('attachments/vector', new TextEncoder().encode('<svg>'));
-  BUCKET.objects.set('attachments/other', new Uint8Array([4, 5, 6]));
+  BUCKET.objects.set('inbound/2026-08-19/mail-1/attachments/att-png/image', new Uint8Array([1, 2, 3]));
+  BUCKET.objects.set('inbound/2026-08-19/mail-1/attachments/att-svg/image', new TextEncoder().encode('<svg>'));
+  BUCKET.objects.set('inbound/2026-08-19/mail-1/attachments/att-other/image', new Uint8Array([4, 5, 6]));
   return { database, env: { DB, BUCKET } };
 }
 
@@ -334,5 +338,11 @@ describe('HTML reader workspace routes', () => {
     expect(authorized.status).toBe(200);
     expect(authorized.headers.get('content-type')).toBe('image/png');
     expect(tampered.status).toBe(401);
+    const params = { id: 'email:mail-1', attachmentId: 'att-png' };
+    const changed = new URL(source!, 'https://flaremail.test');
+    changed.searchParams.set('cid_signature', 'invalid');
+    expect((await GET_ATTACHMENT(event(changed.pathname + changed.search, env, params))).status).toBe(401);
+    expect((await GET_ATTACHMENT(event(source! + '&entityKind=inbound&folder=inbox', env, params, null))).status).toBe(400);
+    expect((await GET_ATTACHMENT(event(source! + '&inline=1', env, params, null))).status).toBe(400);
   });
 });

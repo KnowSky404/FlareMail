@@ -1,3 +1,5 @@
+import { mailReadSource, type MailReadTarget } from './mail-read';
+
 export type AttachmentRelationType = 'inbound' | 'draft' | 'message';
 export type AttachmentState = 'uploading' | 'ready' | 'failed' | 'delete_pending';
 export type AttachmentDisposition = 'attachment' | 'inline';
@@ -77,38 +79,25 @@ export function insertAttachment(db: D1Database, attachment: AttachmentInsert) {
   );
 }
 
-/** List legacy/inbound attachments for the existing message detail/download APIs. */
-export async function listAttachmentsForMessage(db: D1Database, userId: string, messageId: string) {
-  const result = await db.prepare(`
-    SELECT ${attachmentColumns}
-    FROM workspace_attachments
-    WHERE user_id = ? AND message_id = ? AND relation_type IN ('inbound', 'message')
-    ORDER BY created_at ASC, id ASC
-  `).bind(userId, messageId).all<StoredAttachmentRow>();
-  return result.results ?? [];
-}
+export type AttachmentTarget = Exclude<MailReadTarget, { entityKind: 'draft' }>;
 
 export async function findOwnedAttachment(
-  db: D1Database,
-  userId: string,
-  messageId: string,
-  attachmentId: string
+  db: D1Database, userId: string, publicId: string, attachmentId: string, target: AttachmentTarget
 ) {
-  return db.prepare(`
-    SELECT a.id, a.user_id, a.message_id, a.filename, a.content_type, a.size, a.inline, a.content_id, a.r2_key,
-      a.relation_type, a.state, a.sha256, a.disposition, a.created_at, a.updated_at, a.delete_after
-    FROM workspace_attachments AS a
-    JOIN email_messages AS e ON e.id = a.message_id
-    WHERE a.id = ? AND a.message_id = ? AND a.relation_type = 'inbound'
-      AND a.user_id = ? AND e.owner_user_id = ?
-    UNION ALL
-    SELECT a.id, a.user_id, a.message_id, a.filename, a.content_type, a.size, a.inline, a.content_id, a.r2_key,
-      a.relation_type, a.state, a.sha256, a.disposition, a.created_at, a.updated_at, a.delete_after
-    FROM workspace_attachments AS a
-    JOIN workspace_messages AS m ON m.id = a.message_id
-    WHERE a.id = ? AND a.message_id = ? AND a.relation_type = 'message'
-      AND a.user_id = ? AND m.user_id = ?
-  `).bind(attachmentId, messageId, userId, userId, attachmentId, messageId, userId, userId).first<StoredAttachmentRow>();
+  const { source, values } = mailReadSource(userId, publicId, target, 'attachment');
+  return db.prepare(`WITH mail AS (${source})
+    SELECT a.id, a.message_id, a.filename, a.content_type, a.size, a.inline, a.r2_key,
+      a.relation_type, a.state, a.sha256, a.disposition, a.created_at, a.updated_at,
+      m.folder, m.created_at AS mail_created, m.revision, m.archived_at, m.body_object_id
+    FROM workspace_attachments a
+    JOIN mail m ON a.message_id = m.id AND a.user_id = m.owner
+    WHERE m.deleted_at IS NULL AND a.id = ? AND a.relation_type = ? AND a.state = 'ready'
+      AND a.delete_after IS NULL
+      AND NOT EXISTS (SELECT 1 FROM workspace_attachments x WHERE x.r2_key = a.r2_key AND x.id IS NOT a.id)
+  `).bind(...values, attachmentId, target.entityKind).first<{
+    id: string; message_id: string; filename: string; content_type: string; size: number; inline: number;
+    r2_key: string; sha256: string | null; relation_type: 'inbound' | 'message';
+  }>();
 }
 
 export async function listAttachmentsForEntity(

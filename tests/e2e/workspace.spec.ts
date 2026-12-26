@@ -2238,6 +2238,10 @@ test('uploads, restores, edits, sends and downloads outbound attachments', async
   const response = await page.request.get(href!);
   expect(response.ok(), await response.text()).toBe(true);
   expect(await response.body()).toEqual(Buffer.from('kept attachment bytes'));
+  const typed = await page.request.get(href! + '?entityKind=message&folder=sent');
+  expect(typed.status()).toBe(200);
+  expect(typed.headers()['content-digest']).toMatch(/^sha-256=:/u);
+  expect(await typed.body()).toEqual(Buffer.from('kept attachment bytes'));
 
   await detail.getByRole('button', { name: '转发', exact: true }).click();
   const forwardDialog = page.getByRole('dialog', { name: '转发邮件' });

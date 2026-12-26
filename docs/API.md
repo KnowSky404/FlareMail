@@ -713,20 +713,53 @@ objects. `GET /api/workspace/messages/:id/body` includes sent attachment
 summaries, and the owned attachment route forces safe download headers after a
 fresh integrity check.
 
-## Inbound attachment downloads
+## Attachment and raw exports v1
 
-Email Routing ingest computes SHA-256 from the already bounded parsed bytes and
-persists the same lowercase digest in R2 put metadata and the owned D1
-attachment row. The download route first resolves session, message,
-relation, attachment ID, and owner scope. It then requires the object, exact
-size, and, for new rows, a matching SHA-256 before returning any bytes.
+Use the public row ID and append both `entityKind` and the actual `folder` to the
+existing GET paths. The authenticated session supplies the Owner.
 
-Missing, size-mismatched, and checksum-mismatched objects return controlled
-typed errors without an R2 key, filename, object bytes, or storage exception.
-Responses retain `no-store`, `nosniff`, safe `Content-Disposition`, and a
-bounded content type. Historical checksum-null rows use actual-byte size
-verification and the degraded integrity event until an operator runs the
-bounded repair workflow; a download never performs bulk repair.
+| Path | Typed scope | Byte limit |
+| --- | --- | --- |
+| `/api/workspace/messages/:id/attachments/:attachmentId` | `entityKind=inbound&folder=inbox` with an `email:` ID | 15 MiB |
+| Same attachment path | `entityKind=message&folder=sent` or `entityKind=message&folder=inbox` | 8 MiB |
+| `/api/workspace/messages/:id/raw` | `entityKind=inbound&folder=inbox` with an `email:` ID | 25 MiB |
+
+Typed exports require the active row and its exact Owner, folder and relation.
+Only ready attachments qualify. Draft attachment editing is separate. An object
+key must match the stored entity and file IDs in the appropriate namespace.
+Deleted, quarantined, ambiguous or mismatched records fail closed. Archive
+retains the underlying folder. Restore or release an item before exporting.
+
+The Worker checks the declared limit before reading the object, verifies the
+actual size and SHA-256, then rechecks the R2 version and D1 revision, state,
+pointer and file metadata before responding. Successful typed responses include
+`Content-Digest: sha-256=:<base64>:`, `Content-Length`, safe attachment
+disposition, private no-store and nosniff. Files use application/octet-stream.
+Raw RFC 822 downloads use message/rfc822. The raw limit matches the ingress
+ceiling and replaces the former 50 MiB download ceiling. No partial content is
+sent before verification.
+
+Attachment checksums come from D1. New raw objects use R2's native SHA-256
+check at ingest. For mail deduplicated by its raw SHA-256, D1 independently
+pins that digest. Where both values exist they must agree. An RFC Message-ID
+deduplication key alone provides no digest. The R2 checksum verifies the
+current object version and does not establish the history of prior versions.
+No backfill runs during a read.
+
+Missing session returns 401. Mixed, repeated or incomplete parameters return
+400. Missing or inaccessible files return 404. Missing typed checksums and
+integrity conflicts return 409. Oversize files return 413 and unavailable
+storage returns 503. Do not retry a failed typed read with a weaker selector.
+
+For old Web links with no query, `email:` selects inbound only. Other IDs
+select workspace attachments only. Raw always requires an inbound ID.
+Historical inbound objects without a checksum retain size verification and a
+degraded integrity event on the Web path only. Such responses omit
+`Content-Digest`. Malformed checksums, noncanonical keys, unknown raw sizes
+and missing workspace checksums are rejected. The authenticated inbound
+`inline=1` form is Web-only. Signed CID images use their own exact capability
+parameters and safe inline image types. Invalid capabilities cannot fall back
+to cookies or be combined with typed downloads.
 
 ## Mailbox mutations
 

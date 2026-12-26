@@ -370,7 +370,11 @@ async function storeInboundEmail(
     }
     if (bodyObject) writtenKeys.push(bodyObject.key);
     const r2StartedAt = Date.now();
-    await env.BUCKET.put(rawKey, raw, { httpMetadata: { contentType: 'message/rfc822' }, customMetadata: { messageId: storageId } });
+    await env.BUCKET.put(rawKey, raw, {
+      sha256: await sha256Hex(raw),
+      httpMetadata: { contentType: 'message/rfc822' },
+      customMetadata: { messageId: storageId }
+    });
     if (bodyObject) await putBodyObject(env.BUCKET, bodyObject);
     await Promise.all(attachmentRows.map((attachment) => env.BUCKET.put(attachment.r2Key, attachment.content, {
       sha256: attachment.sha256,

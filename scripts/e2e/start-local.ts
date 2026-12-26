@@ -37,7 +37,10 @@ const userId = mcpTest ? 'e2e:admin-user' : 'e2e-admin-user';
 const inboxId = 'e2e-inbox-message';
 const htmlInboxId = 'e2e-html-inbox-message';
 const deepInboundId = 'e2e-deep-inbound-message';
-const htmlCidKey = 'e2e/html-cid.png';
+const htmlCidKey = `inbound/2026-08-13/${htmlInboxId}/attachments/e2e-html-cid/logo.png`;
+const rawKey = `inbound/2026-08-13/${htmlInboxId}/message.eml`;
+const rawBytes = Buffer.from('From: sender@flaremail.test\r\nSubject: Local fixture\r\n\r\nSynthetic MIME\r\n');
+const rawDigest = new Bun.CryptoHasher('sha256').update(rawBytes).digest('base64url');
 const htmlCidBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const timestamp = '2026-08-13T08:00:00.000Z';
 const identityCheckedAt = new Date().toISOString();
@@ -170,7 +173,7 @@ INSERT OR IGNORE INTO email_messages (
 ) VALUES (
   ${sql(htmlInboxId)}, '<e2e-html-inbox-message@flaremail.test>',
   'HTML Safety Sender <html-sender@flaremail.test>', ${sql(adminEmail)}, 'E2E HTML Safety',
-  ${sql(timestamp)}, 'A malicious HTML fixture for isolated browser QA.', 'e2e/html-message.eml', 512,
+  ${sql(timestamp)}, 'A malicious HTML fixture for isolated browser QA.', ${sql(rawKey)}, ${rawBytes.byteLength},
   'inbound', 'Safe HTML fixture text fallback.',
   ${sql('<style>body{color:white;background-color:#111}div{padding:20px}.cascade-cell{color:white;background:#111 url(https://tracker.example/fallback.png)}.newsletter{width:600px;max-width:100%;background:url(https://tracker.example/css.png);background-color:#f1f5f9}.newsletter td{padding:24px;color:#243247}@media screen and (max-width:480px){.newsletter{width:100%!important}.newsletter td{padding:12px}}</style><table class="newsletter" cellpadding="0" cellspacing="0" role="presentation"><tr><td><p onclick="alert(1)"><strong>Safe HTML fixture</strong> <a href="https://example.com/login">https://different.example/login</a></p><script>alert(1)</script><img src="cid:e2e-logo@flaremail.test" alt="inline logo"><img src="https://tracker.example/pixel.png" alt="tracking pixel"><img src="http://insecure.example/pixel.png" alt="insecure pixel"></td></tr></table><table><div><table></table></div></table><p id="table-recovery">Table recovery fixture</p><div id="root-cascade" style="width:100%;box-sizing:border-box">Root color fixture</div><table><tr><td class="cascade-cell" bgcolor="#fff">Legacy hint fixture</td><td id="legacy-hex" bgcolor="000000" style="color:white">Legacy hex</td></tr></table>')},
   'Team <team@flaremail.test>',
@@ -180,7 +183,7 @@ INSERT OR IGNORE INTO email_messages (
   'bounce@flaremail.test', ${sql(adminEmail)},
   ${sql(JSON.stringify([{ name: 'authentication-results', value: 'mx.flaremail.test; spf=pass; dkim=pass; dmarc=pass' }]))},
   ${sql(JSON.stringify([{ method: 'spf', result: 'pass' }, { method: 'dkim', result: 'pass' }, { method: 'dmarc', result: 'pass' }]))},
-  ${sql(`legacy:${htmlInboxId}`)}, ${sql(userId)}, ${sql(timestamp)},
+  ${sql(`sha256:${rawDigest}:to:${adminEmail}`)}, ${sql(userId)}, ${sql(timestamp)},
   '00000000-0000-4000-8000-000000000011', '00000000-0000-4000-8000-000000000021', 'managed'
 );
 ${process.env.FLAREMAIL_E2E_MCP === 'true' ? `
@@ -200,10 +203,10 @@ INSERT OR IGNORE INTO email_messages (
   '2026-08-01T08:00:00.000Z'
 );
 INSERT OR IGNORE INTO workspace_attachments (
-  id, user_id, message_id, filename, content_type, size, inline, content_id, r2_key
+  id, user_id, message_id, filename, content_type, size, inline, content_id, r2_key, sha256
 ) VALUES (
   'e2e-html-cid', ${sql(userId)}, ${sql(htmlInboxId)}, 'logo.png', 'image/png',
-  ${htmlCidBytes.byteLength}, 1, '<e2e-logo@flaremail.test>', ${sql(htmlCidKey)}
+  ${htmlCidBytes.byteLength}, 1, '<e2e-logo@flaremail.test>', ${sql(htmlCidKey)}, ${sql(new Bun.CryptoHasher('sha256').update(htmlCidBytes).digest('hex'))}
 );
 ${bulkInboxSeed}
 INSERT OR IGNORE INTO workspace_messages (
@@ -241,6 +244,10 @@ INSERT INTO ${performanceMarkerTable} (id) VALUES (${sql(performanceRunId)});` :
 `;
 
 await executeD1({ config: 'cloudflare.local.json', persistTo }, seed);
+
+const rawFile = join(persistTo, 'message.eml');
+await Bun.write(rawFile, rawBytes);
+await run('cf', ['r2', 'objects', 'put', rawKey, '--bucket-name', localTarget.bucket, '--file', rawFile, '--content-type', 'message/rfc822', ...localStateArgs(persistTo)]);
 
 const htmlCidFile = join(persistTo, 'html-cid.png');
 await Bun.write(htmlCidFile, htmlCidBytes);
