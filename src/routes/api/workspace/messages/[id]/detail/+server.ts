@@ -2,6 +2,7 @@ import type { RequestHandler } from './$types';
 import { fromInboundMessageId, isInboundMessageId, parseAddressJson, parseAddressList } from '$lib/domain/mail';
 import type { MailAuthenticationResult } from '$lib/domain/mail';
 import { readInboundHeaders } from '$lib/server/inbound/headers';
+import { detailInboxScope, inboxRevision } from '$lib/server/workspace/inbox-attachment';
 import { listAttachmentsForEntity } from '$lib/server/db/attachments';
 import { findBodyObject } from '$lib/server/db/body';
 import { readBodyObject } from '$lib/server/body';
@@ -33,6 +34,7 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
   const routeMessageId = requirePathParam(event, 'id');
   if (!isInboundMessageId(routeMessageId)) throw new ApiError(404, 'INBOUND_DETAIL_NOT_FOUND', '当前邮件不支持加载入站详情。');
   if (!env?.DB) throw new ApiError(503, 'INBOUND_STORAGE_UNAVAILABLE', '入站存储服务暂不可用。');
+  const scope = await detailInboxScope(env.DB, session, routeMessageId, event.url.searchParams);
   const messageId = fromInboundMessageId(routeMessageId);
   const record = await findOwnedInboundMessage(env.DB, session.userId, messageId);
   if (!record) throw new ApiError(404, 'INBOUND_MESSAGE_NOT_FOUND', '找不到对应的入站邮件。');
@@ -51,11 +53,17 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
     }
   }
   const attachments = await listAttachmentsForEntity(env.DB, session.userId, 'inbound', messageId);
+  if (scope && (record.mail_address_id !== scope.recipientAddressId || record.mail_domain_id !== scope.domainId ||
+      record.to !== scope.envelopeRecipient || record.timestamp !== scope.sentAt || record.recipient_status !== 'managed' ||
+      (await detailInboxScope(env.DB, session, routeMessageId, event.url.searchParams))?.messageRevision !== scope.messageRevision)) {
+    throw new ApiError(409, 'ATTACHMENT_EXPORT_CONFLICT', '收件箱邮件已更改，请重新选择。');
+  }
   const storedToAddresses = parseAddressJson(record.to_json);
   const storedCcAddresses = parseAddressJson(record.cc_json);
   const { headers, unsubscribe } = readInboundHeaders(record.headers_json, event.url.origin);
   return apiSuccess(event, {
     detail: {
+      ...(scope ? { inboxScope: scope } : {}),
       body,
       rawSize: record.raw_size,
       hasHtml,
@@ -75,6 +83,7 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
       authenticationResults: parseAuthenticationResults(record.authentication_results_json),
       attachments: attachments.map((attachment) => ({
         id: attachment.id,
+        ...(scope ? { inboxRevision: attachment.delete_after === null ? inboxRevision(scope, attachment) : null } : {}),
         filename: attachment.filename,
         contentType: attachment.content_type,
         size: attachment.size,

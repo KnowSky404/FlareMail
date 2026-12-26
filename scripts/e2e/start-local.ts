@@ -254,6 +254,11 @@ const htmlCidFile = join(persistTo, 'html-cid.png');
 await Bun.write(htmlCidFile, htmlCidBytes);
 await run('cf', ['r2', 'objects', 'put', htmlCidKey, '--bucket-name', localTarget.bucket, '--file', htmlCidFile, '--content-type', 'image/png', ...localStateArgs(persistTo)]);
 
+const inboxText = join(persistTo, 'inbox-v3.txt');
+await Bun.write(inboxText, 'Inbox v3 合成文本');
+await run('cf', ['r2', 'objects', 'put', 'inbound/2026-08-13/e2e-v3/attachments/e2e-text/file.txt',
+  '--bucket-name', localTarget.bucket, '--file', inboxText, '--content-type', 'text/plain', ...localStateArgs(persistTo)]);
+
 // Disposable synthetic fixture for this loopback Worker only. Leave the
 // checked-in target, build and local resource commands unconfigured.
 const fixturePath = join(persistTo, 'e2e-search-fixture.json');

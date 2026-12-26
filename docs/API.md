@@ -817,6 +817,55 @@ objects. `GET /api/workspace/messages/:id/body` includes sent attachment
 summaries, and the owned attachment route forces safe download headers after a
 fresh integrity check.
 
+## Active Inbox text attachment v3
+
+Use this opt-in contract only from an ordinary, unsearched Inbox selection.
+A client must match its typed list row and detail, including the Owner, ID,
+sent timestamp, recipient address ID, exact envelope, and displayed files.
+Do not follow a supplied download URL. Construct these same-origin GETs
+locally and preserve the authenticated session. Treat missing v3 fields,
+conflicts, cancellation and late responses as a stop. Never fall back to
+a different route or automatically replace a selection.
+
+1. GET `/api/workspace/messages/:id/detail?attachmentScope=inbox-v3` with
+   the public `email:` ID. The usual `data.detail` gains `inboxScope` and
+   each attachment gains `inboxRevision` (null for an ineligible file).
+   Require `i3.` followed by 64 lowercase hex digits. Only ready, non-inline
+   `text/plain` files with a .txt extension, null CID, stored SHA-256 and
+   size at most 262144 bytes can be checked. Detail does no attachment I/O.
+2. On explicit file selection, GET
+   `/api/workspace/messages/:id/attachments/:attachmentId/export/v3?entityKind=inbound&folder=inbox&mode=metadata`
+   with `X-Inbox-Revision` from that detail file. The response uses the v2
+   metadata fields below with `version: 3`, `exportRevision` prefixed by
+   `v3.` and exact additional `inboxScope` and `inboxRevision` echoes.
+   Compare all identity and file fields before showing the digest and size.
+3. On confirmation GET the same v3 path with `mode=download`. Keep the
+   original `X-Inbox-Revision` and supply `X-Attachment-Revision` and
+   `X-Attachment-SHA256` from the accepted metadata. Verify the extra
+   `X-Inbox-Revision` echo and all v2 binary checks below before displaying
+   literal UTF-8. Discard bytes on any error. Never put pins in URLs or logs.
+
+The scope contains `version: 3`, `ownerUserId`, public `id`,
+`entityKind: "inbound"`, `folder: "inbox"`, `status: "active"`,
+`recipientAddressId`, `domainId`, `envelopeRecipient`, `sentAt` and
+`messageRevision` (64 lowercase hex digits). The stored envelope must match
+the active receiving address and enabled domain byte for byte. The route
+must be active or imported. A plus tag resolved through a base address
+cannot qualify without its own exact managed mapping. The server
+checks the live Owner session and excludes archive, deletion, quarantine
+and unmapped mail. It binds address and domain versions, message generation,
+state timestamp or absent state, body pointer and file version to the
+selection. A read-state change can require a fresh detail. The export
+revision also binds the R2 version. The server rechecks D1 after HEAD and
+after verifying bytes and the final object version. Pins compare observed
+state and convey no authority. No cross-store lock is implied.
+
+Reject unexpected or duplicate query keys, ranges, missing pins or wrong
+versions (400). Stop on missing session (401), inaccessible or ineligible
+rows (404), changed or unverifiable evidence (409) or storage failure (503).
+The original detail, Web, CID and v2 Archive paths remain available to
+their existing callers. They do not accept the new pin for export.
+
 ## Pinned attachment export v2
 
 For a client that needs to download exactly the file reviewed by its user,
