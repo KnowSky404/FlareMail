@@ -82,21 +82,26 @@ export function insertAttachment(db: D1Database, attachment: AttachmentInsert) {
 export type AttachmentTarget = Exclude<MailReadTarget, { entityKind: 'draft' }>;
 
 export async function findOwnedAttachment(
-  db: D1Database, userId: string, publicId: string, attachmentId: string, target: AttachmentTarget
+  db: D1Database, userId: string, publicId: string, attachmentId: string, target: AttachmentTarget,
+  options?: { requireCurrentOwner: true }
 ) {
   const { source, values } = mailReadSource(userId, publicId, target, 'attachment');
   return db.prepare(`WITH mail AS (${source})
     SELECT a.id, a.message_id, a.filename, a.content_type, a.size, a.inline, a.r2_key,
-      a.relation_type, a.state, a.sha256, a.disposition, a.created_at, a.updated_at,
+      a.relation_type, a.state, a.sha256, a.disposition, a.content_id, a.created_at, a.updated_at,
       m.folder, m.created_at AS mail_created, m.revision, m.archived_at, m.body_object_id
     FROM workspace_attachments a
     JOIN mail m ON a.message_id = m.id AND a.user_id = m.owner
     WHERE m.deleted_at IS NULL AND a.id = ? AND a.relation_type = ? AND a.state = 'ready'
       AND a.delete_after IS NULL
+      ${options?.requireCurrentOwner ? 'AND EXISTS (SELECT 1 FROM workspace_owner o WHERE o.singleton = 1 AND o.user_id = m.owner)' : ''}
       AND NOT EXISTS (SELECT 1 FROM workspace_attachments x WHERE x.r2_key = a.r2_key AND x.id IS NOT a.id)
   `).bind(...values, attachmentId, target.entityKind).first<{
     id: string; message_id: string; filename: string; content_type: string; size: number; inline: number;
     r2_key: string; sha256: string | null; relation_type: 'inbound' | 'message';
+    state: 'ready'; disposition: AttachmentDisposition; content_id: string | null;
+    created_at: string; updated_at: string; folder: 'inbox' | 'sent'; mail_created: string;
+    revision: string | null; archived_at: string | null; body_object_id: string | null;
   }>();
 }
 

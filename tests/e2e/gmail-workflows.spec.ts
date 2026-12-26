@@ -1880,3 +1880,46 @@ test('commits only draft text and reconciles the exact operation through the loc
   expect((await status(edit)).status()).toBe(404);
   expect((await patch(edit)).status()).toBe(404);
 });
+
+test('pins inbound attachment metadata and digest before a verified local Worker export', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Local Worker contract.');
+  expect(new URL(baseURL!).origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const path = '/api/workspace/messages/email%3Ae2e-html-inbox-message/attachments/e2e-html-cid';
+  const endpoint = path + '/export?entityKind=inbound&folder=inbox&mode=';
+  const metadata = () => page.request.get(endpoint + 'metadata');
+  expect((await metadata()).status()).toBe(401);
+  expect((await page.request.get(endpoint + 'download')).status()).toBe(401);
+  await login(page);
+  const result = await metadata();
+  expect(result.status()).toBe(200);
+  const file = (await result.json()).data;
+  expect(file).toMatchObject({ version: 2, id: 'email:e2e-html-inbox-message', entityKind: 'inbound',
+    folder: 'inbox', filename: 'logo.png', contentType: 'image/png', attachmentId: 'e2e-html-cid', inline: true });
+  const headers = { 'x-attachment-revision': file.exportRevision, 'x-attachment-sha256': file.sha256 };
+  const get = () => page.request.get(endpoint + 'download', { headers });
+  expect((await page.request.get(endpoint + 'download')).status()).toBe(400);
+  const verified = await get();
+  expect(verified.status()).toBe(200);
+  const bytes = await verified.body();
+  expect(bytes.length).toBe(file.size);
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(file.sha256);
+  expect(verified.headers()['content-length']).toBe(String(file.size));
+  expect(verified.headers()['content-type']).toBe('application/octet-stream');
+  expect(verified.headers()['content-digest']).toBe('sha-256=:' + Buffer.from(file.sha256, 'hex').toString('base64') + ':');
+  expect(verified.headers()['x-attachment-revision']).toBe(file.exportRevision);
+  expect(verified.headers()['content-disposition']).toMatch(/^attachment;/u);
+  const target = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+  const rename = async (filename: string) => {
+    const response = await page.request.post('/cdn-cgi/local/explorer/api/d1/database/' + target.databaseId + '/raw', {
+      data: { batch: [{ sql: "UPDATE workspace_attachments SET filename=? WHERE id='e2e-html-cid'", params: [filename] }] }
+    });
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  try {
+    await rename('same-bytes.png');
+    expect((await get()).status()).toBe(409);
+    expect((await (await metadata()).json()).data.exportRevision).not.toBe(file.exportRevision);
+  } finally {
+    await rename('logo.png');
+  }
+});

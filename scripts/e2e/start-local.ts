@@ -203,10 +203,10 @@ INSERT OR IGNORE INTO email_messages (
   '2026-08-01T08:00:00.000Z'
 );
 INSERT OR IGNORE INTO workspace_attachments (
-  id, user_id, message_id, filename, content_type, size, inline, content_id, r2_key, sha256
+  id, user_id, message_id, filename, content_type, size, inline, content_id, r2_key, sha256, disposition, updated_at
 ) VALUES (
   'e2e-html-cid', ${sql(userId)}, ${sql(htmlInboxId)}, 'logo.png', 'image/png',
-  ${htmlCidBytes.byteLength}, 1, '<e2e-logo@flaremail.test>', ${sql(htmlCidKey)}, ${sql(new Bun.CryptoHasher('sha256').update(htmlCidBytes).digest('hex'))}
+  ${htmlCidBytes.byteLength}, 1, '<e2e-logo@flaremail.test>', ${sql(htmlCidKey)}, ${sql(new Bun.CryptoHasher('sha256').update(htmlCidBytes).digest('hex'))}, 'inline', '2026-08-13T00:00:00.000Z'
 );
 ${bulkInboxSeed}
 INSERT OR IGNORE INTO workspace_messages (
