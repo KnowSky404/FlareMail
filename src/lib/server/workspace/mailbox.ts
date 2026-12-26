@@ -1,3 +1,5 @@
+import { bulkTrashFence } from '$lib/server/db/trash-restore';
+import { draftGuardFailed as changeGuardFailed } from '$lib/server/db/drafts';
 import type { SqlWritePredicate } from '$lib/server/db/write-predicate';
 import { inboxCategorySql } from '$lib/server/db/inbox-categories';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
@@ -212,6 +214,7 @@ export async function applyWorkspaceMailboxMutation(
   const filteredDelivery = scope.threadScope === 'filtered' && scope.section === 'sent' &&
     (scope.filter === 'attention' || deliveryStatuses !== null);
   const anchorScope = filteredDelivery ? { ...scope, filter: 'all' as const } : scope;
+  const fence = input.action === 'trash' ? await bulkTrashFence(env.DB) : null;
   const directRows = directIds.length
     ? await listOwnedMailboxMutationRows(env.DB, workspace.userId, directIds, anchorScope)
     : [];
@@ -276,7 +279,14 @@ export async function applyWorkspaceMailboxMutation(
   }
   const statements = buildMailboxMutationStatements(env.DB, workspace.userId, writeIds, input.action, timestamp, writeScope, options);
   if (statements.length) await options.beforeWrite?.();
-  const [firstWrite] = statements.length ? await env.DB.batch(statements) : [];
+  let writes: D1Result[];
+  try {
+    writes = statements.length ? await env.DB.batch(fence ? [fence, ...statements] : statements) : [];
+  } catch (error) {
+    if (fence && changeGuardFailed(error)) throw new ApiError(409, 'MAILBOX_STATE_CHANGED', '恢复操作已改变邮件范围，请重新选择。');
+    throw error;
+  }
+  const firstWrite = writes[fence ? 1 : 0];
   if ((options.expectedInboundVersion !== undefined || options.writeAuthorization) && !firstWrite?.meta.changes) {
     throw new ApiError(409, 'MAILBOX_STATE_CHANGED', 'The mail state changed. Open the current controls and try again.');
   }

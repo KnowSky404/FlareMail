@@ -684,7 +684,8 @@ describe('versioned D1 migrations', () => {
       '0042_correct_stale_legacy_failure_receipts.sql',
       '0043_mcp_integration.sql',
       '0044_telegram_interactive_mail.sql',
-      '0045_draft_text_operations.sql'
+      '0045_draft_text_operations.sql',
+      '0046_trash_restore.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -702,7 +703,7 @@ describe('versioned D1 migrations', () => {
         'sent_at', 'labels_json', 'is_read', 'is_starred', 'created_at', 'updated_at', 'message_id', 'in_reply_to',
         'references', 'thread_key', 'direction', 'text_body', 'html_body', 'cc', 'to_json', 'cc_json', 'bcc_json', 'dedupe_key', 'provider_message_id',
         'idempotency_key', 'archived_at', 'deleted_at', 'body_object_id', 'sender_address_id',
-        'recipient_address_id', 'reply_to_json', 'inbox_category', 'inbox_category_v2', 'ai_inbox_category'
+        'recipient_address_id', 'reply_to_json', 'trash_revision', 'inbox_category', 'inbox_category_v2', 'ai_inbox_category'
       ])
     );
     expect(tableColumns(db, 'workspace_users')).toEqual(
@@ -739,7 +740,7 @@ describe('versioned D1 migrations', () => {
       new Set([
         'id', 'user_id', 'to_email', 'cc', 'to_json', 'cc_json', 'bcc_json', 'subject', 'body', 'is_starred', 'created_at', 'updated_at',
         'message_id', 'in_reply_to', 'references', 'thread_key', 'idempotency_key', 'body_object_id', 'deleted_at',
-        'attachment_revision', 'sender_address_id', 'from_name', 'from_email', 'reply_to_json'
+        'attachment_revision', 'sender_address_id', 'from_name', 'from_email', 'reply_to_json', 'trash_revision'
       ])
     );
     expect(tableColumns(db, 'workspace_search_documents')).toEqual(new Set([
@@ -817,7 +818,7 @@ describe('versioned D1 migrations', () => {
       new Set(['dedupe_key', 'storage_id', 'claim_token', 'raw_key', 'status', 'created_at', 'updated_at', 'completed_at'])
     );
     expect(tableColumns(db, 'workspace_email_states')).toEqual(
-      new Set(['id', 'user_id', 'email_message_id', 'is_read', 'is_starred', 'deleted_at', 'archived_at', 'quarantined_at', 'created_at', 'updated_at'])
+      new Set(['id', 'user_id', 'email_message_id', 'is_read', 'is_starred', 'deleted_at', 'archived_at', 'quarantined_at', 'created_at', 'updated_at', 'trash_revision'])
     );
     expect(db.query('SELECT schema_name, schema_version FROM workspace_schema_metadata').all()).toEqual([
       { schema_name: 'flaremail', schema_version: FLAREMAIL_SCHEMA_VERSION }
@@ -1083,4 +1084,20 @@ test('migration 0032 preserves raw manual choices, folds retired categories and 
   expect(db.query('SELECT result_updated_at FROM mail_ai_analyses').get()).toEqual({ result_updated_at: 2000 });
   expect(tableCount(db, 'mail_ai_jobs')).toBe(0);
   db.close();
+});
+
+test('0046 backfills historical Trash and rotates null-ID state generations across identical timestamps', () => {
+  using database = createDatabase();
+  applyMigrationsThrough(database, '0045_draft_text_operations.sql');
+  database.exec(`INSERT INTO workspace_email_states(id,user_id,email_message_id,deleted_at)
+    VALUES(NULL,'owner','e','2026-08-19T00:00:00Z');
+    INSERT INTO workspace_drafts(id,user_id,bcc_json,deleted_at) VALUES('d','owner','[opaque','2026-08-19T00:00:00Z')`);
+  database.exec(readFileSync(join(migrationsDirectory, '0046_trash_restore.sql'), 'utf8'));
+  const revision = () => (database.query('SELECT trash_revision FROM workspace_email_states').get() as { trash_revision: string }).trash_revision;
+  const before = revision();
+  expect(before).toMatch(/^[0-9a-f]{32}$/u);
+  database.exec("UPDATE workspace_email_states SET deleted_at=NULL; UPDATE workspace_email_states SET deleted_at='2026-08-19T00:00:00Z'");
+  expect(revision()).not.toBe(before);
+  expect(database.query('SELECT bcc_json,length(trash_revision) AS n FROM workspace_drafts').get()).toEqual({ bcc_json: '[opaque', n: 32 });
+  expect(database.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 46 });
 });

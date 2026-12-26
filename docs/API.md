@@ -1205,6 +1205,68 @@ all owned trash items up to the bounded batch size. Expired trash is reported
 by `scripts/maintenance.ts --trash-retention-days 30` in dry-run mode; the
 maintenance command does not perform remote destructive trash cleanup.
 
+### Typed single-item Trash restore v1
+
+Use only `/api/workspace/trash/restore/v1` with a current Owner mailbox session and
+schema 46. This opt-in contract never falls back to ID-only Web operations.
+Responses below describe the normal `data` envelope. No R2, send, purge, read
+flag change or release from quarantine is part of this contract.
+
+1. `GET ?limit=40` returns `{version:1, items, nextCursor}`. Use 1–40 and
+   optionally `&cursor=...` from this list. The cursor is only a position.
+   Each item contains `ownerUserId, entityKind, id, addressId, domainId, email,
+   subject, deletedAt, folder, archivedAt, originalFolder, revision`.
+   The subject is a confirmation preview of up to 1,024 characters.
+   `folder` is the stored inbox, sent or drafts folder. `originalFolder` is
+   archive when `archivedAt` is non-null, otherwise the stored folder.
+   Use `inbound` with exactly one `email:` prefix, or `message` or `draft`
+   with an unprefixed ID. The ID is at most 256 ASCII characters from
+   `A-Za-z0-9:_-`. The server requires a matching owned account, enabled domain,
+   current indexed message and exact active address. Inbound recipients require
+   enabled routing (active or imported) and the stored managed envelope.
+   Workspace Inbox uses the recipient, Sent and Drafts use a send-enabled
+   sender. Only canonical UTC deletion times with seconds or milliseconds qualify. Ineligible, quarantined or unmapped items are omitted. This is a
+   list of restorable items, not a total Trash count.
+2. For detail, commit and lookup always use the same URL parameters
+   `?folder=trash&entityKind=inbound&id=email%3Aexample` with the item's actual
+   kind and percent-encoded public ID. `GET` with `X-Trash-Revision` equal to
+   the selected opaque lowercase SHA-256 revision returns `{version:1, item}`.
+   Check the full scope and show the destination before confirmation. This
+   read-only confirmation detail excludes bodies, Bcc, keys and provider data.
+   Selection binds the current session, identity, deletion generation, archive,
+   row, search document and applicable draft or delivery versions.
+3. Persist the operation and its digest before one user-confirmed `POST`.
+   Use normal same-origin write protection and UTF-8 JSON up to 4,096 bytes
+   containing exactly `operationId, ownerUserId, revision` as strings.
+   Operation ID is ten decimal Unix seconds, a dot and a lowercase UUIDv4.
+   Future skew is limited to 60 seconds. The digest is lowercase hex SHA-256
+   of UTF-8 `JSON.stringify(["trash-restore-v1",operationId,ownerUserId,entityKind,id,revision])`
+   with no spaces or trailing newline. Use the exact public ID before URL encoding.
+   A successful response contains `operation` with `version:1`, `outcome:"committed"`,
+   `operationId, ownerUserId, entityKind, id, requestSha256, folder, archivedAt,
+   restoredAt, expiresAt`. Compare every binding. Restore clears deletion and
+   advances version fields while retaining the original archive state, flags,
+   labels, content, attachments and delivery state. Refresh the destination.
+4. On interruption, timeout or `503 TRASH_RESTORE_UNKNOWN`, use only `GET`
+   with `X-Trash-Operation-Id` and `X-Trash-Request-SHA256` on that typed URL.
+   The same receipt confirms a historical commit even if the item moved again.
+   An identical duplicate cannot restore a later deletion. Never retry
+   automatically, infer failure from 404, or infer success from a missing item.
+   Keep the outcome unresolved if lookup is unavailable, unconfirmed or expired.
+
+Unknown or duplicate parameters are invalid (400). Stale selections, conflicting
+ID reuse, mismatched digests and full receipt capacity return 409. Lookup without
+a matching owned typed receipt returns 404. Operations expire at the encoded
+time plus 86,400 seconds (410), even after pruning. At most 1,024 live receipts
+per Owner are allowed. A commit prunes up to 16 expired records. Older schemas
+return 503. See the [source plan](specs/typed-trash-restore.md).
+
+The legacy Web paths still use their existing request shapes. Ambiguous IDs
+and changed deletion generations fail closed. A v1 restore during a Web bulk
+Trash action can invalidate the entire selection, even for an unrelated
+message. Refresh before selecting again. Cleanup checks for surviving key
+references and sends aliases to manual review.
+
 ## Evidence boundary
 
 Unit, D1 integration, isolated Playwright, and axe checks use local/fake

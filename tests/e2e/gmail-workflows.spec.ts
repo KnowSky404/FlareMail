@@ -2030,3 +2030,55 @@ test('binds the Inbox text file to active detail and rejects archive on the loca
       ({ sql: 'DELETE FROM ' + table + ' WHERE id=?', params: [['v3-archive', 'e2e-text', 'e2e-v3'][i]!] })));
   }
 });
+
+test('restores one typed Trash selection and reconciles the receipt on the local Worker', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Local Worker contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const endpoint = '/api/workspace/trash/restore/v1';
+  const list = endpoint + '?limit=40';
+  expect((await page.request.get(list)).status()).toBe(401);
+  await login(page);
+  const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json', import.meta.url), 'utf8'));
+  const id = 'e2e-trash-restore';
+  const op = () => Math.floor(Date.now() / 1000) + '.' + crypto.randomUUID();
+  const operationId = op();
+  const sql = async (statement: string, params: string[]) => {
+    const response = await page.request.post('/cdn-cgi/local/explorer/api/d1/database/' + databaseId + '/raw',
+      { data: { batch: [{ sql: statement, params }] } });
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  await sql(`INSERT INTO workspace_drafts(id,user_id,sender_address_id,from_email,subject,bcc_json,deleted_at)
+    SELECT ?,owner_user_id,id,email,'恢复草稿','opaque-bcc','2099-01-01T00:00:00.000Z' FROM mail_addresses WHERE id=?`,
+    [id,primaryAddressId]);
+  try {
+    const response = await page.request.get(list);
+    expect(response.status(), await response.text()).toBe(200);
+    const item = (await response.json()).data.items.find((row: { id: string }) => row.id === id);
+    expect(item).toMatchObject({ entityKind: 'draft', folder: 'drafts', originalFolder: 'drafts', subject: '恢复草稿' });
+    expect(JSON.stringify(item)).not.toMatch(/opaque-bcc|snapshot|token|provider/u);
+    const { revision, ownerUserId } = item;
+    const path = endpoint + '?folder=trash&entityKind=draft&id=' + id;
+    const headers = { 'x-trash-revision': revision };
+    expect((await (await page.request.get(path, { headers })).json()).data.item).toEqual(item);
+    expect((await page.request.get(path + '&id=other', { headers })).status()).toBe(400);
+    const digest = createHash('sha256').update(JSON.stringify(['trash-restore-v1',operationId,ownerUserId,'draft',id,revision])).digest('hex');
+    const lookup = () => page.request.get(path, { headers: { 'x-trash-operation-id': operationId, 'x-trash-request-sha256': digest } });
+    expect((await lookup()).status()).toBe(404);
+    const commit = (key: string) => page.request.post(path, { headers: { origin }, data: { operationId: key, ownerUserId, revision } });
+    const [first, second] = await Promise.all([commit(operationId), commit(operationId)]);
+    for (const result of [first,second,await lookup()]) {
+      expect(result.status(), await result.text()).toBe(200);
+      expect((await result.json()).data.operation).toMatchObject({ id, operationId, outcome: 'committed', requestSha256: digest });
+    }
+    expect((await page.request.get(path, { headers })).status()).toBe(409);
+    await mutateLocal(page, '/api/workspace/messages/' + id, 'DELETE');
+    expect((await commit(op())).status()).toBe(409);
+    expect((await commit(operationId)).status()).toBe(200);
+    const after = (await (await page.request.get(list)).json()).data.items.find((row: { id: string }) => row.id === id);
+    expect(after.revision).not.toBe(revision);
+  } finally {
+    await sql('DELETE FROM workspace_drafts WHERE id=?',[id]);
+    await sql('DELETE FROM workspace_trash_restore_operations WHERE operation_id=?',[operationId]);
+  }
+});

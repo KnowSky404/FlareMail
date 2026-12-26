@@ -143,6 +143,16 @@ describe('/api/readiness', () => {
     expect((await health(database)).status).toBe(503);
   });
 
+  test('keeps schema 45 ready and rejects incomplete Trash generations on 46', async () => {
+    using database = new Database(':memory:');
+    applyMigrations(database, '0045_draft_text_operations.sql');
+    expect((await health(database)).status).toBe(200);
+    database.exec(readFileSync(join(repositoryRoot, 'migrations/0046_trash_restore.sql'), 'utf8'));
+    expect((await health(database)).status).toBe(200);
+    database.exec('DROP TRIGGER workspace_email_states_trash_update');
+    expect((await health(database)).status).toBe(503);
+  });
+
   test('checks the configured shared registry and reports the read-only preview scope', async () => {
     using database = new Database(':memory:');
     using registry = new Database(':memory:');
