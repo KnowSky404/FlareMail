@@ -22,7 +22,8 @@
   let busy = $state(false);
   let applying = $state(false);
   let error = $state('');
-  let invalidCache = $state(false);
+  let invalidCache = $state<'refreshing' | 'regenerate' | null>(null);
+  let applyFailed = $state(false);
   let appliedCategory = $state<MailInboxCategory | null>(null);
   const applied = $derived(appliedCategory !== null && message.inboxCategoryOverride === appliedCategory);
   let sync: WorkspaceSyncController | undefined;
@@ -35,7 +36,7 @@
     requestIdentity;
     untrack(() => {
       requestSequence++; controller.abort();
-      busy = false; result = null; error = ''; invalidCache = false; appliedCategory = null;
+      busy = false; result = null; error = ''; invalidCache = null; applyFailed = false; appliedCategory = null;
       expanded = null; selectedView = 'summary'; confirmation = null; void load();
     });
   });
@@ -43,7 +44,7 @@
   const inactive = $derived(result?.status === 'disabled' || result?.status === 'unconfigured');
   const open = $derived(expanded ?? !inactive);
   const analysis = $derived(result?.analysis);
-  const canTranslate = $derived(invalidCache || result?.status === 'empty' || result?.status === 'ready' || result?.status === 'processing');
+  const canTranslate = $derived(invalidCache !== null || result?.status === 'empty' || result?.status === 'ready' || result?.status === 'processing');
   const views = $derived<View[]>([
     'summary', ...(analysis ? ['category' as const] : []), ...(canTranslate ? ['translation' as const] : [])
   ]);
@@ -79,6 +80,18 @@
     focusToggle();
   }
 
+  function invalidateCache() {
+    // An invalid read cannot tell us whether a previously observed refresh finished.
+    invalidCache = result?.refreshing || invalidCache === 'refreshing' ? 'refreshing' : 'regenerate';
+    result = null;
+    appliedCategory = null;
+    if (selectedView === 'category') selectedView = 'summary';
+    const focus = document.activeElement;
+    if (focus && (focus.id === `${panelId}-tab-category` || document.getElementById(`${panelId}-category`)?.contains(focus))) {
+      toggleButton?.focus();
+    }
+  }
+
   const errorHints = {
     AI_PROVIDER_AUTH: 'ai.providerAuth', AI_PROVIDER_FORBIDDEN: 'ai.providerForbidden',
     AI_PROVIDER_MODEL_NOT_FOUND: 'ai.providerModel', AI_PROVIDER_NOT_FOUND: 'ai.providerEndpoint',
@@ -88,7 +101,7 @@
   } as const;
   async function load(analyze = false, regenerate = false) {
     if (busy) return;
-    busy = true; error = '';
+    busy = true; error = ''; applyFailed = false;
     const sequence = ++requestSequence;
     controller = new AbortController();
     try {
@@ -97,25 +110,29 @@
       });
       if (sequence === requestSequence) {
         result = response;
-        invalidCache = false;
+        invalidCache = null;
         if (response.appliedCategory) sync?.publish({ type: 'mailbox-refresh', id: message.id });
       }
     } catch (cause) {
       if (sequence === requestSequence && !controller.signal.aborted) {
         const code = cause instanceof ClientApiError ? cause.code : 'NETWORK_FAILURE';
-        if (code === 'AI_CACHE_INVALID') invalidCache = true;
-        const hint = errorHints[code as keyof typeof errorHints];
-        error = t('ai.error', { code }) + (hint ? ` ${t(hint)}` : '');
+        if (cause instanceof ClientApiError && cause.status === 409 && code === 'AI_CACHE_INVALID') {
+          invalidateCache();
+          error = t('ai.invalidCache', { code });
+        } else {
+          const hint = errorHints[code as keyof typeof errorHints];
+          error = t(analysis ? 'ai.previousResult' : 'ai.error', { code }) + (hint ? ` ${t(hint)}` : '');
+        }
       }
     } finally { if (sequence === requestSequence) busy = false; }
   }
-  function toggle() { expanded = !open; if (expanded && !result) void load(); }
+  function toggle() { expanded = !open; if (expanded && !result && !invalidCache) void load(); }
   async function apply() {
     const category = analysis?.suggestion?.category;
-    if (!category || category === currentCategory || !onApplyCategory || applying || message.inboxCategoryOverride) return;
-    applying = true; error = '';
+    if (!category || category === currentCategory || !onApplyCategory || busy || applying || message.inboxCategoryOverride) return;
+    applying = true; applyFailed = false;
     try { await onApplyCategory(message, category); appliedCategory = category; }
-    catch { error = t('ai.applyFailed'); }
+    catch { applyFailed = true; }
     finally { applying = false; }
   }
 </script>
@@ -140,7 +157,7 @@
           {/snippet}
         </Tooltip>
         {#if generation}
-          <Button variant="ghost" size="sm" class="ai-generate" disabled={busy || applying || result?.refreshing} onclick={(event) => {
+          <Button variant="ghost" size="sm" class="ai-generate" disabled={busy || applying || result?.refreshing || invalidCache === 'refreshing'} onclick={(event) => {
             (event.currentTarget as HTMLButtonElement).focus();
             confirmation = generation;
           }}>
@@ -153,15 +170,17 @@
   </header>
   <div id={panelId} class="ai-content" hidden={!open}>
     {#if view !== 'translation'}
-      {#if error}<p role="alert" class="text-xs text-[var(--fm-danger)]">{error}</p>{/if}
+      {#if error || applyFailed}
+        <p role="alert" class="text-xs text-[var(--fm-danger)]">{error} {applyFailed ? t('ai.applyFailed') : ''}</p>
+      {/if}
       {#if busy}
         <p role="status" class="ai-status"><LoaderCircle class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />{t('ai.loading')}</p>
       {/if}
       {#if open && (result?.status === 'disabled' || result?.status === 'unconfigured' || result?.status === 'unsupported')}
         <p role="status" class="ai-status">{t(`ai.${result.status}`)}</p>
-      {:else if !busy && (result?.status === 'processing' || result?.refreshing || error)}
+      {:else if !busy && (result?.status === 'processing' || result?.refreshing || error || applyFailed)}
         <div class="flex flex-wrap items-center gap-2">
-          {#if result?.status === 'processing' || result?.refreshing}<p role="status" class="ai-status">{t('ai.processing')}</p>{/if}
+          {#if !error && (result?.status === 'processing' || result?.refreshing)}<p role="status" class="ai-status">{t('ai.processing')}</p>{/if}
           <Button variant="secondary" size="sm" disabled={applying} onclick={() => { void load(); focusToggle(); }}>{t('ai.refresh')}</Button>
         </div>
       {/if}
