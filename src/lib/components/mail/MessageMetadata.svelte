@@ -134,5 +134,7 @@
   :global(.message-info-menu .fm-menu-trigger:hover) { background: var(--fm-surface-hover); color: var(--fm-text); }
   :global(.message-info-menu [role='dialog']) { width: min(26rem, calc(100vw - 2rem)); }
   .message-info-panel { overflow-wrap: anywhere; }
+  /* Long header names must leave room for the value at large text sizes. */
+  .message-info-panel dl { grid-template-columns: fit-content(40%) minmax(0, 1fr); }
   @media (max-width: 900px) { :global(.message-info-menu .fm-menu-trigger) { width: 44px; height: 44px; } }
 </style>
