@@ -153,6 +153,16 @@ describe('/api/readiness', () => {
     expect((await health(database)).status).toBe(503);
   });
 
+  test('requires durable send claims and identity generation on 51', async () => {
+    for (const part of ['TABLE workspace_confirmed_sends','TABLE workspace_send_clock','TRIGGER confirmed_addresses_update']) {
+      using database = new Database(':memory:');
+      applyMigrations(database,'0051_confirmed_send.sql');
+      expect((await health(database)).status).toBe(200);
+      database.exec('DROP '+part);
+      expect((await health(database)).status).toBe(503);
+    }
+  });
+
   test('requires both create and attachment storage on 50', async () => {
     for (const table of ['workspace_draft_create_operations','workspace_draft_file_operations']) {
       using database = new Database(':memory:');

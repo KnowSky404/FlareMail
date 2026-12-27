@@ -32,7 +32,7 @@ export const actor = `WITH actor AS (
   JOIN workspace_sessions s ON s.user_id=u.id JOIN workspace_organization_clock c ON c.singleton=1
   WHERE o.singleton=1 AND u.id=? AND s.id=? AND s.token_hash=? AND s.auth_method=? AND s.principal_id IS ?
     AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')
-    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (47,48,49,50)))`;
+    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (47,48,49,50,51)))`;
 export const auth = (a: Actor) => [a.userId,a.id,a.tokenHash,a.authMethod ?? 'local',a.principalId ?? null];
 const raw = (t: CollectionTarget) => t.entityKind === 'inbound' ? t.id.slice(6) : t.id;
 const kind = (t: CollectionTarget) => t.entityKind === 'message' ? 'workspace' : t.entityKind;

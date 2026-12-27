@@ -1,3 +1,7 @@
+import { confirmSend, preflightSend, lookupSend, sendDigest } from './confirmed-send';
+import { retryWorkspaceMessageDelivery, sendWorkspaceMessage } from './outbound';
+import { FakeOutboundGateway, OutboundGatewayError } from '$lib/server/outbound/gateway';
+import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { uploadDraftAttachment, updateDraftAttachmentName, draftAttachmentSnapshot } from './attachment';
 import { changeFile, fileFrame, lookupFile } from './draft-files';
 import type { CollectionTarget } from '$lib/server/db/collection-detail';
@@ -497,7 +501,8 @@ describe('narrow draft text operations', () => {
     expect(calls).toBe(1);
     await expect(lookup(big)).rejects.toMatchObject({ status: 404 });
     expect(bucket.objects.size).toBe(1);
-    expect(database.query('SELECT state FROM mail_body_objects').get()).toEqual({ state: 'delete_pending' });
+    expect(database.query('SELECT state,entity_type FROM mail_body_objects WHERE delete_after IS NOT NULL').get())
+          .toEqual({ state: 'delete_pending',entity_type: 'draft' });
     expect(database.query('SELECT subject FROM workspace_drafts').get()).toEqual({ subject: 'before' });
   });
 
@@ -1172,7 +1177,7 @@ describe('draft composition v1', () => {
         if (faults.stage==='digest') value[0]^=1;
         if (faults.stage==='short') value=value.slice(1);
         if (faults.stage==='long') value=new Uint8Array(value.length+1);
-        return { ...object(key),body: new Response(value).body };
+        return { ...object(key),body: new Response(value).body,arrayBuffer: async () => value.buffer };
       },
       async delete() { faults.deletes++; }
     });
@@ -1408,5 +1413,255 @@ describe('draft composition v1', () => {
     await submit(await command());
     expect(database.query('SELECT count(*) n FROM workspace_draft_file_operations').get()).toEqual({ n: 1009 });
     expect(counts()).toMatchObject({ ready: 2 });
+  });
+
+  async function sendSetup(withFile = true,withBody = false) {
+    const state = fileSetup();
+    const { database,DB,session,editor } = state;
+    const env: CloudflareEnv = Object.assign(state.env as CloudflareEnv,{
+      APP_ENV: 'test',ALLOW_FAKE_SERVICES: 'true',OUTBOUND_PROVIDER: 'fake'
+    });
+    const actor = { ...session,...a };
+    database.exec(`UPDATE workspace_schema_metadata SET schema_version=51;
+      DELETE FROM workspace_messages;
+      UPDATE mail_domains SET resend_status='verified',resend_sending_status='enabled',
+        resend_checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minute');
+      UPDATE mail_addresses SET signature='-- Ada' WHERE id='ada';
+      UPDATE workspace_drafts SET cc_json='[{"name":"","email":"copy@example.test"}]',
+        in_reply_to='<parent@example.test>',"references"='<root@example.test> <parent@example.test>'`);
+    if (withFile) await state.submit(await state.command());
+    if (withBody) database.query('UPDATE workspace_drafts SET body=?').run('x'.repeat(280000));
+    const current = await editor();
+    const operationId = 'confirmed-v1.'+crypto.randomUUID();
+    const pins = { ownerUserId: a.userId,target,operationId,revision: current.revision,expectedUpdatedAt: current.updatedAt,
+      bodyRevision: current.bodyRevision,attachmentRevision: current.attachmentRevision,
+      attachmentIds: current.attachments.map(f => f.id),bcc: [addr('hidden@example.test','Secret')] };
+    const preflight = (patch = {}) => preflightSend(env,actor,bytes({ ...pins,...patch }));
+    const preview = await preflight();
+    const input = { ...pins,previewSha256: preview.previewSha256,confirm: true };
+    const gateway = new FakeOutboundGateway();
+    const confirm = (patch = {},g = gateway) => confirmSend(env,actor,bytes({ ...input,...patch }),g);
+    const receipt = (sum = hash(bytes(input))) => lookupSend(DB as unknown as D1Database,a,
+      new URLSearchParams({ entityKind: 'draft',folder: 'drafts',id: target.id }),
+      new Headers({ 'x-composition-operation-id': operationId,'x-composition-request-sha256': sum }));
+    const count = () => database.query(`SELECT (SELECT count(*) FROM workspace_confirmed_sends) AS claims,
+      (SELECT count(*) FROM workspace_messages) AS sent,(SELECT count(*) FROM workspace_drafts) AS drafts,
+      (SELECT count(*) FROM workspace_delivery_attempts) AS attempts`).get();
+    return { ...state,env,actor,preview,input,pins,gateway,confirm,preflight,receipt,count };
+  }
+
+  test('confirmed send freezes complete roles, final signature and ordered verified bytes once', async () => {
+    const { preview,input,gateway,confirm,receipt,count,database } = await sendSetup();
+    expect(preview).toMatchObject({ text: 'Original\n\n-- Ada',bccCount: 1,replyTo: [addr('team@example.test','Team')] });
+    expect(JSON.stringify(preview)).not.toMatch(/hidden|Secret|synthetic|outbound\//);
+    expect(preview.previewSha256).toBe(sendDigest(preview,input.bcc));
+    await expect(receipt()).rejects.toMatchObject({ code: 'SEND_UNCONFIRMED' });
+    const result = await confirm();
+    expect(result).toMatchObject({ outcome: 'accepted',simulation: true,messageId: 'same',retryAllowed: false });
+    expect(await confirm()).toEqual(result);
+    expect(await receipt()).toEqual(result);
+    expect(JSON.stringify(result)).not.toMatch(/@|Original|hidden|Secret|synthetic|provider/i);
+    expect(count()).toEqual({ claims: 1,sent: 1,drafts: 0,attempts: 1 });
+    expect(gateway.sent).toHaveLength(1);
+    expect(gateway.sent[0]).toMatchObject({ from: 'Ada <ada@example.test>',text: preview.text,
+      to: ['Friend <friend@example.test>'],cc: ['copy@example.test'],bcc: ['Secret <hidden@example.test>'],
+      replyTo: ['Team <team@example.test>'],headers: { 'Message-ID': preview.messageId,
+        'In-Reply-To': '<parent@example.test>',References: preview.references } });
+    expect(gateway.sent[0].attachments![0].bytes).toEqual(binary);
+    expect(database.query('SELECT relation_type FROM workspace_attachments').get()).toEqual({ relation_type: 'message' });
+    expect(database.query('SELECT reply_to_json,body FROM workspace_messages').get()).toEqual({
+      reply_to_json: JSON.stringify(preview.replyTo),body: preview.text });
+  });
+
+  test('confirmed send rejects client overrides, malformed, opaque, stale and non-fake submissions', async () => {
+    const { actor,env,input,count,confirm,preflight,gateway,database } = await sendSetup();
+    for (const patch of [{ body: 'substitute' },{ confirm: false },{ bcc: [] },{ bcc: [addr('another@example.test')] },
+      { ownerUserId: 'other' },{ target: sent },{ target: { ...target,domainId: 'wrong' } },
+      { target: { ...target,addressId: 'team' } },{ attachmentIds: [] },{ attachmentRevision: 9 },
+      { bodyRevision: 'other' },{ expectedUpdatedAt: 'old' },{ revision: 'a'.repeat(64) },{ previewSha256: 'b'.repeat(64) }]) {
+      await expect(confirm(patch)).rejects.toThrow();
+    }
+    await expect(confirmSend(env,actor,bytes('{"confirm":true,'+JSON.stringify(input).slice(1)),gateway)).rejects.toThrow();
+    for (const change of [{ APP_ENV: 'production' },{ OUTBOUND_PROVIDER: 'resend' },{ ALLOW_FAKE_SERVICES: 'false' }]) {
+      await expect(confirmSend({ ...env,...change } as CloudflareEnv,actor,bytes(input),gateway))
+        .rejects.toMatchObject({ code: 'SEND_UNAVAILABLE' });
+    }
+    await expect(preflight({ bcc: [] })).rejects.toThrow();
+    database.exec("UPDATE workspace_drafts SET bcc_json='[broken'");
+    await expect(preflight({ revision: (await selectComposition(env,a,bytes({ ownerUserId: a.userId,target }))).revision })).rejects.toThrow();
+    expect(count()).toEqual({ claims: 0,sent: 0,drafts: 1,attempts: 0 });
+    expect(gateway.sent).toHaveLength(0);
+  });
+
+  test('confirmed send only allows the original winning executor, even during a lost provider response', async () => {
+    const { input,confirm,receipt,gateway,count,env,actor,database } = await sendSetup(false);
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered=resolve; });
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release=resolve; });
+    const original = gateway.send.bind(gateway);
+    gateway.send = async payload => {
+      const accepted = await original(payload);
+      entered();
+      await wait;
+      return accepted;
+    };
+    const first = confirm();
+    await started;
+    expect((await confirm()).outcome).toBe('unknown');
+    expect((await receipt()).outcome).toBe('unknown');
+    await expect(confirm({ previewSha256: 'a'.repeat(64) })).rejects.toMatchObject({ status: 409 });
+    await expect(confirm({ operationId: 'confirmed-v1.'+crypto.randomUUID() })).rejects.toThrow();
+    await expect(confirmSend(env,actor,bytes(' '+JSON.stringify(input)),gateway)).rejects.toMatchObject({ status: 409 });
+    await expect(receipt('a'.repeat(64))).rejects.toMatchObject({ status: 409 });
+    await expect(sendWorkspaceMessage(env,actor,{ toEmail: 'x@example.test',body: 'changed',subject: 'new' },
+      { requestId: input.operationId,gateway })).rejects.toMatchObject({ status: 409 });
+    await expect(sendWorkspaceMessage(env,actor,{ draftId: 'same',toEmail: 'x@example.test',body: 'changed',subject: 'new' },
+      { requestId: 'other',gateway })).rejects.toMatchObject({ code: 'DRAFT_NOT_FOUND' });
+    await expect(retryWorkspaceMessageDelivery(env,actor,'same',{ gateway })).rejects.toMatchObject({ reason: 'confirmed_send' });
+    release();
+    expect(await first).toMatchObject({ outcome: 'accepted' });
+    expect(count()).toEqual({ claims: 1,sent: 1,drafts: 0,attempts: 1 });
+    database.exec("DELETE FROM workspace_messages; UPDATE workspace_confirmed_sends SET claimed_at='2001-01-01'");
+    expect(() => database.exec("INSERT INTO workspace_drafts(id,user_id) VALUES('same','user-1')")).toThrow();
+    expect((await confirm()).outcome).toBe('accepted');
+    expect(gateway.sent).toHaveLength(1);
+  });
+
+  test('confirmed send races another key and a concurrent identical intent at the D1 boundary', async () => {
+    for (const same of [true,false]) {
+      const { confirm,preflight,gateway,count } = await sendSetup();
+      const operationId = 'confirmed-v1.'+crypto.randomUUID();
+      const { previewSha256 } = await preflight({ operationId });
+      const results = await Promise.allSettled([confirm(),confirm(same?{}:{ operationId,previewSha256 })]);
+      expect(results.filter(r => r.status==='fulfilled')).toHaveLength(same?2:1);
+      expect(count()).toEqual({ claims: 1,sent: 1,drafts: 0,attempts: 1 });
+      expect(gateway.sent).toHaveLength(1);
+    }
+  });
+
+  test('confirmed send rejects same-time ABA, role, session, health, identity and current file races inside claim', async () => {
+    for (const sql of ["UPDATE workspace_drafts SET body='changed';UPDATE workspace_drafts SET body='Original'",
+      "UPDATE workspace_drafts SET deleted_at='now'","UPDATE workspace_drafts SET bcc_json='[]'",
+      "UPDATE workspace_drafts SET in_reply_to=NULL","UPDATE workspace_owner SET user_id='other'",
+      "UPDATE workspace_sessions SET revoked_at='now'","UPDATE workspace_sessions SET token_hash='other'",
+      "UPDATE mail_addresses SET signature='changed'","UPDATE mail_addresses SET receive_enabled=0 WHERE id='team'",
+      "UPDATE mail_domains SET enabled=0;UPDATE mail_domains SET enabled=1","UPDATE mail_domains SET resend_status='stale'",
+      "UPDATE workspace_attachments SET filename='renamed.txt'","UPDATE workspace_attachments SET state='delete_pending'"]) {
+      const { database,DB,confirm,count,gateway } = await sendSetup();
+      DB.beforeBatch = () => database.exec(sql);
+      await expect(confirm()).rejects.toThrow();
+      expect(gateway.sent).toHaveLength(0);
+      expect(count()).toEqual({ claims: 0,sent: 0,drafts: 1,attempts: 0 });
+    }
+  });
+
+  test('confirmed send verifies attachment GET and stops after claim if the object, sender or session changes', async () => {
+    for (const stage of ['digest','metadata','version','short','long','read']) {
+      const { faults,confirm,count,gateway } = await sendSetup();
+      faults.stage = stage;
+      await expect(confirm()).rejects.toThrow();
+      expect(gateway.sent).toHaveLength(0);
+      expect(count()).toMatchObject({ claims: 0,drafts: 1 });
+    }
+    for (const stage of ['version','alias','body','revoke']) {
+      const { faults,DB,database,confirm,gateway } = await sendSetup();
+      DB.afterCommit = () => {
+        DB.afterCommit=undefined;
+        if (stage==='alias') database.exec("UPDATE mail_addresses SET receive_enabled=0 WHERE id='team'");
+        if (stage==='version') faults.stage='version';
+        if (stage==='body') database.exec("UPDATE workspace_messages SET body='changed'");
+        if (stage==='revoke') database.exec("UPDATE workspace_sessions SET revoked_at='now'");
+      };
+      if (stage==='revoke') await expect(confirm()).rejects.toThrow();
+      else expect((await confirm()).outcome).toBe('stopped');
+      expect(database.query('SELECT outcome FROM workspace_confirmed_sends').get()).toEqual({ outcome: 'stopped' });
+      expect(gateway.sent).toHaveLength(0);
+    }
+  });
+
+  test('confirmed send keeps active staged bytes after lost D1 acknowledgements and never compensates', async () => {
+    for (const step of ['rollback','claim','accept','receipt','put','expired']) {
+      const { database,DB,confirm,receipt,faults,gateway,count,bucket } = await sendSetup(false,true);
+      let batches = 0;
+      DB.afterCommit = () => {
+        batches++;
+        if ((step==='claim' && batches===1) || (step==='accept' && batches===2)) throw Error('lost ack');
+      };
+      if (step==='put') faults.stage='put';
+      if (step==='expired') DB.beforeBatch = () => database.exec("UPDATE mail_body_objects SET delete_after='2001-01-01'");
+      if (step==='rollback') database.exec(`CREATE TRIGGER fail_attempt BEFORE INSERT ON workspace_delivery_attempts
+        BEGIN SELECT RAISE(ABORT,'abort'); END`);
+      if (step==='receipt') database.exec(`CREATE TRIGGER fail_acceptance BEFORE INSERT ON workspace_outbound_receipts
+        BEGIN SELECT RAISE(ABORT,'abort'); END`);
+      if (step==='rollback' || step==='put' || step==='expired') {
+        await expect(confirm()).rejects.toThrow();
+        await expect(receipt()).rejects.toMatchObject({ code: 'SEND_UNCONFIRMED' });
+        expect(count()).toEqual({ claims: 0,sent: 0,drafts: 1,attempts: 0 });
+        expect(database.query('SELECT state,entity_type FROM mail_body_objects WHERE delete_after IS NOT NULL').get())
+          .toEqual({ state: 'delete_pending',entity_type: 'draft' });
+      } else {
+        const outcome = step==='accept'?'accepted':'unknown';
+        expect((await confirm()).outcome).toBe(outcome);
+        expect((await confirm()).outcome).toBe(outcome);
+        expect((await receipt()).outcome).toBe(outcome);
+        const row = database.query(`SELECT r2_key FROM mail_body_objects b JOIN workspace_messages m
+          ON b.id=m.body_object_id WHERE b.state='active' AND b.entity_type='workspace_message'`).get() as { r2_key: string };
+        expect(bucket.values.get(row.r2_key)?.length).toBeGreaterThan(280000);
+        expect(count()).toEqual({ claims: 1,sent: 1,drafts: 0,attempts: 1 });
+      }
+      expect(faults.deletes).toBe(0);
+      expect(gateway.sent).toHaveLength(step==='receipt' || step==='accept'?1:0);
+    }
+  });
+
+  test('confirmed send never exposes provider text or retries unknown or rejected submissions', async () => {
+    for (const kind of ['timeout','network_unknown','client_error','invalid_response'] as const) {
+      const { confirm,receipt,actor,env } = await sendSetup(false);
+      const gateway = new FakeOutboundGateway({ error: new OutboundGatewayError(kind,'Secret hidden@example.test',
+        { remoteStatus: 422,retryable: false }) });
+      const result = await confirm({},gateway);
+      expect(result.outcome).toBe(kind==='client_error'?'rejected':'unknown');
+      expect(await receipt()).toEqual(result);
+      expect(JSON.stringify(result)).not.toMatch(/Secret|hidden/);
+      expect(await confirm({},gateway)).toEqual(result);
+      await expect(retryWorkspaceMessageDelivery(env,actor,'same',{ gateway })).rejects.toMatchObject({ reason: 'confirmed_send' });
+      expect(gateway.sent).toHaveLength(1);
+    }
+  });
+
+  test('confirmed send uses the native UTF-8 digest vector without NFC, JSON or CRLF changes', () => {
+    const operationId = 'confirmed-v1.12345678-1234-4abc-8def-123456789abc';
+    const result = sendDigest({ ownerUserId: 'owner',operationId,id: 'd1',addressId: 'a1',domainId: 'zone',
+      revision: 'a'.repeat(64),identityRevision: 'b'.repeat(64),from: addr('ada@example.test','Ada'),
+      to: [addr('to@example.test','李🙂')],cc: [],replyTo: [addr('team@example.test','Team')],
+      subject: 'A/B',text: 'e\u0301\r\n内容\n\n署名',messageId: '<'+operationId+'@example.test>',inReplyTo: null,references: null,
+      attachments: [{ id: 'f1',filename: '附件.bin',contentType: 'application/octet-stream',size: 2,
+        sha256: hash(new Uint8Array([0,255])) }] },[addr('hidden@example.test')]);
+    expect(result).toBe('787e617c9f97fc720ab9f519fa9a36f6bce363913ceda5356fa310e4859312e3');
+  });
+
+  test('confirmed send and a legacy draft send cannot both submit the same draft', async () => {
+    const { confirm,gateway,actor,env,count } = await sendSetup(false);
+    const legacy = new FakeOutboundGateway();
+    const pair = await Promise.allSettled([confirm(),sendWorkspaceMessage(env,actor,
+      { draftId: target.id,subject: 'Legacy',body: 'Original',toEmail: 'friend@example.test' },
+      { gateway: legacy,requestId: 'old-web' })]);
+    expect(pair.filter(v => v.status==='fulfilled')).toHaveLength(1);
+    expect(gateway.sent.length+legacy.sent.length).toBe(1);
+    expect(count()).toMatchObject({ drafts: 0,sent: 1,attempts: 1 });
+  });
+
+  test('confirmed send rejects missing provider acknowledgement and same-time identity ABA', async () => {
+    const { confirm,database,gateway,receipt } = await sendSetup(false);
+    database.exec("UPDATE mail_addresses SET signature='changed' WHERE id='ada';UPDATE mail_addresses SET signature='-- Ada' WHERE id='ada'");
+    await expect(confirm()).rejects.toMatchObject({ status: 409 });
+    expect(gateway.sent).toHaveLength(0);
+    await expect(receipt()).rejects.toMatchObject({ status: 404 });
+    const current = await sendSetup(false);
+    const fake = new FakeOutboundGateway({ result: { status: 'submitted',remoteStatus: 202,providerMessageId: '' } });
+    expect((await current.confirm({},fake)).outcome).toBe('unknown');
+    expect((await current.receipt()).outcome).toBe('unknown');
+    expect(fake.sent).toHaveLength(1);
   });
 });

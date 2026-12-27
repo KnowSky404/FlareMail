@@ -2589,3 +2589,70 @@ test('exports verified binary files only from current Sent on the local Worker',
       { sql: 'DELETE FROM workspace_drafts WHERE id=?',params: [id] });
   }
 });
+
+test('confirms one frozen draft through a fake-only local Worker and reconciles by digest', async ({ page,baseURL },info) => {
+  test.skip(info.project.name!=='desktop','Isolated confirmed send contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const config = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+  expect(config.vars).toMatchObject({ APP_ENV: 'development',ALLOW_FAKE_SERVICES: 'true',OUTBOUND_PROVIDER: 'demo' });
+  const { request } = page;
+  const base = '/api/workspace/composition/v1',endpoint = base+'/send';
+  const post = (path: string,data: unknown) => request.post(path,{ headers: { origin,'content-type': 'application/json' },
+    data: typeof data==='string'?data:JSON.stringify(data) });
+  expect((await post(endpoint,{})).status()).toBe(401);
+  expect((await post(endpoint+'/preflight',{})).status()).toBe(401);
+  expect((await request.get(endpoint)).status()).toBe(401);
+  await login(page);
+  const { ownerUserId,senders } = (await (await request.get(base+'/create/senders')).json()).data;
+  const from = senders.find((s: { addressId: string }) => s.addressId===primaryAddressId);
+  const bcc = [{ name: '',email: 'private@example.test' }];
+  const created = await post(base+'/create',{ ownerUserId,from,operationId: Math.floor(Date.now()/1000)+'.'+crypto.randomUUID(),
+    subject: 'Frozen',body: '本地合成🙂'.repeat(22000),to: [{ name: '',email: 'friend@example.test' }],cc: [],bcc });
+  expect(created.status()).toBe(200);
+  const { id } = (await created.json()).data.operation;
+  const target = { id,entityKind: 'draft',folder: 'drafts',addressId: from.addressId,domainId: from.domainId };
+  const select = async () => (await (await post(base+'/selection',{ ownerUserId,target })).json()).data;
+  const before = await select();
+  const payload = Buffer.from([0,1,255,42]);
+  const sum = (data: Buffer|string) => createHash('sha256').update(data).digest('hex');
+  const meta = Buffer.from(JSON.stringify({ ownerUserId,target,revision: before.revision,expectedUpdatedAt: before.updatedAt,
+    attachmentRevision: 0,bodyRevision: before.bodyRevision,attachments: [],operationId: Math.floor(Date.now()/1000)+'.'+crypto.randomUUID(),
+    change: { action: 'add',filename: 'file.bin',contentType: 'application/octet-stream',size: payload.length,sha256: sum(payload) } }));
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32BE(meta.length);
+  const add = await request.post(base+'/attachments',{ headers: { origin,'content-type': 'application/octet-stream' },
+    data: Buffer.concat([prefix,meta,payload]) });
+  expect(add.status(),await add.text()).toBe(200);
+  const { revision,updatedAt,bodyRevision,attachmentRevision,attachments } = await select();
+  const operationId = 'confirmed-v1.'+crypto.randomUUID();
+  const pins = { ownerUserId,target,operationId,revision,expectedUpdatedAt: updatedAt,bodyRevision,attachmentRevision,
+    attachmentIds: [attachments[0].id],bcc };
+  expect((await post(endpoint+'/preflight',{ ...pins,bcc: [] })).status()).toBe(409);
+  const pre = await post(endpoint+'/preflight',pins);
+  expect(pre.status(),pre.status()===200?'':await pre.text()).toBe(200);
+  expect(await pre.text()).not.toContain('private@example.test');
+  const { preview } = (await pre.json()).data;
+  expect(preview).toMatchObject({ simulation: true,bccCount: 1,attachments: [{ sha256: sum(payload) }] });
+  const raw = JSON.stringify({ ...pins,confirm: true,previewSha256: preview.previewSha256 });
+  const get = () => request.get(endpoint+'?entityKind=draft&folder=drafts&id='+id,
+    { headers: { 'x-composition-operation-id': operationId,'x-composition-request-sha256': sum(raw) } });
+  expect((await get()).status()).toBe(404);
+  expect((await request.post(endpoint,{ headers: { origin: 'https://foreign.invalid' },data: {} })).status()).toBe(403);
+  const pair = await Promise.all([post(endpoint,raw),post(endpoint,raw)]);
+  for (const response of pair) {
+    expect(response.status(),await response.text()).toBe(200);
+    expect(await response.text()).not.toMatch(/@|file\.bin|provider|synthetic|Frozen/u);
+  }
+  const receipt = (await (await get()).json()).data.operation;
+  expect(receipt).toMatchObject({ outcome: 'accepted',simulation: true,messageId: id,requestSha256: sum(raw),retryAllowed: false });
+  expect((await (await post(endpoint,raw)).json()).data.operation).toEqual(receipt);
+  expect((await post(endpoint,raw+' ')).status()).toBe(409);
+  expect((await post('/api/workspace/messages/'+id+'/retry',{})).status()).toBe(409);
+  const db = await request.post('/cdn-cgi/local/explorer/api/d1/database/'+config.databaseId+'/raw',
+    { data: { batch: [{ sql: `SELECT count(*) FROM workspace_delivery_attempts a JOIN workspace_messages m ON m.id=a.message_id
+        JOIN mail_body_objects b ON b.id=m.body_object_id JOIN workspace_attachments f ON f.message_id=m.id
+        WHERE a.message_id=? AND a.provider='fake' AND a.status='submitted' AND b.state='active' AND f.relation_type='message'`,
+      params: [id] }] } });
+  expect((await db.json()).result[0].results.rows).toEqual([[1]]);
+});

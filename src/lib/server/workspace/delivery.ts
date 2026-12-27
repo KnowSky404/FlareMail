@@ -40,6 +40,7 @@ export type PersistedDeliveryRetryFailure = DeliveryRetryEligibilityCode
   | 'delivery_state_missing'
   | 'message_idempotency_key_missing'
   | 'message_idempotency_key_mismatch'
+  | 'confirmed_send'
   | 'attempt_not_started';
 
 export class DeliveryNotRetryableError extends Error {
@@ -68,6 +69,9 @@ export interface PersistedDeliveryRetryInput {
  * invariants that a client cannot be trusted to provide.
  */
 export function assertPersistedDeliveryRetryable(input: PersistedDeliveryRetryInput) {
+  if (input.messageIdempotencyKey?.startsWith('flaremail:confirmed:') || input.idempotencyKey?.startsWith('flaremail:confirmed:')) {
+    throw new DeliveryNotRetryableError('confirmed_send','Confirmed sends are lookup-only.');
+  }
   if (!input.messageIdempotencyKey?.trim()) {
     throw new DeliveryNotRetryableError('message_idempotency_key_missing', 'The persisted message idempotency key is missing.');
   }

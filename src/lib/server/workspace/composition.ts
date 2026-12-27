@@ -32,7 +32,7 @@ export async function compositionScope(event: RequestEvent) {
   const env = getRequestEnv(event)!;
   if (event.request.method !== 'GET' && (event.url.search || event.request.headers.has('x-composition-operation-id')
     || event.request.headers.has('x-composition-request-sha256'))) invalid();
-  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49,50)").first()
+  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49,50,51)").first()
     || !await hasCompositionStorage(env.DB)) {
     throw new ApiError(503,'COMPOSITION_UNAVAILABLE','当前版本不支持此草稿操作。',undefined,undefined,false);
   }
@@ -114,7 +114,7 @@ export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionT
     const current = await compositionRow(env.DB,a,t);
     if (!current || JSON.stringify(current) !== JSON.stringify(row)) conflict();
   };
-  return { row,files,revision,recheck,recheckObjects };
+  return { row,files,revision,recheck,recheckObjects,observed };
 }
 
 export async function selectComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {

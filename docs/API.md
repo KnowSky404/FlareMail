@@ -666,7 +666,7 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
-## Create one plain-text draft (composition v1, schema 49 or 50)
+## Create one plain-text draft (composition v1, schemas 49–51)
 
 These three routes use the normal authenticated Owner session, the standard
 `{ok:true,data,requestId}` response and no query parameters. Writes require
@@ -743,7 +743,7 @@ resubmit, or mint a replacement operation to resolve uncertainty.
 
 ## Draft composition v1
 
-Use the normal authenticated Owner session on schemas 48–50. Base path
+Use the normal authenticated Owner session on schemas 48–51. Base path
 `/api/workspace/composition/v1`. Responses use the standard `data` envelope.
 Use same-origin protection and UTF-8 JSON except for binary attachment commands. No query keys on
 POST or PATCH. Unknown and duplicate keys, including nested duplicates,
@@ -843,7 +843,7 @@ replay or infer success from a mailbox refresh.
 
 ### Draft attachment operations
 
-Schema 50 only. Use the authenticated Owner session and existing same-origin
+Schemas 50 and 51 only. Use the authenticated Owner session and existing same-origin
 write protection. Select an active plain-text draft with `POST /selection`
 first. Preserve its exact target, revision, versions and ordered complete
 attachment records. Never infer an ID from a filename. Each command acts on
@@ -962,7 +962,7 @@ draft creation, mark-read, HTML loading, file download, upload or send.
   A missing, truncated or HTML-only body cannot be quoted. Recheck the
   selection after every interruption. Never treat preview as a send grant.
 
-### Save a confirmed Reply All or Forward preview (schema 49 or 50)
+### Save a confirmed Reply All or Forward preview (schemas 49–51)
 
 Use the existing selection and preview above. Only unarchived, active
 Inbox or Sent sources with an exact current managed identity qualify. Review
@@ -1051,6 +1051,129 @@ Never automatically replay, change operation IDs or fall back to ordinary
 creation. Reconcile and reselect before any later explicit field edits.
 Stale or unavailable evidence requires a new review. Saving does not send
 mail or mark the original as read.
+
+## Confirm one saved draft (simulation v1, schema 51)
+
+This opt-in contract exercises one local fake handoff. It cannot send external mail.
+Use the authenticated Owner cookie and same-origin write protections. The Worker
+requires explicit `APP_ENV=test` or `development`, enabled `ALLOW_FAKE_SERVICES`
+and `OUTBOUND_PROVIDER=fake` or `demo`. All other environments refuse the
+operation. Only the fake gateway is constructed. Never fall back to Web send,
+retry, MCP, another key or a copy. A Sent row is evidence of a claim only.
+
+### Selection and preflight
+
+Base path `/api/workspace/composition/v1`. Use `POST /selection` with the active
+draft target below. No credentials in URLs. POST bodies use strict UTF-8 JSON,
+no BOM, duplicate keys, extensions, query parameters, receipt headers or
+`Idempotency-Key`. Each send POST is limited to 32,768 bytes.
+
+`POST /send/preflight` is read only. Supply exactly these fields.
+
+| Field | Source |
+| --- | --- |
+| `ownerUserId`, `target` | Current selection. Target has exactly `entityKind:"draft"`, `folder:"drafts"`, `id`, `addressId`, `domainId`. |
+| `operationId` | Literal `confirmed-v1.` followed by a fresh lowercase UUIDv4, unique per review. Legacy send refuses this prefix. |
+| `revision`, `expectedUpdatedAt`, `bodyRevision`, `attachmentRevision` | Exact selection revision, updatedAt, bodyRevision (including null), attachmentRevision. |
+| `attachmentIds` | All selected attachment IDs in the returned order, including an empty array for none. |
+| `bcc` | Explicit ordered list of exact `{name,email}` pairs, including `[]` for none. If the list is unknown, require a deliberate replacement or clear via the draft PATCH and select again. |
+
+The server reconstructs the message from saved fields. At least one To, a
+nonblank subject and nonblank plain body are required. The existing composer
+trims subject and body and appends a nonempty trimmed signature after two LF
+characters. Display the **resulting** subject and text. Reject malformed or
+ambiguous legacy roles, an existing draft Message-ID, noncanonical reply
+chains, HTML, unavailable sender or reply alias, unverifiable or changing
+objects and pending uploads. At most 50 unique recipients across To/Cc/Bcc,
+4,096 UTF-8 bytes per serialized role, subject 998 bytes, final text 1 MiB
+and canonical body JSON 2 MiB. The sender must be explicitly enabled with a
+verified enabled domain and a successful check within 24 hours. Reply-To is
+empty or one currently enabled receiving alias with the exact stored name.
+Files are all ordinary ready non-inline draft attachments, at most 10,
+8 MiB each and 12 MiB total. Both phases verify version, byte count and SHA-256.
+
+Read `data.preview`. Require `version:1`, `simulation:true`, `entityKind:"draft"`,
+`folder:"drafts"` and exact flat `ownerUserId,operationId,id,addressId,domainId,revision`.
+Preserve `identityRevision` as opaque. Show `from` (one name/email pair), ordered
+`to,cc,replyTo` arrays, the local Bcc list after checking `bccCount`, `subject,text`,
+RFC `messageId`, nullable `inReplyTo,references`, and every ordered attachment
+`{id,filename,contentType,size,sha256}`. Never log previews, recipients, keys
+or bodies. Verify `previewSha256` locally. Discard the review on edits, identity
+or session changes. No background confirmation.
+
+### Digest and native test vector
+
+SHA-256 is lowercase hex. For each field concatenate its UTF-8 byte count as
+unsigned decimal ASCII, one ASCII colon and the exact bytes. Null is `-:`,
+empty is `0:`. No separators between fields, normalization or re-escaping.
+Encode each list as a framed decimal count then framed fields for each item.
+Recipient item order is name, email (canonical lowercase). Use the locally
+confirmed Bcc. The preview digest fields in order are
+
+```text
+flaremail-confirmed-fake-v1, ownerUserId, operationId, draft, id, drafts, addressId, domainId,
+revision, identityRevision, from.name, from.email, list(to), list(cc), list(bcc), list(replyTo),
+subject, text, messageId, inReplyTo, references,
+attachmentCount, [id, filename, contentType, decimalSize, sha256] per attachment
+```
+
+The following synthetic vector uses the exact command below, identityRevision
+of 64 lowercase b characters, From Ada / ada@example.test, To 李🙂 / to@example.test,
+no Cc, Reply-To Team / team@example.test, subject `A/B`, JSON string
+`"e\u0301\r\n内容\n\n署名"` as text, Message-ID
+`<confirmed-v1.12345678-1234-4abc-8def-123456789abc@example.test>`, both reply
+headers null, and one `f1` named `附件.bin` with MIME `application/octet-stream`
+and two octets 00 ff. Its SHA-256 is
+`06eb7d6a69ee19e5fbdf749018d3d2abfa04bcbd1365db312eb86dc7169389b8`.
+The following single line without a trailing newline has request SHA-256
+`c1219a41c8fd7fda8b757b71f3bff6e98e7c4e0abab779142a476891577dc63c`.
+
+```json
+{"ownerUserId":"owner","target":{"entityKind":"draft","id":"d1","folder":"drafts","addressId":"a1","domainId":"zone"},"operationId":"confirmed-v1.12345678-1234-4abc-8def-123456789abc","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expectedUpdatedAt":"2026-08-10T00:00:00.000Z","bodyRevision":null,"attachmentRevision":1,"attachmentIds":["f1"],"bcc":[{"name":"","email":"hidden@example.test"}],"confirm":true,"previewSha256":"787e617c9f97fc720ab9f519fa9a36f6bce363913ceda5356fa310e4859312e3"}
+```
+
+### Confirm once and reconcile
+
+After explicit approval, `POST /send` once, with the same fields plus
+`confirm:true` and `previewSha256`. No body override. Before dispatch keep
+the Owner, target, operation ID, preview digest and SHA-256 of the exact
+UTF-8 JSON request bytes in protected local state. Do not persist a replay
+payload. Even a whitespace change yields a different request digest.
+
+Only query `GET /send?entityKind=draft&folder=drafts&id=<draft-id>` with
+`X-Composition-Operation-Id` and `X-Composition-Request-SHA256`. No mutations,
+retry or delivery polling result inference. POST and GET return `data.operation`
+with `version:1,action:"send",simulation:true,entityKind:"draft",folder:"drafts"`,
+`ownerUserId,id,operationId,requestSha256,previewSha256,claimedAt,completedAt,outcome`,
+`retryAllowed:false` and `messageId` (local Sent ID, equal to the draft id).
+Times are UTC ISO strings, completedAt is null while unknown. Verify all pins.
+A receipt survives deletion of Sent and never authorizes another handoff.
+
+| Outcome | Meaning |
+| --- | --- |
+| `unknown` | Durable claim. Handoff may never have started or its result may be missing. Use GET only. |
+| `stopped` | Claim persisted, final authorization or object check failed before handoff. |
+| `rejected` | Explicit nonretryable fake rejection. |
+| `accepted` | Fake gateway acknowledged submission. No delivery evidence. |
+
+The original successful claimant alone may call the fake gateway. Identical
+duplicates return the current receipt, which may still be unknown. A key
+cannot claim a second draft. A different key cannot claim a consumed draft.
+The server rechecks actor, generation, identity, health and all file and body
+pins. Large final bodies first have cleanup-eligible draft reservations. Conditional
+R2 upload and readback must pass before activation. Only the D1 claim
+transaction changes ownership to the Sent entity. It persists the receipt, Sent copy, active body,
+attachment and label moves, draft consumption and first attempt together.
+A second D1 transaction records a known outcome and delivery state. A crash,
+lost acknowledgement, timeout or unrecognized response can leave an unknown
+claim indefinitely. D1 and R2 do not share a transaction. The fake gateway
+receives the already verified bytes after final storage and D1 rechecks.
+
+Handle 400/413/415 as invalid input, 401/403 as authorization errors, 409 as
+a conflict and 429 as rate limited. A missing receipt (404 SEND_UNCONFIRMED),
+503, network failure, ambiguous POST or unverifiable response proves no outcome.
+Use only the original lookup. Never infer success from Sent, absence from Drafts
+or an HTTP 200 alone. No TTL releases a claim.
 
 ## Draft text operations v1 (schema 45)
 
@@ -1205,7 +1328,7 @@ fresh integrity check.
 
 ## Single-file binary export v4
 
-Use this opt-in read only on schemas 47–50 with the current authenticated
+Use this opt-in read only on schemas 47–51 with the current authenticated
 Owner session. Start from one explicitly selected attachment of a current
 unarchived message. Construct the URL on the configured mailbox origin.
 Never follow a supplied download URL, redirect to another origin, or retry
@@ -1533,7 +1656,7 @@ never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 ### Typed organization v1
 
 Use the existing authenticated Owner session, JSON responses under `data`, and
-the normal same-origin write protections. All routes require schemas 47–50 and
+the normal same-origin write protections. All routes require schemas 47–51 and
 reject URL parameters. Both POST requests take UTF-8 JSON of at most 32 KiB
 with exactly the keys specified below. Duplicate keys, unknown fields, implicit
 selections and fallback to older mutations are forbidden.
@@ -1612,7 +1735,7 @@ reauthentication. Older schemas return 503 for this opt-in feature.
 ### Verified collection details v1
 
 Use these two opt-in GET endpoints with an active Owner session. They are
-available on schemas 46–50 with the separately approved server-only
+available on schemas 46–51 with the separately approved server-only
 `SEARCH_PROOF_SIGNING_KEY`. They derive a collection-specific session key
 with HMAC-SHA256 and separate purposes for cursors, revisions and selections.
 Search proofs and ordinary mailbox cursors cannot be interchanged with them.
@@ -1841,7 +1964,7 @@ maintenance command does not perform remote destructive trash cleanup.
 ### Typed single-item Trash restore v1
 
 Use only `/api/workspace/trash/restore/v1` with a current Owner mailbox session and
-schema 46 through 50. This opt-in contract never falls back to ID-only Web operations.
+schema 46 through 51. This opt-in contract never falls back to ID-only Web operations.
 Responses below describe the normal `data` envelope. No R2, send, purge, read
 flag change or release from quarantine is part of this contract.
 
