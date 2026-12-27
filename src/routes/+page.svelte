@@ -5054,10 +5054,30 @@
     width: 13rem;
   }
 
-  /* Leave room for the reader's bottom actions, including in narrow split panes. */
-  @media (min-height: 481px) {
-    .fm-app-shell:has(.mail-detail-panel :global(.message-reply-actions)) :global(.toast-region:not(.above-actions)) {
-      bottom: calc(72px + env(safe-area-inset-bottom));
+  /* Reserve the notice's actual height instead of covering the focused
+     attachment or guessing the height of a wrapped reply bar. */
+  .fm-app-shell[data-density]:has(.mail-detail-panel :global(.message-reply-actions)):has(> :global(.toast-region:not(.above-actions, [inert]) .toast)) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+
+    > .fm-app-shell {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 0;
+    }
+
+    > .fm-app-shell > .fm-workspace-body { flex: 1; }
+
+    > :global(.toast-region) {
+      position: static;
+      align-self: flex-end;
+      z-index: auto;
+      margin: 4px 16px env(safe-area-inset-bottom);
+      max-height: min(46dvh, clamp(96px, 20dvh, 12rem));
+      overflow-y: auto;
+      pointer-events: auto;
     }
   }
 

@@ -58,7 +58,16 @@
   function focusItem(index: number) {
     const current = items();
     if (!current.length) return;
-    current[(index + current.length) % current.length]?.focus({ preventScroll: true });
+    const item = current[(index + current.length) % current.length];
+    item.focus({ preventScroll: true });
+    // Keep keyboard focus in the visible part of a height-limited popup.
+    // Scroll only the menu so the trigger stays put for Escape.
+    if (viewportAware && menuElement) {
+      const bounds = menuElement.getBoundingClientRect();
+      const target = item.getBoundingClientRect();
+      if (target.bottom > bounds.bottom - 4) menuElement.scrollTop += target.bottom - bounds.bottom + 4;
+      else if (target.top < bounds.top + 4) menuElement.scrollTop += target.top - bounds.top - 4;
+    }
   }
 
   function closeMenu() {

@@ -2536,6 +2536,40 @@ test('recovers a local Access-style edge 401 in another tab without losing or re
   await reauthenticatedTab.close();
 });
 
+test('keeps short reader notices and keyboard menu focus clear of mail actions', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.setViewportSize({ width: 320, height: 223 });
+  await page.goto('/?folder=inbox&message=email%3Ae2e-html-inbox-message', { waitUntil: 'domcontentloaded' });
+  const reader = page.getByRole('region', { name: '邮件详情' });
+  const actions = reader.getByRole('navigation', { name: '邮件操作' });
+  const notice = page.locator('.toast-region .toast').first();
+  await expect(notice).toBeVisible();
+  await expect(reader.locator('.message-content a[download]')).toBeVisible();
+  await actions.getByRole('button').last().focus();
+  const bottom = await reader.evaluate(element => element.getBoundingClientRect().bottom);
+  const noticeTop = await notice.evaluate(element => element.getBoundingClientRect().top);
+  expect(bottom).toBeLessThanOrEqual(noticeTop + 1);
+  const more = reader.getByRole('button', { name: '更多邮件操作' });
+  await more.scrollIntoViewIfNeeded();
+  await more.press('Enter');
+  const items = reader.getByRole('menuitem');
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(items.last()).toBeFocused();
+  await expect(items.last()).toBeInViewport({ ratio: 0.98 });
+  expect(await items.last().evaluate(item => {
+    const box = item.getBoundingClientRect();
+    return item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
+  await page.keyboard.press('Home');
+  await expect(items.first()).toBeFocused();
+  await expect(items.first()).toBeInViewport({ ratio: 0.98 });
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(more).toBeInViewport({ ratio: 0.98 });
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test('supports mobile detail drill-in and back navigation', async ({ page, consoleErrors }, testInfo) => {
   test.skip(testInfo.project.name !== 'mobile', 'This flow verifies the mobile-only detail drill-in.');
   await login(page);
@@ -2549,6 +2583,18 @@ test('supports mobile detail drill-in and back navigation', async ({ page, conso
   await expect(replies.getByRole('button', { name: '转发', exact: true })).toBeVisible();
   await expect(detail.locator('.message-plain-body')).toContainText('isolated local D1');
   await expect(detail.locator('.ai-toggle')).toHaveAttribute('aria-expanded', 'false');
+  // While a notice is present, the reader ends immediately above it.
+  // After dismissal the same action row must reach the screen edge.
+  const dismissNotice = page.getByRole('button', { name: '关闭通知' });
+  if (await dismissNotice.isVisible()) {
+    const activeGap = await replies.evaluate(row => {
+      const readerBottom = row.closest('.fm-detail-shell')!.getBoundingClientRect().bottom;
+      return readerBottom - row.getBoundingClientRect().bottom;
+    });
+    expect(Math.abs(activeGap)).toBeLessThanOrEqual(1);
+    await dismissNotice.click();
+    await expect(dismissNotice).toBeHidden();
+  }
   const geometry = await detail.evaluate((region) => {
     const node = (selector: string) => region.querySelector<HTMLElement>(selector)!;
     const bounds = (selector: string) => node(selector).getBoundingClientRect();
@@ -2582,8 +2628,6 @@ test('supports mobile detail drill-in and back navigation', async ({ page, conso
   expect(geometry.firstLine).toBeLessThanOrEqual(240);
   expect(Math.abs(geometry.bottomGap)).toBeLessThanOrEqual(1);
   expect(geometry.touchable).toBe(true);
-  const dismissNotice = page.getByRole('button', { name: '关闭通知' });
-  if (await dismissNotice.isVisible()) await dismissNotice.click();
   await page.screenshot({ path: join(tmpdir(), 'flaremail-mobile-detail-layout.png'), fullPage: false });
   await expect(page.getByRole('button', { name: '返回邮件列表' })).toBeVisible();
   await expect(page).toHaveURL(/message=/u);
