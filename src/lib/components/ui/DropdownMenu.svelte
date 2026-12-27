@@ -7,6 +7,7 @@
   let {
     trigger: triggerContent,
     children,
+    disabled = false,
     open = false,
     onOpenChange,
     align = 'start',
@@ -23,6 +24,7 @@
   }: {
     trigger: Snippet;
     children?: Snippet;
+    disabled?: boolean;
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     align?: 'start' | 'end';
@@ -219,6 +221,7 @@
     {#snippet trigger(tooltipId)}
       <button
         bind:this={triggerElement}
+        {disabled}
         type="button"
         aria-haspopup={contentRole}
         aria-expanded={isOpen}

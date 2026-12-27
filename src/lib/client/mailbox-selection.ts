@@ -17,3 +17,16 @@ export function selectedVisibleMessages<T extends { id: string }>(
   for (const message of messages) append(message);
   return result;
 }
+
+/** Match MessageList: grouped rows replace (rather than supplement) their source records. */
+export function projectMailboxSelection<T extends { id: string }>(
+  threads: ReadonlyArray<{ sectionLatestMessage: T }>,
+  messages: readonly T[],
+  selectedIds: ReadonlySet<string>
+) {
+  const singles = threads.length ? [] : messages;
+  return {
+    ids: threads.length ? threads.map(({ sectionLatestMessage }) => sectionLatestMessage.id) : singles.map(({ id }) => id),
+    selected: selectedVisibleMessages(threads, singles, selectedIds)
+  };
+}

@@ -2954,3 +2954,122 @@ test('limits keyboard movement to current rows and keeps a hovered tooltip in fr
   await expect(rows.first()).toBeFocused();
   await assertNoConsoleErrors(consoleErrors);
 });
+
+test('clears partial bulk selection without opening mail or expanding the scope', async ({ page, consoleErrors }) => {
+  await login(page);
+  const bar = page.getByRole('group', { name: '批量邮件操作' });
+  const master = bar.getByRole('checkbox');
+  const scope = bar.getByRole('combobox', { name: '线程操作范围' });
+  const clear = bar.getByRole('button', { name: '取消选择' });
+  const first = page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' }).getByRole('checkbox');
+  const activity: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/workspace/') && (request.method() !== 'GET' || path.includes('/messages/'))) activity.push(path);
+  });
+
+  await first.press('Space');
+  await expect(master).toHaveAttribute('aria-checked', 'mixed');
+  await expect(bar.getByRole('status')).toContainText('已选 1 封');
+  await expect(bar.getByRole('status')).toContainText('全部地址');
+  for (const control of await bar.locator('button, select, .bulk-select-control').all()) {
+    const box = (await control.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(32);
+  }
+  await expect(scope).toHaveValue('selected');
+  await scope.selectOption('filtered');
+  await expect(bar.getByText(/可能跨页/)).toBeVisible();
+  await scope.selectOption('owner');
+  await expect(bar.getByText(/其他地址和文件夹/)).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+  await bar.getByRole('button', { name: '更多邮件操作' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(clear).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(master).toBeFocused();
+  await expect(first).not.toBeChecked();
+  await expect(clear).toHaveCount(0);
+  await first.press('Space');
+  await expect(scope).toHaveValue('selected');
+  await scope.selectOption('owner');
+  await page.getByLabel('按邮件身份筛选').selectOption('address:00000000-0000-4000-8000-000000000022');
+  await expect(scope).toHaveCount(0);
+  await expect(page.locator('.row-select input:checked')).toHaveCount(0);
+  await page.getByLabel('按邮件身份筛选').selectOption('');
+  await expect(first).not.toBeChecked();
+  await first.press('Space');
+  await expect(scope).toHaveValue('selected');
+  await page.getByRole('searchbox', { name: '搜索邮件' }).fill('subject:"E2E Inbox Welcome"');
+  await expect(scope).toHaveCount(0);
+  await expect(first).not.toBeChecked();
+  await expect(page).not.toHaveURL(/message=/);
+  expect(activity).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('drops hidden bulk targets when an archive refresh regroups messages', async ({ page, consoleErrors }) => {
+  await login(page);
+  const seed = await (await page.request.get('/api/workspace/mailbox?folder=inbox&limit=40')).json();
+  const records = seed.data.page.messages.filter(({ id }: { id: string }) => /^e2e-bulk-0[1-5]$/.test(id));
+  let grouped = false;
+  await page.route('**/api/workspace/mailbox?**', async route => {
+    if (new URL(route.request().url()).searchParams.get('folder') !== 'archive') return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data.page.messages = records.map((message: { id: string }) => ({
+      ...message, archivedAt: '2026-08-13T12:00:00.000Z',
+      ...(message.id === 'e2e-bulk-01' ? { messageId: '<parent@fixture.test>' } : {}),
+      ...(grouped && message.id === 'e2e-bulk-02' ? { inReplyTo: '<parent@fixture.test>' } : {})
+    }));
+    await route.fulfill({ response, json });
+  });
+  const writes: unknown[] = [];
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/workspace/mailbox/mutate', async route => {
+    writes.push(route.request().postDataJSON());
+    await gate;
+    await route.fulfill({ status: 409, json: { ok: false, error: { code: 'AMBIGUOUS_MAILBOX_THREAD' }, requestId: 'synthetic' } });
+  });
+  await openFolder(page, '归档');
+  const check = (n: number) => page.getByRole('listitem').filter({ hasText: 'E2E Bulk 0' + n }).getByRole('checkbox');
+  const bar = page.getByRole('group', { name: '批量邮件操作' });
+  const scope = bar.getByRole('combobox');
+  const refresh = page.getByRole('button', { name: '刷新邮件列表', exact: true });
+  await check(2).press('Space');
+  await check(3).press('Space');
+  await expect(bar.getByRole('status')).toContainText('已选 2 封');
+  await scope.selectOption('owner');
+  grouped = true;
+  await refresh.click();
+  await expect(check(2)).toHaveCount(0);
+  await expect(scope).toHaveValue('selected');
+  await expect(bar.getByRole('status')).toContainText('已选 1 封');
+  expect(writes).toEqual([]);
+  const read = bar.getByRole('button', { name: '标为已读' });
+  try {
+    await read.press('Enter');
+    await expect.poll(() => writes.length).toBe(1);
+    await expect(read).toBeDisabled();
+    await expect(bar).toBeFocused();
+    await expect(bar).toHaveAttribute('aria-busy', 'true');
+    await expect(bar.getByRole('button', { name: '更多邮件操作' })).toBeDisabled();
+    await expect(check(3)).toBeDisabled();
+    await expect(scope).toBeDisabled();
+    await page.keyboard.press('Enter');
+  } finally { release(); }
+  await expect(read).toBeEnabled();
+  await page.keyboard.press('Tab');
+  await expect(bar.getByRole('checkbox')).toBeFocused();
+  await expect(check(3)).toBeChecked();
+  grouped = false;
+  await refresh.click();
+  await expect(check(2)).toBeVisible();
+  await expect(check(2)).not.toBeChecked();
+  await expect(check(3)).toBeChecked();
+  expect(writes).toEqual([{
+    action: 'read', ids: ['e2e-bulk-03'], threadKeys: [],
+    scope: { section: 'archive', identityFilter: null, threadScope: 'selected' }
+  }]);
+  await assertNoConsoleErrors(consoleErrors.filter(entry => !/Failed to load resource: the server responded with a status of 409/.test(entry)));
+});
