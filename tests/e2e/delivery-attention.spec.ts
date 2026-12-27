@@ -1435,3 +1435,72 @@ test('rejects a foreign receipt for both retry controls without replaying delive
     for (const id of [delivered, failed]) await page.request.delete('/api/workspace/messages/' + id, { headers: { origin } });
   }
 });
+
+test('notification header keeps its actions reachable during keyboard refresh in a short window', async ({ page }) => {
+  await login(page);
+  await page.waitForLoadState('networkidle');
+  await page.setViewportSize({ width: 320, height: 223 });
+  const dialog = panel(page);
+  const close = dialog.getByRole('button', { name: '关闭', exact: true });
+  const refresh = dialog.getByRole('button', { name: '刷新通知和系统状态' });
+  const firstPage = Promise.withResolvers<void>();
+  const updatedPage = Promise.withResolvers<void>();
+  let reads = 0;
+  let checks = 0;
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+  });
+  await page.route('**/api/workspace/attention?*', async (route) => {
+    await (++reads === 1 ? firstPage.promise : updatedPage.promise);
+    await route.continue();
+  });
+  await page.route('**/api/readiness?scope=system', (route) => {
+    checks++;
+    return route.fulfill({ status: 503, json: { ok: false, error: { code: 'OWNER_MAPPING_REQUIRED', message: 'Fixture only' } } });
+  });
+  const centerHit = (button: typeof refresh) => button.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  });
+  try {
+    await notice(page).press('Enter');
+    await expect(close).toBeFocused();
+    await expect(refresh).toBeDisabled();
+    expect(checks).toBe(0);
+    firstPage.resolve();
+    await expect(refresh).toBeEnabled();
+    for (const button of [refresh, close]) {
+      const rect = (await button.boundingBox())!;
+      expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(44);
+      expect(await centerHit(button)).toBe(true);
+    }
+    await page.keyboard.press('End');
+    await expect.poll(() => dialog.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect(close).toBeFocused();
+    expect(await centerHit(close)).toBe(true);
+    await page.keyboard.press('Home');
+    await expect.poll(() => dialog.evaluate((el) => el.scrollTop)).toBe(0);
+    await page.keyboard.press('Shift+Tab');
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(refresh).toBeDisabled();
+    await expect(dialog.getByRole('heading', { name: '通知' })).toBeFocused();
+    await expect(dialog.getByText('系统运行异常', { exact: true })).toBeVisible();
+    updatedPage.resolve();
+    await expect(refresh).toBeEnabled();
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(notice(page)).toBeFocused();
+    expect(checks).toBe(1);
+    expect(reads).toBe(2);
+    expect(writes).toEqual(['POST ' + endpoint + '/summary']);
+    await assertNoHorizontalOverflow(page);
+  } finally {
+    firstPage.resolve();
+    updatedPage.resolve();
+  }
+});

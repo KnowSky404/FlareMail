@@ -5054,6 +5054,15 @@
     width: 13rem;
   }
 
+  /* Keep keyboard focus visible inside Notifications while a transient
+     success toast overlaps it. Errors and actionable notices stay above. */
+  @media (max-height: 480px) {
+    .fm-app-shell[data-density]:has(:global(#delivery-notifications-content))
+      > :global(.toast-region:not(:focus-within):not(:has(.toast:not(.success), .interactive))) {
+      z-index: 39;
+    }
+  }
+
   /* Reserve the notice's actual height instead of covering the focused
      attachment or guessing the height of a wrapped reply bar. */
   .fm-app-shell[data-density]:has(.mail-detail-panel :global(.message-reply-actions)):has(> :global(.toast-region:not(.above-actions, [inert]) .toast)) {

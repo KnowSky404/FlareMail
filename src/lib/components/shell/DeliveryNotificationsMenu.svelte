@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { Bell, CircleAlert, RefreshCw, X } from '@lucide/svelte';
-  import { Button, DropdownMenu, IconButton } from '$lib/components/ui';
+  import { Bell, CircleAlert } from '@lucide/svelte';
+  import { Button, DropdownMenu } from '$lib/components/ui';
   import type { DeliveryNotifications } from '$lib/client/delivery-notifications.svelte';
   import { attentionKindLabel, attentionStateLabel, systemHealthLabel } from '$lib/client/delivery-attention-labels';
   import { formatNavigationCount } from '$lib/client/navigation-counts';
@@ -21,6 +21,7 @@
   const i18n = useLocale();
   const { t } = i18n;
   let root = $state<HTMLDivElement>();
+  let heading = $state<HTMLHeadingElement>();
   let pendingTab = $state<HTMLButtonElement>();
   let historyTab = $state<HTMLButtonElement>();
   let confirmation = $state<DeliveryAttentionSummary | null>(null);
@@ -38,6 +39,18 @@
   function close(restoreFocus = false) {
     onOpenChange(false);
     if (restoreFocus) root?.querySelector<HTMLButtonElement>('.fm-menu-trigger')?.focus({ preventScroll: true });
+  }
+
+  async function refresh(event: MouseEvent) {
+    const button = event.currentTarget as HTMLButtonElement;
+    // A disabled button drops keyboard focus to the page, taking Escape with it.
+    const anchor = heading;
+    anchor?.focus({ preventScroll: true });
+    void notifications.checkHealth(true);
+    await notifications.invalidate(true);
+    onRefresh();
+    await tick();
+    if (button.isConnected && document.activeElement === anchor) button.focus();
   }
 
   async function act(action: DeliveryAttentionAction, messageId?: string) {
@@ -97,14 +110,11 @@
     {#snippet children()}
       <div class="notification-panel">
         <header>
-          <h2>{t('attention.title')}</h2>
-          <div class="flex gap-1">
-            <IconButton ariaLabel={t('attention.refresh')} title={t('attention.refresh')} onclick={async () => {
-              void notifications.checkHealth(true);
-              await notifications.invalidate(true);
-              onRefresh();
-            }} disabled={notifications.loading || Boolean(notifications.mutation)}><RefreshCw size={16} aria-hidden="true" /></IconButton>
-            <IconButton id="notification-close" tooltipSide="left" ariaLabel={t('common.close')} title={t('common.close')} onclick={() => close(true)}><X size={17} aria-hidden="true" /></IconButton>
+          <h2 bind:this={heading} tabindex="-1">{t('attention.title')}</h2>
+          <div class="ml-auto flex gap-1">
+            <Button variant="ghost" size="sm" ariaLabel={t('attention.refresh')} onclick={refresh}
+              disabled={notifications.loading || Boolean(notifications.mutation)}>{t('attention.refreshShort')}</Button>
+            <Button id="notification-close" variant="ghost" size="sm" onclick={() => close(true)}>{t('common.close')}</Button>
           </div>
         </header>
         <div class="health-row">
@@ -199,6 +209,14 @@
   .notification-panel { width: min(23rem, calc(100vw - 1.75rem)); padding: 0 var(--space-3); overflow-wrap: anywhere; }
   header, .health-row, nav, .notice-actions, .notice-type, footer { display: flex; align-items: center; gap: var(--space-2); }
   header, .health-row, .notice-type { justify-content: space-between; }
+  header { flex-wrap: wrap; }
+  /* Native Home/End can scroll a short dialog without moving keyboard focus. */
+  header:focus-within {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--fm-surface);
+  }
   header h2 { font-size: 0.9375rem; font-weight: 650; }
   .health-row { border-bottom: 1px solid var(--fm-border); font-size: 0.75rem; color: var(--fm-text-secondary); }
   .degraded, .notice-error { color: var(--fm-danger); }
