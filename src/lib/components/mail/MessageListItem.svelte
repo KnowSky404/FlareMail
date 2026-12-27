@@ -87,6 +87,7 @@
   const isStarred = $derived(Boolean(itemMessage?.starred));
   const itemSubject = $derived(thread?.subject || itemMessage?.subject || t('mail.noSubject'));
   const itemPreview = $derived(itemMessage?.searchSnippet || thread?.preview || itemMessage?.preview || '');
+  const rowDate = $derived(thread?.sentAt || itemMessage?.sentAt);
   const userLabels = $derived(itemMessage?.userLabels ?? []);
   const itemCount = $derived(thread?.messageCount ?? 1);
   const formattedItemCount = $derived(formatNumber(itemCount, i18n.locale));
@@ -174,14 +175,15 @@
 
 {#if itemMessage}
   <article
-    class="mail-list-item group relative flex cursor-pointer items-center border-b border-[var(--fm-border)] bg-[var(--fm-surface)] text-left transition-colors hover:bg-[var(--fm-surface-hover)]"
+    class="mail-list-item relative flex items-center border-b border-[var(--fm-border)] bg-[var(--fm-surface)] text-left transition-colors hover:bg-[var(--fm-surface-hover)]"
     class:fm-selected={selected}
+    class:bulk-selected={selectedForBulk}
     class:wide-row={fullWidth}
     class:unread-row={isUnread}
     role="listitem"
   >
     {#if selectable}
-      <label class="row-select fm-touch-target grid min-h-8 min-w-8 shrink-0 place-items-center">
+      <label class="row-select fm-touch-target grid min-h-8 min-w-8 cursor-pointer shrink-0 place-items-center">
         <span class="sr-only">{t('mail.select', { subject: itemSubject })}</span>
         <input
           class="size-4 accent-[var(--fm-primary)]"
@@ -195,7 +197,7 @@
     {/if}
     <button
       type="button"
-      class="mail-list-item-button flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--fm-focus)]"
+      class="mail-list-item-button flex min-w-0 flex-1 items-center gap-2 self-stretch px-2 text-left active:bg-[var(--fm-surface-pressed)]"
       aria-current={selected ? 'true' : undefined}
       onclick={handleSelect}
     >
@@ -204,35 +206,46 @@
         {#if isUnread}<span class="size-2 rounded-full bg-[var(--fm-primary)]"></span>{/if}
       </span>
       <span class="row-avatar">
-      {#if isDraft}
-        <Avatar name={counterpart}><FileText class="size-4" aria-hidden="true" /></Avatar>
-      {:else}
-        <Avatar name={counterpart} />
-      {/if}
+        {#if isDraft}
+          <Avatar name={counterpart}><FileText class="size-4" aria-hidden="true" /></Avatar>
+        {:else}
+          <Avatar name={counterpart} tone={isUnread ? 'primary' : 'neutral'} />
+        {/if}
       </span>
-      <span class="row-content min-w-0 flex-1 self-stretch py-0.5">
+      <span class="row-content min-w-0 flex-1">
         <span class="row-sender-line flex min-w-0 items-center gap-2">
-          <span class={`min-w-0 flex-1 truncate text-[13px] ${isUnread ? 'font-bold text-[var(--fm-text)]' : 'font-medium text-[var(--fm-text-secondary)]'}`}>{counterpart}</span>
-          <time class="row-date shrink-0 text-xs tabular-nums text-[var(--fm-text-muted)]" datetime={itemMessage.sentAt}>{formatRowDate(thread?.sentAt || itemMessage.sentAt, i18n.locale)}</time>
+          <span class="row-sender min-w-0 flex-1 truncate font-semibold" title={counterpartEmail || counterpart}>{counterpart}</span>
+          <span class="row-meta flex shrink-0 items-center justify-end gap-1 text-xs font-medium tabular-nums text-[var(--fm-text-muted)]">
+            {#if itemMessage.hasAttachments || itemMessage.labels.includes('attachment')}
+              <Paperclip class="size-3.5 shrink-0" aria-hidden="true" />
+            {/if}
+            <time datetime={rowDate}>{formatRowDate(rowDate, i18n.locale)}</time>
+          </span>
         </span>
-        <span class={`row-subject mt-0.5 flex min-w-0 items-center gap-1 text-[15px] leading-5 ${isUnread ? 'font-semibold text-[var(--fm-text)]' : 'font-medium text-[var(--fm-text-secondary)]'}`}>
-          <span class="truncate">{itemSubject}</span>
-          {#if itemCount > 1}<span class="shrink-0 text-[11px] font-medium text-[var(--fm-text-muted)]">({formattedItemCount})</span>{/if}
+        <span class="row-subject flex min-w-0 items-center gap-1 text-sm font-medium">
+          <span class="truncate" title={itemSubject}>{itemSubject}</span>
+          {#if itemCount > 1}<span class="shrink-0 text-xs font-medium text-[var(--fm-text-muted)]">({formattedItemCount})</span>{/if}
         </span>
-        <span class="row-preview mt-0.5 flex min-w-0 items-center gap-1 text-[13px] leading-4 text-[var(--fm-text-muted)]">
-          {#if activeSection === 'starred' || activeSection === 'label'}<span class="shrink-0 rounded bg-[var(--fm-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--fm-text-secondary)]">{starredSourceLabel}</span>{/if}
+        <span class="row-preview flex min-w-0 items-center gap-1 text-[var(--fm-text-muted)]">
+          {#if !fullWidth && activeSection === 'sent' && itemMessage.deliveryStatus}
+            {@const DeliveryIcon = deliveryIcon(itemMessage.deliveryStatus)}
+            <span class="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-[var(--fm-text-secondary)]" aria-hidden="true" title={formatDelivery(itemMessage.deliveryStatus)}>
+              <DeliveryIcon class="size-3.5 shrink-0" />
+              <span class="truncate">{formatDelivery(itemMessage.deliveryStatus)}</span>
+            </span>
+          {/if}
+          {#if activeSection === 'starred' || activeSection === 'label'}<span class="shrink-0 rounded bg-[var(--fm-surface-subtle)] px-1.5 text-xs font-medium text-[var(--fm-text-secondary)]">{starredSourceLabel}</span>{/if}
           {#if isDraft && activeSection !== 'starred' && activeSection !== 'label'}<span class="shrink-0 font-medium text-[var(--fm-brand-orange-strong)]">{t('mail.draft')}</span>{/if}
           {#if activeSection !== 'label' && userLabels.length}
-            <span class="max-w-28 shrink-0 truncate rounded bg-[var(--fm-primary-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--fm-primary)]" title={userLabels[0].name}>{userLabels[0].name}</span>
-            {#if userLabels.length > 1}<span class="shrink-0 text-[10px] font-medium text-[var(--fm-text-muted)]" title={userLabels.slice(1).map((label) => label.name).join(', ')}>+{userLabels.length - 1}</span>{/if}
+            <span class="max-w-[40%] truncate rounded bg-[var(--fm-primary-soft)] px-1.5 text-xs font-medium text-[var(--fm-primary)]" title={userLabels[0].name}>{userLabels[0].name}</span>
+            {#if userLabels.length > 1}<span class="shrink-0 text-xs font-medium text-[var(--fm-text-muted)]" title={userLabels.slice(1).map((label) => label.name).join(', ')}>+{userLabels.length - 1}</span>{/if}
           {/if}
-          {#if itemMessage.hasAttachments || itemMessage.labels.includes('attachment')}<Paperclip class="size-3 shrink-0" aria-label={t('mail.hasAttachment')} />{/if}
           {#if itemMessage.searchHitFields?.length}
-            <span class="shrink-0 rounded bg-[var(--fm-primary-soft)] px-1 py-0.5 text-[10px] font-medium text-[var(--fm-primary)]">
+            <span class="min-w-0 max-w-[50%] truncate rounded bg-[var(--fm-primary-soft)] px-1 text-xs font-medium text-[var(--fm-primary)]">
               {itemMessage.searchHitFields.map((field) => hitFieldLabels[field]).join(' · ')}
             </span>
           {/if}
-          <span class="truncate">
+          <span class="min-w-0 flex-1 truncate">
             {#if isDraft && !itemMessage.toEmail}
               {t('mail.noRecipient')}
             {:else if itemPreview}
@@ -245,24 +258,20 @@
           </span>
         </span>
       </span>
-      <span class="flex shrink-0 flex-col items-end justify-center gap-1">
-        {#if activeSection === 'sent' && itemMessage.deliveryStatus}
-          {@const DeliveryIcon = deliveryIcon(itemMessage.deliveryStatus)}
-          <span class="hidden sm:inline-flex"><StatusBadge status={formatDelivery(itemMessage.deliveryStatus)} /></span>
-          <span class="inline-flex sm:hidden" title={formatDelivery(itemMessage.deliveryStatus)}><DeliveryIcon class="size-3.5 text-[var(--fm-text-muted)]" aria-hidden="true" /></span>
-        {/if}
-      </span>
+      {#if fullWidth && activeSection === 'sent' && itemMessage.deliveryStatus}
+        <span class="inline-flex shrink-0" aria-hidden="true"><StatusBadge status={formatDelivery(itemMessage.deliveryStatus)} /></span>
+      {/if}
       {#if accessibleDetails}<span class="sr-only">, {accessibleDetails}</span>{/if}
     </button>
     {#if activeSection !== 'trash'}
-      <span class="row-star">
+      <span class="row-star inline-flex shrink-0">
       <IconButton
         ariaLabel={isStarred ? t('mail.unstar') : t('mail.star')}
         title={isStarred ? t('mail.unstar') : t('mail.star')}
         ariaPressed={isStarred}
         size="sm"
         tooltipSide="top"
-        class="mr-1 shrink-0 text-[var(--fm-text-muted)] hover:text-[var(--fm-brand-orange-strong)]"
+        class="shrink-0 text-[var(--fm-text-muted)] hover:text-[var(--fm-brand-orange-strong)]"
         disabled={pending}
         onclick={handleStar}
       >
@@ -293,50 +302,56 @@
 {/if}
 
 <style>
-  .row-actions { display: none; align-items: center; padding-right: 4px; }
-  .row-actions.draft-actions { display: flex; }
-  .row-secondary-action { display: inline-flex; }
-  @media not all and (max-width: 900px) {
-    .wide-row { position: relative; padding-inline: 12px 8px; }
-    .mail-list-item.wide-row, .wide-row .mail-list-item-button { min-height: 44px; }
-    .wide-row { background: var(--fm-surface-subtle); }
-    .wide-row.unread-row { background: var(--fm-surface); }
-    .wide-row .row-avatar, .wide-row .unread-dot { display: none; }
-    .wide-row .row-star { order: -1; }
-    .wide-row > label { order: -2; }
-    .wide-row .row-content { display: grid; grid-template-columns: minmax(110px, 180px) auto minmax(0, 1fr) 58px; align-items: center; gap: 8px; }
-    .wide-row .row-sender-line { display: contents; }
-    .wide-row .row-sender-line > span { grid-column: 1; font-size: 13px; }
-    .wide-row .row-date { grid-column: 4; grid-row: 1; text-align: right; }
-    .wide-row .row-subject { grid-column: 2; grid-row: 1; max-width: min(26vw, 350px); font-size: 13px; margin-top: 0; }
-    .wide-row .row-preview { grid-column: 3; grid-row: 1; margin-top: 0; }
-    .wide-row .row-actions { display: flex; position: absolute; right: 8px; background: var(--fm-surface-hover); opacity: 0; pointer-events: none; }
-    .wide-row:hover .row-actions, .wide-row:focus-within .row-actions { opacity: 1; pointer-events: auto; }
-    .wide-row:hover, .wide-row:focus-within { background: var(--fm-surface-hover); box-shadow: inset 0 -1px var(--fm-border-strong), 0 1px 3px rgb(60 64 67 / 0.15); z-index: 1; }
-    .wide-row .row-actions.draft-actions { position: static; opacity: 1; pointer-events: auto; background: transparent; }
+  .mail-list-item {
+    --row-height: clamp(80px, 9vh, 88px);
+    padding-inline: 12px 4px;
   }
-  @media (max-width: 900px) { .row-actions.draft-actions .row-secondary-action { display: none; } }
-
-  @media (max-width: 767px) {
-    .row-select + .mail-list-item-button { padding-inline-start: 0; column-gap: 6px; }
-    .row-select + .mail-list-item-button .row-avatar :global(.fm-avatar) { width: 28px; height: 28px; }
-  }
-
-  .mail-list-item.fm-selected,
-  .mail-list-item.fm-selected:hover {
+  .mail-list-item-button { min-height: calc(var(--row-height) - 1px); }
+  .row-sender { font-size: 0.9375rem; line-height: 1.3334; }
+  .row-preview { font-size: 0.8125rem; line-height: 1.385; }
+  .unread-row :is(.row-sender, .row-subject) { font-weight: 650; }
+  .mail-list-item:not(.unread-row) .row-sender,
+  .unread-row .row-meta { color: var(--fm-text-secondary); }
+  .row-actions { display: none; }
+  .row-star :global(button:focus-visible), .row-actions :global(button:focus-visible) { outline-offset: -2px; }
+  .row-actions.draft-actions, .row-secondary-action { display: inline-flex; }
+  .bulk-selected { background: var(--fm-surface-pressed); }
+  .mail-list-item.fm-selected {
     background: var(--fm-surface-selected);
+    box-shadow: inset 3px 0 var(--fm-primary);
     --fm-text-muted: var(--fm-text-secondary);
   }
 
-  .mail-list-item,
-  .mail-list-item-button {
-    min-height: 76px;
+  :global([data-density='compact']) .mail-list-item { --row-height: 68px; }
+  .mail-list-item.wide-row { --row-height: 48px; padding-right: 8px; }
+  :global([data-density='compact']) .wide-row { --row-height: 40px; }
+  .wide-row .row-avatar { display: none; }
+  .wide-row .row-actions { display: inline-flex; }
+  .wide-row .row-content {
+    display: grid;
+    grid-template-columns: minmax(0, 24%) minmax(0, auto) minmax(0, 1fr) max-content;
+    align-items: center;
+    gap: 12px;
   }
-
-  @media not all and (max-width: 900px) {
-    .mail-list-item,
-    .mail-list-item-button {
-      min-height: 88px;
+  .wide-row .row-sender-line { display: contents; }
+  .wide-row .row-meta { grid-column: 4; grid-row: 1; min-width: 4.5rem; }
+  .wide-row .row-subject { max-width: min(26vw, 24rem); }
+  @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+    .wide-row:not(:hover, :focus-within) .row-actions:not(.draft-actions) {
+      opacity: 0;
+      pointer-events: none;
     }
+  }
+  @media (max-width: 900px), (any-pointer: coarse) {
+    .mail-list-item:not(.wide-row) { --row-height: 84px; }
+    .mail-list-item.wide-row { --row-height: 48px; }
+  }
+  @media (max-width: 767px) {
+    .row-select + .mail-list-item-button { padding-inline: 0 4px; column-gap: 4px; }
+    .row-avatar :global(.fm-avatar) { width: 28px; height: 28px; }
+  }
+  @media (forced-colors: active) {
+    .fm-selected { border-inline-start: 3px solid Highlight; }
+    .unread-dot span { background: CanvasText; }
   }
 </style>

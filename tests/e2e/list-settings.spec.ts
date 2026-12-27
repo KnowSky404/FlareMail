@@ -361,8 +361,21 @@ test.describe('large touch screens', () => {
         .map((element) => element.getAttribute('aria-label') || element.className)
     );
     expect(small).toEqual([]);
+    const first = page.locator('article.mail-list-item').first();
+    await expect(first.locator('.row-actions')).toHaveCSS('opacity', '1');
+    await expect(first).toHaveCSS('transition-duration', '0s');
+    const writes: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'PATCH' && request.url().includes('/flags')) writes.push(request.url());
+    });
     for (const width of [1024, 390]) {
       await page.setViewportSize({ width, height: 768 });
+      const checkbox = first.getByRole('checkbox');
+      await first.locator('.row-select').tap({ position: { x: 4, y: 4 } });
+      await expect(checkbox).toBeChecked();
+      await first.locator('.row-select').tap({ position: { x: 40, y: 40 } });
+      await expect(checkbox).not.toBeChecked();
+      await expect(page).not.toHaveURL(/message=/u);
       await page.locator(width > 900 ? '#fm-nav-toggle' : '#fm-mobile-toggle').tap();
       const drawer = page.locator('#mobile-navigation-drawer');
       await expect(drawer).toBeVisible();
@@ -374,6 +387,7 @@ test.describe('large touch screens', () => {
       await drawer.getByRole('button', { name: '关闭', exact: true }).tap();
       await expect(drawer).toBeHidden();
     }
+    expect(writes).toEqual([]);
     await assertNoHorizontalOverflow(page);
     await assertNoConsoleErrors(consoleErrors);
   });
@@ -2401,5 +2415,100 @@ test('fits the longest English category on a 320px screen', async ({ page, conso
   });
   expect(room).toBeGreaterThanOrEqual(16); // Space for the native indicator.
   await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('keeps mail row targets separate during Tab, hover, selection and scrolling', async ({ page, consoleErrors }) => {
+  await login(page);
+  const row = page.getByRole('listitem').filter({ hasText: 'E2E HTML Safety' });
+  const open = row.locator('.mail-list-item-button');
+  const checkbox = row.getByRole('checkbox');
+  const star = row.locator('.row-star button');
+  const reads: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/workspace/messages/') || path.endsWith('/mailbox/mutate')) {
+      reads.push(request.method() + ' ' + path);
+    }
+  });
+  await expect(open).toHaveAccessibleName(/E2E HTML Safety.*含附件/u);
+  await expect(open.locator('.row-meta svg')).toBeVisible();
+  await expect(open.locator('time')).toBeVisible();
+  const height = (await row.boundingBox())!.height;
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(page.viewportSize()!.height + 1);
+  if (page.viewportSize()!.width > 900) {
+    expect(height).toBeGreaterThanOrEqual(48);
+    expect(height).toBeLessThanOrEqual(64);
+  } else expect(height).toBeGreaterThanOrEqual(84);
+  await open.hover();
+  const sizes = await row.evaluate((element) => {
+    const coarse = matchMedia('(any-pointer: coarse), (max-width: 900px)').matches;
+    const controls = [...element.querySelectorAll('.row-select, button')].filter((control) => control.clientWidth > 0);
+    return { coarse, targets: controls.map((control) => {
+      const box = control.getBoundingClientRect();
+      return { left: box.left, right: box.right, size: Math.min(box.width, box.height),
+        hit: control.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) };
+    }) };
+  });
+  expect(sizes.targets.length).toBeGreaterThanOrEqual(3);
+  for (const [index, target] of sizes.targets.entries()) {
+    expect(target.size).toBeGreaterThanOrEqual(sizes.coarse ? 44 : 32);
+    expect(target.hit).toBe(true);
+    if (index) expect(target.left).toBeGreaterThanOrEqual(sizes.targets[index - 1].right);
+  }
+  await checkbox.focus();
+  await page.keyboard.press('Tab');
+  await expect(open).toBeFocused();
+  await expect(open).toHaveCSS('outline-style', 'solid');
+  await page.keyboard.press('Tab');
+  await expect(star).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(open).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(checkbox).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(checkbox).toBeChecked();
+  await expect(open).not.toHaveAttribute('aria-current', 'true');
+  await row.locator('.row-select').click({ position: { x: 4, y: 4 } });
+  await expect(checkbox).not.toBeChecked();
+  await page.locator('.mail-list-item-button').last().scrollIntoViewIfNeeded();
+  await open.scrollIntoViewIfNeeded();
+  await expect(page).not.toHaveURL(/message=/u);
+  await expect(page.locator('.mail-detail-panel')).toBeHidden();
+  expect(reads).toEqual([]);
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('retains the long sender, subject and attachment in the row name at narrow widths', async ({ page, consoleErrors }) => {
+  await login(page);
+  const subject = 'E2E HTML Safety ' + '长标题與数字1234567890'.repeat(12);
+  const sender = 'long-synthetic-mailbox-for-truncation-1234567890@subdomain.flaremail.test';
+  await page.route((url) => url.pathname === '/', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replaceAll('E2E HTML Safety', subject).replaceAll('HTML Safety Sender', sender);
+    await route.fulfill({ response, body });
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const open = page.locator('.mail-list-item-button').filter({ hasText: subject });
+  await expect(open).toBeVisible();
+  const name = await open.ariaSnapshot();
+  expect(name).toContain(sender);
+  expect(name).toContain(subject);
+  await expect(open).toHaveAccessibleName(/含附件/u);
+  for (const width of [320, 390, 901, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(open.locator('.row-meta svg')).toBeInViewport();
+    await expect(open.locator('time')).toBeInViewport();
+    await expect.poll(() => open.evaluate((element) => {
+      const sender = element.querySelector('.row-sender')!;
+      const subject = element.querySelector('.row-subject > span')!;
+      return sender.scrollWidth > sender.clientWidth && subject.scrollWidth > subject.clientWidth &&
+        element.scrollWidth <= element.clientWidth + 1 && element.closest('.fm-list-scroll')!.scrollWidth <= element.closest('.fm-list-scroll')!.clientWidth + 1;
+    })).toBe(true);
+    await assertNoHorizontalOverflow(page);
+  }
+  await expect(page).not.toHaveURL(/message=/u);
   await assertNoConsoleErrors(consoleErrors);
 });
