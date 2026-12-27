@@ -280,14 +280,19 @@
   let listReturnFocus: HTMLElement | null = null;
   let readerOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  let navigationOpen = $state(false);
+  const desktopWorkspace = new MediaQuery('not all and (max-width: 900px)');
+  const wideWorkspace = new MediaQuery('(min-width: 1200px)');
+  const rail = $derived(desktopWorkspace.current && !wideWorkspace.current);
+  const collapsed = $derived(rail || sidebarCollapsed);
   let listWidth = $state(DEFAULT_LAYOUT_PREFERENCES.listWidth);
   let workspaceElement = $state<HTMLElement>();
   let workspaceWidth = $state(Number.POSITIVE_INFINITY);
-  const desktopWorkspace = new MediaQuery('not all and (max-width: 900px)');
   const mobileTopbar = $derived(!desktopWorkspace.current);
   let density = $state<DisplayDensity>('comfortable');
   let readingLayout = $state<ReadingLayout>('list');
-  const desktopSplitReader = $derived(readingLayout === 'split' && desktopWorkspace.current);
+  const effectiveListWidthRange = $derived(layoutPreferenceRange(workspaceWidth, rail));
+  const desktopSplitReader = $derived(readingLayout === 'split' && desktopWorkspace.current && effectiveListWidthRange.fits);
   const messageReaderVisible = $derived(readerOpen || mobileDetailOpen || desktopSplitReader);
   let retainedSplitMessageId = $state<string | null>(null);
   let bodyViewByMessage = $state<Record<string, 'text' | 'html'>>({});
@@ -339,12 +344,7 @@
   let authRecoveryPromise: Promise<boolean> | null = null;
   let composeSavePromise: Promise<void> | null = null;
   const composeAutosave = new ComposeAutosaveController();
-  const listWidthRange = layoutPreferenceRange();
-  const effectiveListWidth = $derived(clampListWidth(listWidth, workspaceWidth));
-  const effectiveListWidthRange = $derived({
-    min: clampListWidth(listWidthRange.min, workspaceWidth),
-    max: clampListWidth(listWidthRange.max, workspaceWidth)
-  });
+  const effectiveListWidth = $derived(clampListWidth(listWidth, effectiveListWidthRange));
   let stopListResize: (() => void) | null = null;
   const inboundDetailCache = new DetailCacheController<InboundMessageDetail>(t('mail.inboundDetailFailed'), (snapshot) => {
     inboundDetails = snapshot.values;
@@ -2937,56 +2937,65 @@
   }
 
   function toggleSidebar() {
+    if (rail) {
+      notifications.setOpen(false);
+      navigationOpen = true;
+      return;
+    }
     sidebarCollapsed = !sidebarCollapsed;
     persistLayoutPreferences();
   }
 
-  function updateListWidth(next: number, availableWidth = Number.POSITIVE_INFINITY) {
-    listWidth = clampListWidth(next, availableWidth);
+  function chooseListWidth(next: number) {
+    listWidth = clampListWidth(next, effectiveListWidthRange);
+    persistLayoutPreferences();
   }
 
   function startListResize(event: PointerEvent) {
-    stopListResize?.();
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary || stopListResize) return;
     event.preventDefault();
     const handle = event.currentTarget as HTMLElement;
-    const workspace = handle.closest<HTMLElement>('.mail-workspace');
-    const startRect = workspace?.getBoundingClientRect();
-    if (!startRect) return;
-    const availableWidth = startRect.width;
+    const original = listWidth;
+    const start = effectiveListWidth;
+    const range = effectiveListWidthRange;
+    const { pointerId, clientX } = event;
+    handle.focus({ preventScroll: true });
+    handle.setPointerCapture(pointerId);
     document.body.classList.add('fm-is-resizing');
-    handle.setPointerCapture?.(event.pointerId);
-    const move = (moveEvent: PointerEvent) => {
-      updateListWidth(moveEvent.clientX - startRect.left, availableWidth);
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      const width = clampListWidth(start + e.clientX - clientX, range);
+      listWidth = width === start ? original : width;
     };
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
+    const finish = (e?: Event) => {
+      if (e instanceof PointerEvent && e.pointerId !== pointerId) return;
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
       window.removeEventListener('blur', finish);
-      if (handle.hasPointerCapture?.(event.pointerId)) handle.releasePointerCapture?.(event.pointerId);
+      window.removeEventListener('resize', finish);
+      handle.removeEventListener('lostpointercapture', finish);
+      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
       document.body.classList.remove('fm-is-resizing');
-      persistLayoutPreferences();
-      if (stopListResize === finish) stopListResize = null;
+      stopListResize = null;
+      if (e?.type !== 'pointerup') listWidth = original;
+      else if (listWidth !== original) persistLayoutPreferences();
     };
     stopListResize = finish;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
     window.addEventListener('blur', finish);
+    window.addEventListener('resize', finish);
+    handle.addEventListener('lostpointercapture', finish);
   }
 
   function adjustListWidth(event: KeyboardEvent) {
-    const workspace = (event.currentTarget as HTMLElement).closest<HTMLElement>('.mail-workspace');
-    const availableWidth = workspace?.getBoundingClientRect().width ?? Number.POSITIVE_INFINITY;
-    const nextWidth = listWidthFromKeyboard(listWidth, event.key, availableWidth);
-    if (nextWidth === null) return;
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || stopListResize) return;
+    const next = listWidthFromKeyboard(listWidth, event.key, effectiveListWidthRange);
+    if (next === null) return;
     event.preventDefault();
-    updateListWidth(nextWidth, availableWidth);
-    persistLayoutPreferences();
+    chooseListWidth(next);
   }
 
   function openReader() {
@@ -3649,7 +3658,7 @@
   />
 {/snippet}
 
-<div class="fm-app-shell" data-density={density} style={`--fm-sidebar-width: ${sidebarCollapsed ? '64px' : '232px'}`}>
+<div class="fm-app-shell" data-density={density} style={`--fm-sidebar-width: ${collapsed ? '64px' : '224px'}`}>
   {#if data.runtimeState.state === 'unavailable'}
     <RuntimeUnavailableView state={data.runtimeState} />
   {:else if !authenticated}
@@ -3666,7 +3675,20 @@
   {:else}
     <div class="fm-app-shell">
       {#if !$activeOverlay}{@render sessionNotice()}{/if}
+      {#if activeSection !== 'profile'}
+        <div class="skip-links fixed top-1 left-1">
+          {#if !mobileDetailOpen || desktopSplitReader}
+            <button type="button" onclick={() => document.getElementById('fm-mail-list')?.focus()}>{t('shell.skipList')}</button>
+          {/if}
+          {#if mobileDetailOpen || desktopSplitReader}
+            <button type="button" onclick={() => document.getElementById('fm-mail-reader')?.focus()}>{t('shell.skipReader')}</button>
+          {/if}
+        </div>
+      {/if}
       <AppTopbar
+        splitWidth={desktopSplitReader && activeSection !== 'profile' ? effectiveListWidth : undefined}
+        maxWidth={effectiveListWidthRange.max}
+        onChooseWidth={chooseListWidth}
         {profile}
         {pending}
         notificationMenu={mobileTopbar ? undefined : notificationMenu}
@@ -3681,6 +3703,8 @@
 
       <div class:mobile-detail-nav-hidden={mobileDetailOpen}>
         <MobileNavigation
+          bind:open={navigationOpen}
+          {rail}
           notificationMenu={mobileTopbar ? notificationMenu : undefined}
           onCloseNotifications={() => notifications.setOpen(false)}
           {profile}
@@ -3709,7 +3733,9 @@
             {managementView}
             labels={userLabels}
             {activeLabelId}
-            collapsed={sidebarCollapsed}
+            {collapsed}
+            {rail}
+            {navigationOpen}
             counts={attentionCounts}
             {pending}
             onCompose={() => {
@@ -3834,14 +3860,14 @@
               <div
                 bind:this={workspaceElement}
                 class:detail-open={mobileDetailOpen}
-                class:list-layout={readingLayout === 'list'}
+                class:list-layout={readingLayout === 'list' || !effectiveListWidthRange.fits}
                 data-reading-layout={readingLayout}
                 class="mail-workspace"
                 data-list-width-preference={listWidth}
                 data-list-width-effective={effectiveListWidth}
                 style={`--fm-list-width: ${effectiveListWidth}px`}
               >
-                <section class="mail-list-panel" aria-label={t('mail.listLabel', { section: t('shell.mailNavigation') })}>
+                <section id="fm-mail-list" tabindex="-1" class="mail-list-panel" aria-label={t('mail.listLabel', { section: t('shell.mailNavigation') })}>
                   <FolderHeader
                     activeSection={activeSection}
                     title={activeSection === 'label' ? userLabels.find((label) => label.id === activeLabelId)?.name : undefined}
@@ -4001,6 +4027,7 @@
                   role="separator"
                   tabindex="0"
                   aria-orientation="vertical"
+                  aria-controls="fm-mail-list"
                   aria-valuemin={effectiveListWidthRange.min}
                   aria-valuemax={effectiveListWidthRange.max}
                   aria-valuenow={effectiveListWidth}
@@ -4010,7 +4037,7 @@
                   onpointerdown={startListResize}
                   onkeydown={adjustListWidth}
                 ></div>
-                <section class="mail-detail-panel" aria-label={t('mail.detail')}>
+                <section id="fm-mail-reader" tabindex="-1" class="mail-detail-panel" aria-label={t('mail.detail')}>
                   {#if (messageReaderVisible || keepSplitReader) && !readerOpen}
                     <MessageDetail
                     onApplyAiCategory={activeSection === 'inbox' ? applyAiCategory : undefined}
@@ -4320,9 +4347,25 @@
     font: 600 11px/1 var(--font-sans);
   }
 
+  .skip-links {
+    z-index: 70;
+  }
+  .skip-links button {
+    position: absolute;
+    width: max-content;
+    min-height: 44px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    color: var(--fm-primary);
+    background: var(--fm-surface);
+    transform: translateY(-150%);
+  }
+  .skip-links button:focus { transform: none; }
+  .mail-list-panel:focus-visible, .mail-detail-panel:focus-visible { outline-offset: -3px; }
+
   .mail-workspace {
     display: grid;
-    grid-template-columns: minmax(280px, var(--fm-list-width)) 8px minmax(0, 1fr);
+    grid-template-columns: minmax(320px, var(--fm-list-width)) 8px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     height: 100%;
     min-width: 0;
@@ -4426,8 +4469,9 @@
     position: relative;
     z-index: 5;
     cursor: col-resize;
-    background: var(--fm-border);
-    outline: none;
+    touch-action: none;
+    background: linear-gradient(var(--fm-border), var(--fm-border)) center / 1px 100% no-repeat;
+    outline-offset: -2px;
   }
 
   .mail-splitter::after {
@@ -4439,14 +4483,18 @@
     border-radius: var(--radius-pill);
     background: var(--fm-border-strong);
     content: '';
-    opacity: 0;
     transform: translate(-50%, -50%);
-    transition: opacity var(--motion-fast);
+    transition: background var(--motion-fast);
   }
 
   .mail-splitter:hover::after,
-  .mail-splitter:focus-visible::after {
-    opacity: 1;
+  .mail-splitter:focus-visible::after,
+  .mail-splitter:active::after {
+    background: var(--fm-primary);
+  }
+
+  @media (forced-colors: active) {
+    .mail-splitter::after { background: ButtonText; forced-color-adjust: none; }
   }
 
   :global(.fm-app-shell[data-density='compact']) :global(.mail-list-panel article) {

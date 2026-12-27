@@ -3,6 +3,7 @@ import {
   DEFAULT_LAYOUT_PREFERENCES,
   clampListWidth,
   listWidthFromKeyboard,
+  layoutPreferenceRange,
   normalizeLayoutPreferences,
   readLayoutPreferences,
   writeLayoutPreferences
@@ -26,17 +27,28 @@ describe('layout preferences', () => {
   });
 
   test('clamps list width against the available content width', () => {
-    expect(DEFAULT_LAYOUT_PREFERENCES.listWidth).toBe(440);
-    expect(clampListWidth(DEFAULT_LAYOUT_PREFERENCES.listWidth, 792)).toBe(424);
-    expect(clampListWidth(200)).toBe(280);
-    expect(clampListWidth(480, 600)).toBe(280);
-    expect(clampListWidth(420, 900)).toBe(420);
-    expect(clampListWidth(480, 648)).toBe(280);
+    expect(DEFAULT_LAYOUT_PREFERENCES.listWidth).toBe(384);
+    expect(clampListWidth(200)).toBe(320);
+    expect(clampListWidth(480, layoutPreferenceRange(900))).toBe(452);
+    expect(layoutPreferenceRange(768)).toEqual({ min: 320, max: 320, fits: true });
+    expect(layoutPreferenceRange(767).fits).toBe(false);
+    expect(layoutPreferenceRange(727, true).fits).toBe(false);
+    expect(layoutPreferenceRange(825, true).max).toBe(400);
+    expect(listWidthFromKeyboard(480, 'ArrowLeft', layoutPreferenceRange(825, true))).toBe(384);
+    expect(listWidthFromKeyboard(280, 'ArrowRight')).toBe(336);
+  });
+
+  test('keeps legacy widths on unrelated preference writes', () => {
+    const storage = memoryStorage();
+    for (const listWidth of [280, 306, 319, 440, 480]) {
+      writeLayoutPreferences({ ...DEFAULT_LAYOUT_PREFERENCES, sidebarCollapsed: true, listWidth }, storage);
+      expect(readLayoutPreferences(storage).listWidth).toBe(listWidth);
+    }
   });
 
   test('supports keyboard resize, including resetting to the default width', () => {
     expect(listWidthFromKeyboard(360, 'ArrowRight')).toBe(376);
-    expect(listWidthFromKeyboard(360, 'Home')).toBe(280);
+    expect(listWidthFromKeyboard(360, 'Home')).toBe(320);
     expect(listWidthFromKeyboard(360, 'End')).toBe(480);
     expect(listWidthFromKeyboard(420, 'Enter')).toBe(DEFAULT_LAYOUT_PREFERENCES.listWidth);
     expect(listWidthFromKeyboard(420, 'Escape')).toBeNull();

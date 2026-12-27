@@ -382,23 +382,26 @@ test('opens the split reader at a fractional desktop viewport', async ({ page, c
     const document = (node as HTMLIFrameElement).contentDocument!;
     const style = document.createElement('style');
     // Isolate scroll retention from Chromium's scroll anchoring during resize.
-    style.textContent = '.message-content{min-height:1500px}.fm-detail-scroll{overflow-anchor:none}';
+    style.textContent = '.message-content{min-height:1500px}.fm-detail-shell,.fm-detail-scroll{overflow-anchor:none}';
     document.head.append(style);
   });
-  const scroller = detail.locator('.fm-detail-scroll');
-  const scrollTop = await scroller.evaluate((node) => {
-    node.scrollTop = 420;
-    return node.scrollTop;
-  });
-  expect(scrollTop).toBe(420);
-  await resize('880px');
-  await expect(detail).toBeHidden();
-  // Let the media query change reach the app before expanding the frame again.
-  await iframe.evaluate(() => new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  await resize('900.57px');
-  await expect(heading).toBeVisible();
-  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBe(scrollTop);
+  // At short heights the header scrolls with the message. Exercise both
+  // scrollports and retain the same offset across the fractional breakpoint.
+  for (const [height, selector] of [[480, '.fm-detail-shell'], [520, '.fm-detail-scroll']] as const) {
+    await iframe.evaluate((node, height) => { node.style.height = height + 'px'; }, height);
+    const scroller = detail.locator(selector);
+    await expect(scroller).toHaveCSS('overflow-y', 'auto');
+    await scroller.evaluate((node) => { node.scrollTop = 420; });
+    await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBe(420);
+    await resize('880px');
+    await expect(detail).toBeHidden();
+    // Let the media query change reach the app before expanding the frame again.
+    await iframe.evaluate(() => new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await resize('900.57px');
+    await expect(heading).toBeVisible();
+    await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBe(420);
+  }
   await assertNoConsoleErrors(consoleErrors);
 });
 

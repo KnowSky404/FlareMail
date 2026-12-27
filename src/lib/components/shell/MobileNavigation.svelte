@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import FileText from '@lucide/svelte/icons/file-text';
   import Archive from '@lucide/svelte/icons/archive';
   import Inbox from '@lucide/svelte/icons/inbox';
@@ -28,6 +28,8 @@
   let {
     profile,
     activeSection,
+    open = $bindable(false),
+    rail = false,
     counts,
     notificationMenu,
     onCloseNotifications,
@@ -45,6 +47,8 @@
   }: {
     profile: UserProfile;
     activeSection: AppSection;
+    open?: boolean;
+    rail?: boolean;
     counts: NavigationCounts;
     notificationMenu?: Snippet<[onOpenChange: (open: boolean) => void]>;
     onCloseNotifications: () => void;
@@ -61,7 +65,6 @@
     onLogout: () => void | Promise<void>;
   } = $props();
 
-  let open = $state(false);
   let accountOpen = $state(false);
   let themePreference = $state<ThemePreference>('system');
   const i18n = useLocale();
@@ -69,12 +72,30 @@
 
   onMount(() => {
     themePreference = readThemePreference();
+    const mobile = matchMedia('(max-width: 900px)');
+    const wide = matchMedia('(min-width: 1200px)');
+    const syncNavigation = async () => {
+      accountOpen = false;
+      if (!open) return;
+      open = false;
+      await tick();
+      const id = mobile.matches ? 'fm-mobile-toggle' : 'fm-nav-toggle';
+      const toggle = document.getElementById(id);
+      const target = toggle?.getClientRects().length ? toggle : document.querySelector<HTMLElement>('.fm-detail-back button');
+      target?.focus({ preventScroll: true });
+    };
+    mobile.addEventListener('change', syncNavigation);
+    wide.addEventListener('change', syncNavigation);
     const syncTheme = (event: Event) => {
       const detail = (event as CustomEvent<{ preference?: ThemePreference }>).detail;
       if (detail?.preference) themePreference = detail.preference;
     };
     window.addEventListener('flaremail:theme-change', syncTheme);
-    return () => window.removeEventListener('flaremail:theme-change', syncTheme);
+    return () => {
+      mobile.removeEventListener('change', syncNavigation);
+      wide.removeEventListener('change', syncNavigation);
+      window.removeEventListener('flaremail:theme-change', syncTheme);
+    };
   });
 
   const labels = $derived<Record<AppSection, string>>({
@@ -87,6 +108,8 @@
     trash: t('shell.trash'),
     profile: managementView === 'domains' ? t('shell.domains') : managementView === 'addresses' ? t('shell.addresses') : t('common.settings')
   });
+
+  const navTitle = $derived(rail ? t('shell.mailNavigation') : t('shell.mobileNavigation'));
 
   function countId(section: AttentionSection) {
     return counts[section] ? `mobile-${section}-count` : undefined;
@@ -116,11 +139,11 @@
 {/snippet}
 
 <header class="mobile-bar">
-  <button class="icon" type="button" aria-label={t('shell.openNavigation')} aria-expanded={open} onclick={() => { accountOpen = false; onCloseNotifications(); open = true; }}>
+  <button id="fm-mobile-toggle" class="icon" type="button" aria-haspopup="dialog" aria-controls={open ? 'mobile-navigation-drawer' : undefined} aria-label={t('shell.openNavigation')} aria-expanded={open} onclick={() => { accountOpen = false; onCloseNotifications(); open = true; }}>
     <Menu size={21} aria-hidden="true" />
   </button>
   <BrandMark compact />
-  <strong>{labels[activeSection]}</strong>
+  <strong class="min-w-0 flex-1 truncate text-[15px] font-semibold">{labels[activeSection]}</strong>
   <button class="compose" type="button" aria-label={t('shell.compose')} title={t('shell.compose')} disabled={pending} onclick={onCompose}>
     <PenLine size={18} aria-hidden="true" /><span>{t('shell.compose')}</span>
   </button>
@@ -136,45 +159,45 @@
   }} {onOpenAbout} {onLogout} />
 </header>
 
-<Drawer id="mobile-navigation-drawer" {open} title={t('shell.mobileNavigation')} description={t('shell.mobileNavigationDescription')} side="left" width="sm" class="!max-w-80" onClose={() => (open = false)}>
-    <nav class="mobile-nav-list" aria-label={t('shell.mobileNavigation')}>
-      <button class:active={activeSection === 'inbox'} type="button" aria-label={counts.inbox ? `${t('shell.inbox')} ${formatNavigationCount(i18n.locale, counts.inbox!)}` : t('shell.inbox')} aria-describedby={countId('inbox')} onclick={() => select('inbox')}>
+<Drawer id="mobile-navigation-drawer" {open} title={navTitle} description={t('shell.mobileNavigationDescription')} side="left" width="sm" class="navigation-drawer" onClose={() => (open = false)}>
+    <nav class="mobile-nav-list flex flex-col gap-1 pt-3" aria-label={navTitle}>
+      <button aria-current={activeSection === 'inbox' ? 'page' : undefined} type="button" aria-label={counts.inbox ? `${t('shell.inbox')} ${formatNavigationCount(i18n.locale, counts.inbox!)}` : t('shell.inbox')} aria-describedby={countId('inbox')} onclick={() => select('inbox')}>
         <Inbox size={19} aria-hidden="true" /><span>{t('shell.inbox')}</span>{@render badge('inbox')}
       </button>
-      <button class:active={activeSection === 'starred'} type="button" onclick={() => select('starred')}>
+      <button aria-current={activeSection === 'starred' ? 'page' : undefined} type="button" onclick={() => select('starred')}>
         <Star size={19} aria-hidden="true" /><span>{t('shell.starred')}</span>
       </button>
-      <button class:active={activeSection === 'drafts'} type="button" aria-label={counts.drafts ? `${t('shell.drafts')} ${formatNavigationCount(i18n.locale, counts.drafts!)}` : t('shell.drafts')} aria-describedby={countId('drafts')} onclick={() => select('drafts')}>
+      <button aria-current={activeSection === 'drafts' ? 'page' : undefined} type="button" aria-label={counts.drafts ? `${t('shell.drafts')} ${formatNavigationCount(i18n.locale, counts.drafts!)}` : t('shell.drafts')} aria-describedby={countId('drafts')} onclick={() => select('drafts')}>
         <FileText size={19} aria-hidden="true" /><span>{t('shell.drafts')}</span>{@render badge('drafts')}
       </button>
-      <button class:active={activeSection === 'sent'} type="button" onclick={() => select('sent')}>
+      <button aria-current={activeSection === 'sent' ? 'page' : undefined} type="button" onclick={() => select('sent')}>
         <Send size={19} aria-hidden="true" /><span>{t('shell.sent')}</span>
       </button>
-      <button class:active={activeSection === 'archive'} type="button" onclick={() => select('archive')}>
+      <button aria-current={activeSection === 'archive' ? 'page' : undefined} type="button" onclick={() => select('archive')}>
         <Archive size={19} aria-hidden="true" /><span>{t('shell.archive')}</span>
       </button>
-      <button class:active={activeSection === 'trash'} type="button" onclick={() => select('trash')}>
+      <button aria-current={activeSection === 'trash' ? 'page' : undefined} type="button" onclick={() => select('trash')}>
         <Trash2 size={19} aria-hidden="true" /><span>{t('shell.trash')}</span>
       </button>
       <div class="flex items-center justify-between px-3 pt-2 text-xs font-semibold text-[var(--fm-text-muted)]">
         <span>{t('shell.labels')}</span>
-        <button type="button" class="fm-touch-target grid size-9 place-items-center" aria-label={t('label.create')} onclick={() => { onCreateLabel?.(); open = false; }}><Plus size={18} aria-hidden="true" /></button>
+        <button type="button" class="grid size-11 place-items-center rounded-md hover:bg-[var(--fm-surface-hover)]" aria-label={t('label.create')} onclick={() => { onCreateLabel?.(); open = false; }}><Plus size={18} aria-hidden="true" /></button>
       </div>
       {#each userLabels as userLabel (userLabel.id)}
-        <button class:active={activeSection === 'label' && activeLabelId === userLabel.id} type="button" onclick={() => selectLabel(userLabel.id)}>
+        <button aria-current={activeSection === 'label' && activeLabelId === userLabel.id ? 'page' : undefined} type="button" onclick={() => selectLabel(userLabel.id)}>
           <Tag size={19} aria-hidden="true" /><span>{userLabel.name}</span>
         </button>
       {/each}
-      <button class:active={activeSection === 'profile' && managementView === 'domains'} type="button" onclick={() => selectManagement('domains')}>
+      <button aria-current={activeSection === 'profile' && managementView === 'domains' ? 'page' : undefined} type="button" onclick={() => selectManagement('domains')}>
         <Globe2 size={19} aria-hidden="true" /><span>{t('shell.domains')}</span>
       </button>
-      <button class:active={activeSection === 'profile' && managementView === 'addresses'} type="button" onclick={() => selectManagement('addresses')}>
+      <button aria-current={activeSection === 'profile' && managementView === 'addresses' ? 'page' : undefined} type="button" onclick={() => selectManagement('addresses')}>
         <AtSign size={19} aria-hidden="true" /><span>{t('shell.addresses')}</span>
       </button>
-      <button class:active={activeSection === 'profile' && managementView === 'settings'} type="button" onclick={() => select('profile')}>
+      <button aria-current={activeSection === 'profile' && managementView === 'settings' ? 'page' : undefined} type="button" onclick={() => select('profile')}>
         <Settings size={19} aria-hidden="true" /><span>{t('common.settings')}</span>
       </button>
-      <div class="mobile-preferences">
+      <div class="mt-3 grid gap-3 border-t border-[var(--fm-border)] px-3 pt-3">
         <LanguageSwitcher />
         <Select
           id="mobile-theme"
@@ -209,16 +232,6 @@
     min-height: 44px;
   }
 
-  .mobile-bar strong {
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-    font-size: 15px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .icon,
   .compose {
     display: inline-flex;
@@ -226,56 +239,49 @@
     min-height: 44px;
     align-items: center;
     justify-content: center;
-    border: 0;
     border-radius: var(--radius-md);
     color: var(--fm-text-secondary);
-    background: transparent;
   }
 
   .compose {
     gap: 6px;
     padding-inline: var(--space-3);
-    color: var(--fm-primary);
+    background: var(--fm-primary);
+    color: var(--fm-text-inverse);
+    border-radius: var(--radius-lg);
     font-weight: 600;
   }
 
-  .mobile-nav-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    padding-top: var(--space-3);
-  }
+  .mobile-nav-list { --control-default: 44px; }
 
-  .mobile-nav-list button {
+  .mobile-nav-list > button {
     display: grid;
-    grid-template-columns: 22px 1fr auto;
+    grid-template-columns: 22px minmax(0, 1fr) auto;
     min-height: 48px;
     align-items: center;
     gap: var(--space-3);
     padding: 0 var(--space-3);
-    border: 0;
     border-radius: var(--radius-md);
     color: var(--fm-text-secondary);
-    background: transparent;
     text-align: left;
   }
 
-  .mobile-nav-list button.active {
+  :global(.navigation-drawer) {
+    width: min(336px, calc(100vw - 48px));
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+  }
+
+  .mobile-nav-list button span { overflow-wrap: anywhere; }
+  .mobile-nav-list button:hover, .icon:hover { background: var(--fm-surface-hover); }
+  .mobile-nav-list button:active, .icon:active { background: var(--fm-primary-soft); }
+  .mobile-nav-list button[aria-current="page"] {
     color: var(--fm-primary);
     background: var(--fm-surface-selected);
     font-weight: 600;
   }
 
   .mobile-nav-list small {
-    font-size: 11px;
-  }
-
-  .mobile-preferences {
-    display: grid;
-    gap: var(--space-3);
-    margin-top: var(--space-3);
-    padding: var(--space-3) var(--space-3) 0;
-    border-top: 1px solid var(--fm-border);
+    font-size: 0.75rem;
   }
 
   @media (max-width: 900px) {
@@ -284,7 +290,10 @@
     }
   }
 
-  @media (max-width: 420px) {
+  .compose:hover:not(:disabled) { background: var(--fm-primary-hover); }
+  .compose:active:not(:disabled) { background: var(--fm-primary-pressed); }
+  .compose:disabled { opacity: .6; }
+  @media (max-width: 640px) {
     .mobile-bar { gap: var(--space-1); }
 
     .compose span {

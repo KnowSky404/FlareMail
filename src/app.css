@@ -232,7 +232,7 @@ select {
 @layer components {
 
 .fm-app-shell {
-  --fm-desktop-topbar-height: 48px;
+  --fm-desktop-topbar-height: 52px;
   min-height: 100dvh;
   background: var(--fm-canvas);
 }
@@ -260,7 +260,7 @@ select {
 
 .fm-workspace-shell {
   display: grid;
-  grid-template-columns: var(--fm-sidebar-width, 232px) minmax(0, 1fr);
+  grid-template-columns: var(--fm-sidebar-width, 224px) minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -326,7 +326,7 @@ select {
   }
 
   .fm-workspace-body {
-    height: calc(100dvh - 52px);
+    height: calc(100dvh - 52px - env(safe-area-inset-top));
     padding: 0;
   }
 
