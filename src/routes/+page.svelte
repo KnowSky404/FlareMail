@@ -24,6 +24,7 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import ReaderDialog from '$lib/components/ui/ReaderDialog.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
+  import { activeOverlay, dismissOverlayError, setOverlayFeedback, showOverlayError } from '$lib/components/ui/overlay';
   import ToastRegion from '$lib/components/ui/ToastRegion.svelte';
   import AuthExpiredNotice from '$lib/components/mail/AuthExpiredNotice.svelte';
   import { Banner, Button, Checkbox, DropdownMenu, IconButton, Select, Skeleton, TextField } from '$lib/components/ui';
@@ -420,7 +421,25 @@
     persistent?: boolean;
     timeoutMs?: number;
     action?: { label: string; run: () => void | Promise<void> };
-  } = {}) => toastController.push({ tone, message, ...options });
+  } = {}) => {
+    const push = () => toastController.push({ tone, message, ...options });
+    if (tone !== 'error' || options.action || !untrack(() => $activeOverlay)) return push();
+
+    // A confirmation may close as soon as its awaited callback settles.
+    // Let that teardown finish before choosing a single live destination.
+    const generation = workspaceAuthGeneration;
+    setTimeout(() => {
+      if (generation === workspaceAuthGeneration && !showOverlayError(message)) push();
+    }, 0);
+  };
+
+  setOverlayFeedback(overlayFeedback);
+
+  function revealFeedback(element: HTMLElement) {
+    const panel = element.closest<HTMLElement>('[role="dialog"]');
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+    element.scrollIntoView({ block: 'nearest' });
+  }
 
   const notifyError = (error: unknown, fallback: string) => {
     if (authExpired || isClientAuthExpired()) return;
@@ -3565,6 +3584,30 @@
   });
 </script>
 
+{#snippet sessionNotice()}
+  {#if authExpired}
+    <AuthExpiredNotice
+      busy={authRecoveryPending}
+      error={authRecoveryError}
+      onOpenSignIn={() => openReauthenticationTab()}
+      onRetry={recoverExpiredSession}
+    />
+  {/if}
+{/snippet}
+
+{#snippet overlayFeedback(token: object)}
+  {#if $activeOverlay?.token === token}
+    {#if authExpired}
+      <div use:revealFeedback class="max-h-[45dvh] shrink-0 overflow-y-auto pb-3">{@render sessionNotice()}</div>
+    {:else if $activeOverlay.error}
+      {#key $activeOverlay.error}
+        <div use:revealFeedback class="max-h-[40dvh] shrink-0 overflow-y-auto p-3 [overflow-wrap:anywhere]">
+          <Banner variant="danger" dismissible onDismiss={() => dismissOverlayError(token)}>{$activeOverlay.error.message}</Banner>
+        </div>
+      {/key}
+    {/if}
+  {/if}
+{/snippet}
 
 <svelte:head>
   <title>FlareMail</title>
@@ -3601,14 +3644,7 @@
     />
   {:else}
     <div class="fm-app-shell">
-      {#if authExpired}
-        <AuthExpiredNotice
-          busy={authRecoveryPending}
-          error={authRecoveryError}
-          onOpenSignIn={() => openReauthenticationTab()}
-          onRetry={recoverExpiredSession}
-        />
-      {/if}
+      {#if !$activeOverlay}{@render sessionNotice()}{/if}
       <AppTopbar
         {profile}
         {pending}

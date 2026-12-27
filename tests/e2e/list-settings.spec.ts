@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { TelegramSettings, TelegramSettingsPatch, TelegramWebhookStatus } from '../../src/lib/domain/telegram-settings';
@@ -11,17 +11,175 @@ async function expandQuarantine(page: Page) {
   if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
 }
 
+async function tabTo(page: Page, target: Locator, backwards = false) {
+  for (let step = 0; step < 60; step++) {
+    await page.keyboard.press(backwards ? 'Shift+Tab' : 'Tab');
+    if (await target.evaluate((element) => document.activeElement === element)) break;
+  }
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport({ ratio: 0.99 });
+  await expect(target).toHaveCSS('outline-style', 'solid');
+  await expect.poll(() => target.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(true);
+}
+
+test.describe('modal feedback', () => {
+  test.beforeEach(async ({}, testInfo) => {
+    test.skip(!testInfo.project.name.includes('desktop'), 'Uses the desktop label controls and focused reader.');
+  });
+
+  test('keeps failed writes in the active dialog exactly once', async ({ page }) => {
+    const writes: string[] = [];
+    await page.route('**/api/workspace/labels**', async (route) => {
+      const method = route.request().method();
+      if (method === 'GET') {
+        return route.fulfill({ json: { ok: true, data: { labels: [{ id: 'ui-label', name: 'UI Test' }] } } });
+      }
+      writes.push(method);
+      const status = method === 'PATCH' ? 409 : 503;
+      return route.fulfill({ status, json: { ok: false, error: { code: 'TEST_FAILURE' }, requestId: 'ui-' + status } });
+    });
+    await login(page);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    async function fail(trigger: Locator, submit: Locator, method: string, name?: string) {
+      const count = writes.length;
+      await trigger.press('Enter');
+      if (name) await dialog.getByLabel('标签名称').fill(name);
+      await submit.press('Space');
+      const alert = dialog.getByRole('alert');
+      await expect(alert).toContainText(method === 'PATCH' ? 'ui-409' : 'ui-503');
+      await expect(alert).toBeInViewport({ ratio: 0.99 });
+      await expect(page.locator('.toast-region [role=alert]')).toHaveCount(0);
+      expect(await page.locator('.fm-workspace-main').evaluate((element) => !!element.closest('[inert]'))).toBe(true);
+      await page.keyboard.press('Tab');
+      await expect(dialog.locator(':focus')).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+      await expect(page.locator('[role=alert]')).toHaveCount(0);
+      expect(writes.slice(count)).toEqual([method]);
+    }
+
+    await fail(button('新建标签'), button('保存'), 'POST', 'Create');
+    await page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' }).getByRole('checkbox').check();
+    await fail(button('批量管理标签'), button('添加到已选邮件'), 'PATCH');
+    await page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' }).getByRole('checkbox').uncheck();
+    await page.locator('.mail-list-item-button').filter({ hasText: 'E2E Inbox Welcome' }).click();
+    await button('展开专注阅读').press('Enter');
+    await expect(page.locator('[data-reader-dialog]')).toBeFocused();
+    await fail(button('管理标签'), dialog.getByRole('checkbox', { name: 'UI Test' }), 'PUT');
+    await expect(page.locator('[data-reader-dialog]')).toBeVisible();
+    await button('关闭专注阅读').press('Enter');
+    await page.route('**/api/workspace/mailbox?**', (route) => {
+      if (new URL(route.request().url()).searchParams.get('label') !== 'ui-label') return route.continue();
+      return route.fulfill({ json: { ok: true, data: { page: {
+        folder: 'label', labelId: 'ui-label', messages: [], filter: 'all', query: '',
+        deliveryStatus: null, searchTotal: 0, limit: 40, nextCursor: null, hasMore: false
+      } } } });
+    });
+    await button('UI Test').click();
+    await fail(button('重命名标签'), button('保存'), 'PATCH', 'Rename');
+    await fail(button('删除标签'), dialog.getByRole('button', { name: '删除标签' }), 'DELETE');
+  });
+
+  test('routes trash failures according to whether the confirmation stays open', async ({ page }) => {
+    await login(page);
+    const response = await page.request.get('/api/workspace/mailbox?folder=inbox&limit=20');
+    const message = (await response.json()).data.page.messages.find((item: { id: string }) => item.id === 'e2e-inbox-message');
+    const writes: string[] = [];
+    await page.route('**/api/workspace/trash**', async (route) => {
+      if (route.request().method() === 'GET') {
+        const payload = await (await route.fetch()).json();
+        payload.data.items = [{ id: message.id, kind: 'workspace', deletedAt: message.sentAt, originalFolder: 'inbox', message }];
+        return route.fulfill({ json: payload });
+      }
+      writes.push(route.request().method());
+      return route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_FAILURE' }, requestId: 'trash-503' } });
+    });
+    // The synthetic trash row has no persisted trash body.
+    await page.route('**/api/workspace/messages/e2e-inbox-message/body?**', (route) =>
+      route.fulfill({ json: { ok: true, data: { body: 'Synthetic trash body', attachments: [] } } })
+    );
+    await openFolder(page, '垃圾箱');
+    const trigger = page.getByRole('button', { name: '清空垃圾箱', exact: true });
+    const dialog = page.getByRole('dialog');
+    const toast = page.locator('.toast-region [role=alert]');
+    await expect(trigger).toBeEnabled();
+    await trigger.press('Enter');
+    await dialog.getByRole('button', { name: '清空垃圾箱' }).press('Enter');
+    await expect(dialog.getByRole('alert')).toContainText('trash-503');
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await expect(toast).toHaveCount(0);
+    await page.locator('.mail-list-item-button').first().click();
+    await page.getByRole('button', { name: '永久删除', exact: true }).click();
+    await dialog.getByRole('button', { name: '永久删除' }).press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(toast).toContainText('trash-503');
+    await expect(toast).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(1);
+    expect(writes).toEqual(['POST', 'DELETE']);
+  });
+
+  test('keeps one session recovery prompt inside a retained editor', async ({ page }) => {
+    await login(page);
+    let writes = 0;
+    await page.route('**/api/workspace/labels', (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      writes++;
+      return route.fulfill({ status: 401, contentType: 'text/html', body: '<html>Expired</html>' });
+    });
+    await page.getByRole('button', { name: '新建标签' }).press('Enter');
+    const editor = page.getByRole('dialog');
+    await editor.getByLabel('标签名称').fill('Keep me');
+    await editor.getByRole('button', { name: '保存' }).press('Enter');
+    await expect(editor.getByRole('heading', { name: '登录状态已过期' })).toBeVisible();
+    await expect(page.locator('[role=alert]')).toHaveCount(1);
+    await expect(editor.getByLabel('标签名称')).toHaveValue('Keep me');
+    await page.setViewportSize({ width: 320, height: 223 });
+    await tabTo(page, editor.getByRole('button', { name: '检查登录状态' }));
+    expect(writes).toBe(1);
+  });
+
+  test('dismisses a hover or keyboard tooltip before the reader', async ({ page, consoleErrors }) => {
+    await login(page);
+    await page.locator('.mail-list-item-button').filter({ hasText: 'E2E Inbox Welcome' }).click();
+    const trigger = page.getByRole('button', { name: '展开专注阅读' });
+    const reader = page.locator('[data-reader-dialog]');
+    for (const keyboard of [false, true]) {
+      await trigger.press('Enter');
+      await expect(reader).toBeFocused();
+      const labels = reader.getByRole('button', { name: '管理标签' });
+      if (keyboard) await tabTo(page, labels);
+      else {
+        await labels.hover();
+        await expect(reader).toBeFocused();
+      }
+      const tooltip = reader.getByRole('tooltip').filter({ hasText: '管理标签' });
+      await expect(tooltip).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(tooltip).toBeHidden();
+      await expect(reader).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+    }
+    await assertNoConsoleErrors(consoleErrors);
+  });
+});
+
 test('keeps mail reachable by keyboard in a 320 × 223 viewport', async ({ page, consoleErrors }) => {
   await login(page);
   await page.setViewportSize({ width: 320, height: 223 });
   const panel = page.locator('.mail-list-panel');
   const row = panel.locator('.mail-list-item-button').first();
-  await page.keyboard.press('Tab');
-  await row.focus();
-  await expect(row).toBeFocused();
-  await expect(row).toBeInViewport({ ratio: 0.99 });
+  await tabTo(page, row);
   await expect.poll(() => panel.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   const next = panel.getByRole('button', { name: '下一页', exact: true });
+  await tabTo(page, panel.locator('.mail-list-item-button').nth(1));
+  await tabTo(page, row, true);
+  // Check the far end without tabbing through the other 38 rows.
   await next.focus();
   await expect(next).toBeInViewport({ ratio: 0.99 });
   await row.focus();

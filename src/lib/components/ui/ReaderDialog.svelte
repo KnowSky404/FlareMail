@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte';
   import { X } from '@lucide/svelte';
   import { cn, focusRing } from './styles';
-  import { isTopOverlay, registerOverlay, renderedFocusables } from './overlay';
+  import { getOverlayFeedback, isTopOverlay, registerOverlay, renderedFocusables } from './overlay';
   import { useLocale } from '$lib/i18n/runtime.svelte';
 
   let {
@@ -27,6 +27,7 @@
   let readerElement = $state<HTMLElement>();
   let restoreElement: HTMLElement | null = null;
   const overlayToken = {};
+  const feedback = getOverlayFeedback();
   const stableId = (value: string) => {
     let hash = 0;
     for (const character of value) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
@@ -39,7 +40,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (!isTopOverlay(overlayToken)) return;
+    if (event.defaultPrevented || !isTopOverlay(overlayToken)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       onClose?.();
@@ -99,6 +100,7 @@
       {:else}
         <h2 id={`${readerId}-title`} class="sr-only">{title}</h2>
       {/if}
+      {@render feedback?.(overlayToken)}
       {#if children}<div class="min-h-0 flex-1">{@render children()}</div>{/if}
     </div>
   </div>

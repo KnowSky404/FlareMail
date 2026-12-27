@@ -1,6 +1,34 @@
-type OverlayToken = object;
+import { getContext, setContext, type Snippet } from 'svelte';
+import { readonly, writable } from 'svelte/store';
 
-const overlayStack: { token: OverlayToken; panel: HTMLElement }[] = [];
+type OverlayToken = object;
+type Overlay = { token: OverlayToken; panel: HTMLElement; error?: { message: string } };
+const top = writable<Overlay | null>(null);
+export const activeOverlay = readonly(top);
+
+// The workspace supplies the content. Other consumers can use the same
+// primitives without depending on the workspace or its session state.
+const feedbackKey = Symbol('overlayFeedback');
+export const setOverlayFeedback = (feedback: Snippet<[OverlayToken]>) => setContext(feedbackKey, feedback);
+export const getOverlayFeedback = () => getContext<Snippet<[OverlayToken]> | undefined>(feedbackKey);
+
+export function showOverlayError(message: string) {
+  const current = overlayStack.at(-1);
+  if (!current) return false;
+  current.error = { message };
+  top.set(current);
+  return true;
+}
+
+export function dismissOverlayError(token: OverlayToken) {
+  const current = overlayStack.at(-1);
+  if (!current || current.token !== token) return;
+  delete current.error;
+  top.set(current);
+  current.panel.focus({ preventScroll: true });
+}
+
+const overlayStack: Overlay[] = [];
 let originalBodyOverflow = '';
 const isolated = new Set<HTMLElement>();
 let observer: MutationObserver | undefined;
@@ -37,6 +65,7 @@ export function registerOverlay(token: OverlayToken, panel: HTMLElement) {
   }
   overlayStack.push({ token, panel });
   syncBackground();
+  top.set(overlayStack.at(-1) ?? null);
   document.body.style.overflow = 'hidden';
 
   let released = false;
@@ -47,6 +76,7 @@ export function registerOverlay(token: OverlayToken, panel: HTMLElement) {
     const index = overlayStack.findIndex((entry) => entry.token === token);
     if (index >= 0) overlayStack.splice(index, 1);
     syncBackground();
+    top.set(overlayStack.at(-1) ?? null);
     if (overlayStack.length === 0) {
       document.body.style.overflow = originalBodyOverflow;
       originalBodyOverflow = '';

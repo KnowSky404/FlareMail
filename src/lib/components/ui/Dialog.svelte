@@ -3,7 +3,7 @@
   import { untrack } from 'svelte';
   import { X } from '@lucide/svelte';
   import { cn, focusRing } from './styles';
-  import { isTopOverlay, registerOverlay, renderedFocusables } from './overlay';
+  import { getOverlayFeedback, isTopOverlay, registerOverlay, renderedFocusables } from './overlay';
   import { useLocale } from '$lib/i18n/runtime.svelte';
 
   type FocusTarget = HTMLElement | string | (() => HTMLElement | null | undefined) | null | undefined;
@@ -50,6 +50,7 @@
   let dialogElement = $state<HTMLDivElement>();
   let restoreElement: HTMLElement | null = null;
   const overlayToken = {};
+  const feedback = getOverlayFeedback();
   const stableId = (value: string) => {
     let hash = 0;
     for (const character of value) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
@@ -86,7 +87,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (!isTopOverlay(overlayToken)) return;
+    if (event.defaultPrevented || !isTopOverlay(overlayToken)) return;
     if (event.key === 'Escape' && dismissible) {
       event.preventDefault();
       onClose?.();
@@ -143,6 +144,7 @@
         <div class="min-w-0 [overflow-wrap:anywhere]"><h2 id={`${dialogId}-title`} class="break-words text-base font-semibold text-[var(--fm-text)]">{title}</h2>{#if description}<p id={`${dialogId}-description`} class="mt-1 break-words text-sm text-[var(--fm-text-muted)]">{description}</p>{/if}</div>
         {#if dismissible}<button class={cn('fm-touch-target grid size-8 shrink-0 place-items-center rounded text-[var(--fm-text-muted)] hover:bg-[var(--fm-surface-hover)] hover:text-[var(--fm-text)]', focusRing)} type="button" aria-label={t('common.close')} onclick={() => onClose?.()}><X class="size-4" aria-hidden="true" /></button>{/if}
       </div>
+      {@render feedback?.(overlayToken)}
       {#if children}<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">{@render children()}</div>{/if}
       {#if footer}<footer class="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--fm-border)] px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-3 sm:pb-3">{@render footer()}</footer>{/if}
     </div>
