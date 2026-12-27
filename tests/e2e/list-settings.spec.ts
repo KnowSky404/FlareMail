@@ -1907,6 +1907,28 @@ test('workspace deep link reconciles release and hides archive while quarantined
     await refreshGate;
     await route.fulfill({ response, json: payload });
   });
+  // Start each explicit write while the reader is still verified. Hold the
+  // PATCH until the remote metadata snapshot has already been taken, then
+  // commit it before the stale GET returns. Neither action is available
+  // from the unverified reader during that interval.
+  const holdFlag = async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    await reader.route('**/api/workspace/messages/*/flags', async route => {
+      started.resolve();
+      await gate.promise;
+      await route.continue();
+    }, { times: 1 });
+    return { started: started.promise, finish: async () => {
+      const response = reader.waitForResponse(r => r.request().method() === 'PATCH' && r.url().includes('/flags'));
+      gate.resolve();
+      expect((await response).ok()).toBe(true);
+    } };
+  };
+  const star = await holdFlag();
+  await detail.getByRole('button', { name: '加星', exact: true }).click();
+  await star.started;
+  await expect(detail.getByRole('button', { name: '取消星标', exact: true })).toBeVisible();
   await page.getByRole('button', { name: `释放到收件箱 ${subject}` }).click();
   await expect(page.getByText('邮件已释放到收件箱。')).toBeVisible();
   await refreshReady;
@@ -1914,10 +1936,8 @@ test('workspace deep link reconciles release and hides archive while quarantined
     headers: { origin: new URL(reader.url()).origin }, data: { read: remoteRead }
   });
   expect(readChanged.status()).toBe(200);
-  const flagged = reader.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/flags'));
-  await detail.getByRole('button', { name: '加星', exact: true }).click();
-  await flagged;
-  await expect(detail.getByRole('button', { name: '取消星标', exact: true })).toBeVisible();
+  await expect(detail.getByRole('button', { name: '取消星标', exact: true })).toHaveCount(0);
+  await star.finish();
   resumeRefresh();
   await expect(detail.getByText('如需回复或转发，请先返回隔离区并释放邮件。')).toHaveCount(0);
   await expect(detail.getByRole('button', { name: '取消星标', exact: true })).toBeVisible();
@@ -1940,21 +1960,23 @@ test('workspace deep link reconciles release and hides archive while quarantined
     await secondGate;
     await route.fulfill({ response, json: payload });
   });
+  const read = await holdFlag();
+  const nextRead = !remoteRead;
+  if (await readAction.isVisible()) await readAction.click();
+  else {
+    await detail.getByRole('button', { name: '更多邮件操作' }).click();
+    await reader.getByRole('menuitem', { name: remoteRead ? '标为未读' : '标为已读' }).click();
+  }
+  await read.started;
+  await expect(readAction).toHaveAttribute('aria-label', nextRead ? '标为未读' : '标为已读');
   await page.evaluate((messageId) => {
     const channel = new BroadcastChannel('flaremail-workspace-v1');
     channel.postMessage({ type: 'mailbox-refresh', id: messageId });
     channel.close();
   }, id);
   await secondReady;
-  const nextRead = !remoteRead;
-  const readPatched = reader.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/flags'));
-  if (await readAction.isVisible()) await readAction.click();
-  else {
-    await detail.getByRole('button', { name: '更多邮件操作' }).click();
-    await reader.getByRole('menuitem', { name: remoteRead ? '标为未读' : '标为已读' }).click();
-  }
-  await readPatched;
-  await expect(readAction).toHaveAttribute('aria-label', nextRead ? '标为未读' : '标为已读');
+  await expect(readAction).toHaveCount(0);
+  await read.finish();
   resumeSecond();
   await expect(detail.getByRole('button', { name: '加星', exact: true })).toBeVisible();
   await expect(readAction).toHaveAttribute('aria-label', nextRead ? '标为未读' : '标为已读');
