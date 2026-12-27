@@ -188,6 +188,7 @@
         <input
           class="size-4 accent-[var(--fm-primary)]"
           type="checkbox"
+          disabled={pending}
           checked={selectedForBulk}
           aria-label={t('mail.select', { subject: itemSubject })}
           onclick={(event) => event.stopPropagation()}

@@ -8,7 +8,7 @@
   import { page } from '$app/state';
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { Archive, Inbox, Mail, MailOpen, MoreHorizontal, Pencil, Star, Trash2, Tag } from '@lucide/svelte';
+  import { Archive, Inbox, Mail, MailOpen, MoreHorizontal, Pencil, Star, Trash2, Tag, X } from '@lucide/svelte';
   import type { PageData } from './$types';
   import { mailInboxCategories } from '$lib/domain/mail';
   import InboxCategoryTabs from '$lib/components/mail/InboxCategoryTabs.svelte';
@@ -59,7 +59,6 @@
     patchMailboxFlags,
     mergeMessageDelta,
     moveSelection,
-    reconcileBulkSelection,
     removeMessage,
     selectNextMessage,
     selectionCandidates,
@@ -71,7 +70,7 @@
   } from '$lib/client/mailbox-controller';
   import { LatestRequest } from '$lib/client/latest-request';
   import { MessageFlagsController, ReadActivationController } from '$lib/client/message-flags-controller';
-  import { selectedVisibleMessages } from '$lib/client/mailbox-selection';
+  import { projectMailboxSelection } from '$lib/client/mailbox-selection';
   import {
     createSession,
     deleteMessage,
@@ -831,19 +830,23 @@
       return matchesFilter;
     })
   );
-  const bulkSelectableIds = $derived.by(() => activeSection === 'drafts' || activeSection === 'trash' || activeSection === 'profile'
-    ? []
-    : visibleThreads.length
-      ? visibleThreads.map((thread) => thread.sectionLatestMessage.id)
-      : visibleMessages.map((message) => message.id));
+  const scopeName = $derived((mailIdentityFilter?.kind === 'domain'
+    ? mailIdentityOptions.domains.find((item) => item.id === mailIdentityFilter?.id)?.domainName
+    : mailIdentityOptions.addresses.find((item) => item.id === mailIdentityFilter?.id)?.email) ?? (mailIdentityFilter ? t('mail.identityFilter') : t('mail.allIdentities')));
+
   const selectedMessageIdSet = $derived(new Set(selectedMessageIds));
-  const bulkSelectedMessages = $derived(selectedVisibleMessages(visibleThreads, visibleMessages, selectedMessageIdSet));
+  const bulkSelection = $derived(activeSection === 'drafts' || activeSection === 'trash' || activeSection === 'profile'
+    ? { ids: [], selected: [] }
+    : projectMailboxSelection(visibleThreads, visibleMessages, selectedMessageIdSet));
+  const bulkSelectableIds = $derived(bulkSelection.ids);
+  const bulkSelectedMessages = $derived(bulkSelection.selected);
+  const bulkBusy = $derived(pending || bulkLabelPending || categoryPending || isTurningCurrentPage());
   const bulkHasDraftSelection = $derived(bulkSelectedMessages.some((message) => message.folder === 'drafts'));
   const bulkCanMutateMessages = $derived(bulkSelectedMessages.length > 0 && !bulkHasDraftSelection);
   const bulkInboxOnly = $derived(bulkCanMutateMessages && bulkSelectedMessages.every((message) => message.folder === 'inbox'));
   const bulkHasUnarchivedInbox = $derived(bulkInboxOnly && bulkSelectedMessages.some((message) => !message.archivedAt));
   const bulkHasArchivedInbox = $derived(bulkInboxOnly && bulkSelectedMessages.some((message) => Boolean(message.archivedAt)));
-  const bulkSelectedVisibleCount = $derived(bulkSelectableIds.filter((id) => selectedMessageIdSet.has(id)).length);
+  const bulkSelectedVisibleCount = $derived(bulkSelectedMessages.length);
   const bulkSelectedThreadCount = $derived(visibleThreads.filter((thread) =>
     Boolean(thread.sectionLatestMessage.threadKey) && selectedMessageIdSet.has(thread.sectionLatestMessage.id)
   ).length);
@@ -853,6 +856,23 @@
   $effect(() => {
     if (bulkSelectInput) bulkSelectInput.indeterminate = bulkSomeSelected;
   });
+
+  // A refresh can regroup an archived message under another row. Forget the
+  // hidden ID permanently and require a fresh opt-in to thread expansion.
+  $effect(() => {
+    if (selectedMessageIds.length !== bulkSelectedVisibleCount) {
+      selectedMessageIds = bulkSelectedMessages.map(({ id }) => id);
+      bulkThreadScope = 'selected';
+    }
+    if (!bulkSelectedThreadCount) bulkThreadScope = 'selected';
+    if (!bulkSelectedVisibleCount && !bulkLabelPending) bulkLabelDialogOpen = false;
+  });
+
+  function focusBulkGroup() {
+    // Keep the keyboard in the toolbar when its submitting control is disabled.
+    document.activeElement?.closest<HTMLElement>('.bulk-toolbar')?.focus();
+  }
+
   function revealBulkMenuItem(event: FocusEvent) {
     // A short window can fit only part of the keyboard-navigable menu.
     if (event.target instanceof HTMLElement && event.target.matches('[role="menuitem"]')) {
@@ -1628,14 +1648,14 @@
   }
 
   function openBulkLabelDialog() {
-    if (!bulkSelectedMessages.length) return;
+    if (bulkBusy || !bulkSelectedMessages.length) return;
     bulkLabelId = activeLabelId && userLabels.some((label) => label.id === activeLabelId)
       ? activeLabelId : userLabels[0]?.id ?? '';
     bulkLabelDialogOpen = true;
   }
 
   async function changeBulkLabel(enabled: boolean) {
-    if (bulkLabelPending || !bulkLabelId || !bulkSelectedMessages.length || !authenticated || authExpired) return;
+    if (bulkBusy || !bulkLabelId || !bulkSelectedMessages.length || !authenticated || authExpired) return;
     const request = bulkLabelRequest.begin();
     bulkLabelPending = true;
     try {
@@ -1788,7 +1808,8 @@
   }
 
   async function changeSelectedCategory(category: MailInboxCategory | null) {
-    if (categoryPending || pending || activeSection !== 'inbox' || !bulkSelectedMessages.length) return;
+    if (bulkBusy || !authenticated || authExpired || activeSection !== 'inbox' || !bulkSelectedMessages.length) return;
+    focusBulkGroup();
     categoryPending = true;
     const ids = bulkSelectedMessages.map((message) => message.id);
     try {
@@ -2151,8 +2172,6 @@
         deepLinkedMessage = openMessage;
         void refreshDeepLinkedMessage(openMessage);
       }
-      selectedMessageIds = reconcileBulkSelection(selectedMessageIds, currentMessages);
-      if (selectedMessageIds.length === 0) bulkThreadScope = 'selected';
     }
     if (
       activeSection === page.folder &&
@@ -2165,6 +2184,7 @@
   }
 
   function toggleBulkSelection(message: MailMessage) {
+    if (bulkBusy || !bulkSelectableIds.includes(message.id)) return;
     selectedMessageIds = selectedMessageIds.includes(message.id)
       ? selectedMessageIds.filter((id) => id !== message.id)
       : [...selectedMessageIds, message.id];
@@ -2172,15 +2192,21 @@
   }
 
   function selectAllVisible() {
-    const ids = bulkSelectableIds;
-    selectedMessageIds = bulkAllSelected
-      ? selectedMessageIds.filter((id) => !ids.includes(id))
-      : [...new Set([...selectedMessageIds, ...ids])];
+    if (bulkBusy) return;
+    selectedMessageIds = bulkAllSelected ? [] : [...bulkSelectableIds];
     bulkThreadScope = 'selected';
   }
 
+  function clearBulkSelection() {
+    if (bulkBusy) return;
+    selectedMessageIds = [];
+    bulkThreadScope = 'selected';
+    if (bulkSelectInput && !bulkSelectInput.disabled) bulkSelectInput.focus();
+    else document.getElementById('fm-mail-list')?.focus();
+  }
+
   async function handleBulkMutation(action: import('$lib/domain/mail').MailboxMutationAction) {
-    if (!selectedMessageIds.length || !['inbox', 'sent', 'archive', 'starred', 'label'].includes(activeSection)) return;
+    if (bulkBusy || !authenticated || authExpired || !bulkSelectedMessages.length || !['inbox', 'sent', 'archive', 'starred', 'label'].includes(activeSection)) return;
     if (bulkHasDraftSelection) {
       notify(t('mail.bulkDraftRestriction'), 'info');
       return;
@@ -2188,6 +2214,7 @@
     if (activeSection === 'label' && !activeLabelId) return;
     const archiveAction = action === 'archive' || action === 'unarchive';
     const authGeneration = workspaceAuthGeneration;
+    focusBulkGroup();
     pending = true;
     try {
       const selected = bulkSelectedMessages;
@@ -4057,6 +4084,7 @@
                     query={searchQuery}
                     filter={mailFilter}
                     identityFilter={mailIdentityFilter}
+                    {scopeName}
                     identityOptions={mailIdentityOptions}
                     loading={activeSection === 'trash' ? trashLoading || trashRefreshing : mailboxLoading || mailboxRefreshing || mailboxLoadingMore}
                     {mailSearch}
@@ -4079,7 +4107,7 @@
                   {/if}
                   {#if activeSection !== 'drafts' && activeSection !== 'trash'}
                     <div class="list-tools" class:combined={activeSection === 'inbox' && !bulkExpanded}>
-                      <div class="bulk-toolbar" role="group" aria-label={t('mail.bulkActions')}>
+                      <div class="bulk-toolbar" class:expanded={bulkExpanded} role="group" tabindex="-1" aria-busy={bulkBusy} aria-label={t('mail.bulkActions')}>
                         <label class="bulk-select-control fm-touch-target" title={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}>
                           <input
                             bind:this={bulkSelectInput}
@@ -4087,22 +4115,27 @@
                             checked={bulkAllSelected}
                             aria-label={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}
                             aria-checked={bulkSomeSelected ? 'mixed' : bulkAllSelected ? 'true' : 'false'}
-                            disabled={bulkSelectableIds.length === 0 || mailboxLoading || Boolean(mailboxError)}
+                            disabled={bulkBusy || bulkSelectableIds.length === 0 || mailboxLoading || Boolean(mailboxError)}
                             onchange={selectAllVisible}
                           />
                         </label>
-                        <span class="bulk-context">
-                          {bulkSelectedVisibleCount > 0
-                            ? translateCount(i18n.locale, 'mail.selectedCount', bulkSelectedVisibleCount)
-                            : t('mail.selectPage')}
-                        </span>
-                        {#if bulkSelectedVisibleCount > 0}
+                        <div class="bulk-summary" role="status" aria-atomic="true">
+                          {#if bulkExpanded}
+                            <strong class="bulk-context block text-[var(--fm-text)]">{translateCount(i18n.locale, 'mail.selectedCount', bulkSelectedVisibleCount)}</strong>
+                            <bdi class="block truncate" title={scopeName}>{scopeName}</bdi>
+                          {:else}
+                            {t('mail.selectPage')}
+                          {/if}
+                        </div>
+                        {#if bulkExpanded}
                           {#if bulkSelectedThreadCount > 0 && activeSection !== 'starred' && activeSection !== 'label'}
                             <label class="thread-scope inline-flex min-w-0" title={t('mail.threadScopeDescription')}>
                               <span class="sr-only">{t('mail.threadScope')}</span>
                               <select
-                                class="min-h-8 w-full min-w-0 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-1 text-xs text-[var(--fm-text)]"
+                                class="min-h-8 w-full min-w-0 rounded-[var(--radius-md)] border border-[var(--fm-border-strong)] bg-[var(--fm-surface)] px-1 text-xs text-[var(--fm-text)]"
                                 aria-label={t('mail.threadScope')}
+                                aria-describedby="bulk-scope-description"
+                                disabled={bulkBusy}
                                 value={bulkThreadScope}
                                 onchange={(event) => (bulkThreadScope = event.currentTarget.value as 'selected' | 'filtered' | 'owner')}
                               >
@@ -4110,43 +4143,49 @@
                                 <option value="filtered">{t('mail.threadScopeFiltered')}</option>
                                 <option value="owner">{t('mail.threadScopeOwner')}</option>
                               </select>
-                              <span class="sr-only">{t('mail.threadScopeDescription')}</span>
+                              <span id="bulk-scope-description" class="sr-only">{t('mail.threadScopeDescription')}</span>
                             </label>
                           {/if}
                           <div class="bulk-actions" onfocusin={revealBulkMenuItem}>
                             {#if activeSection === 'inbox'}
-                              <DropdownMenu id="inbox-category-actions" viewportAware showChevron={false} triggerAriaLabel={t('mail.category.move')} triggerTitle={t('mail.category.move')} class="bulk-action-menu">
+                              <DropdownMenu disabled={bulkBusy} id="inbox-category-actions" viewportAware showChevron={false} triggerAriaLabel={t('mail.category.move')} triggerTitle={t('mail.category.move')} class="bulk-action-menu">
                                 {#snippet trigger()}<Inbox class="size-4" aria-hidden="true" />{/snippet}
                                 {#snippet children()}
                                   {#each inboxCategories as category}
-                                    <button class="menu-action" role="menuitem" type="button" disabled={categoryPending || pending} onclick={() => void changeSelectedCategory(category)}>{t(`mail.category.${category}`)}</button>
+                                    <button class="menu-action" role="menuitem" type="button" disabled={bulkBusy} onclick={() => void changeSelectedCategory(category)}>{t(`mail.category.${category}`)}</button>
                                   {/each}
-                                  <button class="menu-action" role="menuitem" type="button" disabled={categoryPending || pending} onclick={() => void changeSelectedCategory(null)}>{t('mail.category.automatic')}</button>
+                                  <button class="menu-action" role="menuitem" type="button" disabled={bulkBusy} onclick={() => void changeSelectedCategory(null)}>{t('mail.category.automatic')}</button>
                                 {/snippet}
                               </DropdownMenu>
                             {/if}
-                            <IconButton ariaLabel={t('label.bulkManage')} title={t('label.bulkManage')} size="sm" disabled={pending || bulkLabelPending} onclick={openBulkLabelDialog}><Tag class="size-4" aria-hidden="true" /></IconButton>
+                            <IconButton ariaLabel={t('label.bulkManage')} title={t('label.bulkManage')} size="sm" disabled={bulkBusy} onclick={openBulkLabelDialog}><Tag class="size-4" aria-hidden="true" /></IconButton>
                             {#if activeSection === 'archive' || ((activeSection === 'starred' || activeSection === 'label') && bulkHasArchivedInbox)}
-                              <IconButton ariaLabel={t('mail.moveToInbox')} title={t('mail.moveToInbox')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('unarchive')}><Inbox class="size-4" aria-hidden="true" /></IconButton>
+                              <IconButton ariaLabel={t('mail.moveToInbox')} title={t('mail.moveToInbox')} size="sm" disabled={bulkBusy} onclick={() => void handleBulkMutation('unarchive')}><Inbox class="size-4" aria-hidden="true" /></IconButton>
                             {/if}
                             {#if activeSection === 'inbox' || ((activeSection === 'starred' || activeSection === 'label') && bulkHasUnarchivedInbox)}
-                              <IconButton ariaLabel={t('shell.archive')} title={t('shell.archive')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('archive')}><Archive class="size-4" aria-hidden="true" /></IconButton>
+                              <IconButton ariaLabel={t('shell.archive')} title={t('shell.archive')} size="sm" disabled={bulkBusy} onclick={() => void handleBulkMutation('archive')}><Archive class="size-4" aria-hidden="true" /></IconButton>
                             {/if}
                             {#if bulkCanMutateMessages}
-                              <IconButton ariaLabel={t('mail.markRead')} title={t('mail.markRead')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('read')}><MailOpen class="size-4" aria-hidden="true" /></IconButton>
-                              <IconButton ariaLabel={t('mail.moveTrash')} title={t('mail.moveTrash')} variant="ghost" size="sm" class="text-[var(--fm-danger)]" disabled={pending} onclick={() => void handleBulkMutation('trash')}><Trash2 class="size-4" aria-hidden="true" /></IconButton>
-                              <DropdownMenu id="bulk-more-actions" viewportAware align="end" showChevron={false} triggerAriaLabel={t('mail.moreActions')} triggerTitle={t('mail.moreActions')} class="bulk-action-menu">
+                              <IconButton ariaLabel={t('mail.markRead')} title={t('mail.markRead')} size="sm" disabled={bulkBusy} onclick={() => void handleBulkMutation('read')}><MailOpen class="size-4" aria-hidden="true" /></IconButton>
+                              <IconButton ariaLabel={t('mail.moveTrash')} title={t('mail.moveTrash')} variant="ghost" size="sm" class="text-[var(--fm-danger)]" disabled={bulkBusy} onclick={() => void handleBulkMutation('trash')}><Trash2 class="size-4" aria-hidden="true" /></IconButton>
+                              <DropdownMenu disabled={bulkBusy} id="bulk-more-actions" viewportAware align="end" showChevron={false} triggerAriaLabel={t('mail.moreActions')} triggerTitle={t('mail.moreActions')} class="bulk-action-menu">
                                 {#snippet trigger()}
                                   <MoreHorizontal class="size-4" aria-hidden="true" />
                                 {/snippet}
                                 {#snippet children()}
-                                  <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('unread')}><Mail class="size-4" aria-hidden="true" />{t('mail.markUnread')}</button>
-                                  <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('star')}><Star class="size-4" aria-hidden="true" />{t('mail.star')}</button>
-                                  <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('unstar')}><Star class="size-4" aria-hidden="true" />{t('mail.unstar')}</button>
+                                  <button class="menu-action" role="menuitem" type="button" disabled={bulkBusy} onclick={() => void handleBulkMutation('unread')}><Mail class="size-4" aria-hidden="true" />{t('mail.markUnread')}</button>
+                                  <button class="menu-action" role="menuitem" type="button" disabled={bulkBusy} onclick={() => void handleBulkMutation('star')}><Star class="size-4" aria-hidden="true" />{t('mail.star')}</button>
+                                  <button class="menu-action" role="menuitem" type="button" disabled={bulkBusy} onclick={() => void handleBulkMutation('unstar')}><Star class="size-4" aria-hidden="true" />{t('mail.unstar')}</button>
                                 {/snippet}
                               </DropdownMenu>
                             {/if}
+                            <IconButton ariaLabel={t('mail.clearSelection')} size="sm" class="bulk-clear text-[var(--fm-primary)]" disabled={bulkBusy} onclick={clearBulkSelection}><X class="size-4" aria-hidden="true" /></IconButton>
                           </div>
+                          {#if bulkSelectedThreadCount && bulkThreadScope !== 'selected'}
+                            <p class="w-full px-2 py-1 text-xs text-[var(--fm-text)]" role="status">
+                              {t(bulkThreadScope === 'owner' ? 'mail.ownerScopeNotice' : 'mail.filteredScopeNotice')}
+                            </p>
+                          {/if}
                         {/if}
                       </div>
                       {#if bulkHasDraftSelection}
@@ -4161,7 +4200,7 @@
                     {compactCategories}
                     category={activeSection === 'inbox' ? inboxCategory : undefined}
                     fullWidth={readingLayout === 'list' && desktopWorkspace.current}
-                    {pending}
+                    pending={bulkBusy}
                     onArchive={activeSection !== 'trash' ? handleRowArchive : undefined}
                     onToggleRead={activeSection !== 'trash' ? handleToggleRead : undefined}
                     onRemove={activeSection !== 'trash' ? handleDeleteMessage : undefined}
@@ -4427,8 +4466,8 @@
       {/if}
       <div class="mt-5 grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:flex sm:flex-wrap sm:justify-end">
         <Button variant="secondary" class="w-full sm:w-auto" disabled={bulkLabelPending} onclick={() => (bulkLabelDialogOpen = false)}>{t('common.cancel')}</Button>
-        <Button variant="outline" class="w-full sm:w-auto" loading={bulkLabelPending} disabled={!bulkLabelId || authExpired} onclick={() => void changeBulkLabel(false)}>{t('label.removeFromSelected')}</Button>
-        <Button variant="primary" class="w-full min-[360px]:col-span-2 sm:w-auto" loading={bulkLabelPending} disabled={!bulkLabelId || authExpired} onclick={() => void changeBulkLabel(true)}>{t('label.addToSelected')}</Button>
+        <Button variant="outline" class="w-full sm:w-auto" loading={bulkLabelPending} disabled={bulkBusy || !bulkLabelId || !bulkSelectedVisibleCount || authExpired} onclick={() => void changeBulkLabel(false)}>{t('label.removeFromSelected')}</Button>
+        <Button variant="primary" class="w-full min-[360px]:col-span-2 sm:w-auto" loading={bulkLabelPending} disabled={bulkBusy || !bulkLabelId || !bulkSelectedVisibleCount || authExpired} onclick={() => void changeBulkLabel(true)}>{t('label.addToSelected')}</Button>
       </div>
     </Dialog>
 
@@ -4603,7 +4642,7 @@
     flex-wrap: nowrap;
   }
 
-  .combined .bulk-context {
+  .combined .bulk-summary {
     max-width: clamp(4rem, 100cqi - 16.25rem, 9rem);
   }
 
@@ -4639,7 +4678,7 @@
     accent-color: var(--fm-primary);
   }
 
-  .bulk-context {
+  .bulk-summary {
     min-width: 0;
     color: var(--fm-text-muted);
     font-size: 0.75rem;
@@ -4647,8 +4686,11 @@
     overflow-wrap: anywhere;
   }
 
+  .expanded { background: var(--fm-primary-soft); outline-offset: -2px; }
+  .expanded .bulk-summary { max-width: min(31%, 14rem); }
+
   .thread-scope {
-    flex: 1 1 max-content;
+    flex: 1 1 9rem;
     max-width: min(20rem, 100%);
     margin-left: auto;
   }
@@ -4662,6 +4704,12 @@
     margin-left: auto;
   }
 
+  @container (width < 360px) {
+    .expanded { padding-inline: 4px; }
+    .bulk-actions { gap: 0; }
+    .thread-scope { flex-basis: 0; }
+  }
+
   @container (width < 720px) {
     .bulk-actions {
       flex-basis: 100%;
@@ -4669,12 +4717,14 @@
     }
   }
 
-  :global(.bulk-action-menu > button) {
+  :global(.bulk-action-menu .fm-menu-trigger) {
     width: var(--control-compact);
     height: var(--control-compact);
     padding: 0;
     color: var(--fm-text-secondary);
   }
+
+  :global(.bulk-action-menu .fm-menu-trigger:disabled) { opacity: .5; }
 
   :global(.bulk-action-menu [role='menu']) {
     width: 13rem;
@@ -4720,7 +4770,7 @@
 
   @media (max-width: 900px), (any-pointer: coarse) {
     .bulk-select-control,
-    :global(.bulk-action-menu > button) {
+    :global(.bulk-action-menu .fm-menu-trigger) {
       width: 44px;
       height: 44px;
     }

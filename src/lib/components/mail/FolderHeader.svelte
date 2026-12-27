@@ -16,6 +16,7 @@
     unreadCount = 0,
     query = '',
     filter = 'all',
+    scopeName,
     identityFilter = null,
     identityOptions = { domains: [], addresses: [] },
     loading = false,
@@ -32,6 +33,7 @@
     unreadCount?: number;
     query?: string;
     filter?: MailFilter;
+    scopeName: string;
     identityFilter?: MailboxIdentityFilter | null;
     identityOptions?: WorkspaceSnapshot['mailIdentityOptions'];
     loading?: boolean;
@@ -63,10 +65,6 @@
     ? translateCount(i18n.locale, 'mail.resultCount', count)
     : translateCount(i18n.locale, 'mail.folderCount', count));
   const identityValue = $derived(identityFilter ? `${identityFilter.kind}:${identityFilter.id}` : '');
-
-  const scopeName = $derived((identityFilter?.kind === 'domain'
-    ? identityOptions.domains.find((item) => item.id === identityFilter?.id)?.domainName
-    : identityOptions.addresses.find((item) => item.id === identityFilter?.id)?.email) ?? (identityFilter ? t('mail.identityFilter') : t('mail.allIdentities')));
 
   function changeIdentity(value: string) {
     if (!value) {
