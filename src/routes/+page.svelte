@@ -7,10 +7,10 @@
   import { afterNavigate, beforeNavigate, goto, replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick, untrack } from 'svelte';
-  import { MediaQuery } from 'svelte/reactivity';
+  import { MediaQuery, SvelteSet } from 'svelte/reactivity';
   import { Archive, Inbox, Mail, MailOpen, MoreHorizontal, Pencil, Star, Trash2, Tag, X } from '@lucide/svelte';
   import type { PageData } from './$types';
-  import { mailInboxCategories } from '$lib/domain/mail';
+  import { isInboundMessageId, mailInboxCategories } from '$lib/domain/mail';
   import InboxCategoryTabs from '$lib/components/mail/InboxCategoryTabs.svelte';
   import FolderHeader from '$lib/components/mail/FolderHeader.svelte';
   import LoginView from '$lib/components/mail/LoginView.svelte';
@@ -504,6 +504,7 @@
     trashController.reset();
     targetMessageRequest.cancel();
     syncMessageRequest.cancel();
+    readerCheckScope = null;
     deepLinkedRefreshError = null;
     draftOpenRequest.cancel();
     inboundDetailCache.cancel();
@@ -771,11 +772,13 @@
   $effect(() => {
     void targetMessageRevision;
     const targetId = urlMessageId;
+    const scope = mailboxViewScope;
+    const generation = workspaceAuthGeneration;
     const section = activeSection;
     if (
       !authenticated ||
       authExpired ||
-      !targetId ||
+      !targetId || parseMailSearchQuery(urlQuery).filters.is.includes('trash') ||
       section === 'profile' ||
       section === 'trash' ||
       (section !== 'inbox' && section !== 'archive' && section !== 'sent' && section !== 'drafts' &&
@@ -795,15 +798,25 @@
         const result = section === 'drafts'
           ? await fetchDraftDetail(targetId, request.signal, { activeOnly: true })
           : await fetchWorkspaceMessage(targetId, request.signal);
-        if (!request.isCurrent() || urlMessageId !== targetId || activeSection !== section) return;
+        if (!request.isCurrent() || urlMessageId !== targetId || activeSection !== section ||
+            scope !== mailboxViewScope || generation !== workspaceAuthGeneration || authExpired) return;
+        if (result.message.id !== targetId || !messageMatchesIdentity(result.message) ||
+            (section === 'drafts' ? result.message.folder !== 'drafts' :
+              result.message.source !== (isInboundMessageId(targetId) ? 'inbound' : 'workspace'))) {
+          notify(t('notify.targetMessageFailed'), 'error');
+          return;
+        }
         // An explicit older-message link is independent of the current page cursor.
         // Keep the category, search and identity scope rather than injecting a row.
         deepLinkedMessage = result.message;
         selectedMessageId = targetId;
         mobileDetailOpen = true;
       } catch (error) {
-        if (request.signal.aborted || !request.isCurrent()) return;
-        if (error instanceof ClientApiError && (error.status === 401 || error.status === 403 || error.status === 404)) {
+        if (request.signal.aborted || !request.isCurrent() || scope !== mailboxViewScope ||
+            generation !== workspaceAuthGeneration || authExpired || urlMessageId !== targetId) return;
+        if (error instanceof ClientApiError && error.status === 404 &&
+            error.code === (section === 'drafts' ? 'DRAFT_NOT_FOUND' : 'MESSAGE_NOT_FOUND')) {
+          suppressedSelectionScope = mailboxViewScope;
           selectedMessageId = null;
           mobileDetailOpen = false;
           updateWorkspaceUrl({ messageId: null }, true);
@@ -1031,6 +1044,27 @@
     return `${trash ? 'trash' : 'active'}:${message.folder}:${message.id}`;
   }
 
+  // A sync invalidates this typed record even if navigation interrupts its check.
+  // A later opening must not fall through to the legacy detail endpoint from a stale row.
+  const unverifiedReaders = new SvelteSet<string>();
+  const readerKey = (message: MailMessage) => JSON.stringify([message.source, message.folder, message.id]);
+  const readerBlocked = $derived(Boolean(!readingTrash && selectedMessage && unverifiedReaders.has(readerKey(selectedMessage))));
+  const readerScope = $derived(JSON.stringify([mailboxViewScope, mailboxPageNumber, readUrlScope(urlState),
+    urlMessageId, selectedMessageId, selectedMessage && readerKey(selectedMessage), readingTrash]));
+  let readerCheckScope: string | null = null;
+
+  $effect.pre(() => {
+    const scope = readerScope;
+    const verify = authenticated && !authExpired && readerBlocked;
+    untrack(() => {
+      if (readerCheckScope !== null && readerCheckScope !== scope) {
+        syncMessageRequest.cancel();
+        readerCheckScope = null;
+      }
+      if (verify && selectedMessage && readerCheckScope === null) void verifyReader(selectedMessage);
+    });
+  });
+
   const selectedBodyKey = $derived(selectedMessage ? bodyCacheKey(selectedMessage) : '');
   const selectedWorkspaceBody = $derived(
     selectedMessage && selectedMessage.source === 'workspace'
@@ -1204,7 +1238,7 @@
   $effect(() => {
     if (
       !authExpired &&
-      messageReaderVisible &&
+      messageReaderVisible && !readerBlocked &&
       selectedMessage &&
       selectedMessage.source === 'inbound' &&
       !inboundDetails[selectedMessage.id] &&
@@ -1218,7 +1252,7 @@
   $effect(() => {
     if (
       !authExpired &&
-      messageReaderVisible &&
+      messageReaderVisible && !readerBlocked &&
       selectedMessage &&
       selectedMessage.source === 'workspace' &&
       !workspaceBodies[selectedBodyKey] &&
@@ -1263,7 +1297,7 @@
   $effect(() => {
     if (
       !authExpired &&
-      messageReaderVisible &&
+      messageReaderVisible && !readerBlocked &&
       selectedMessage &&
       !readingTrash &&
       selectedMessage.folder === 'sent' &&
@@ -1301,6 +1335,8 @@
       deepLinkedMessage = null;
       deepLinkedRefreshError = null;
       deepLinkedFlagRevisions.clear();
+      unverifiedReaders.clear();
+      acceptedMailboxPage = undefined;
       cancelLabelActions();
       labelEditorInterrupted = false;
       resetComposeState();
@@ -1377,6 +1413,8 @@
     deepLinkedMessage = null;
     deepLinkedRefreshError = null;
     deepLinkedFlagRevisions.clear();
+    unverifiedReaders.clear();
+    acceptedMailboxPage = undefined;
     profile = initial.profile;
     mailbox = initial.mailbox;
     activeSection = initial.activeSection;
@@ -1427,7 +1465,7 @@
   }
 
   async function loadInboundDetail(message: MailMessage, force = false) {
-    if (authExpired || message.source === 'workspace') {
+    if (authExpired || (!readingTrash && unverifiedReaders.has(readerKey(message))) || message.source === 'workspace') {
       return false;
     }
     return inboundDetailCache.load(
@@ -1438,7 +1476,7 @@
   }
 
   async function loadDeliveryDetail(message: MailMessage, force = false) {
-    if (authExpired || readingTrash || message.folder !== 'sent' || message.source !== 'workspace') {
+    if (authExpired || readingTrash || unverifiedReaders.has(readerKey(message)) || message.folder !== 'sent' || message.source !== 'workspace') {
       return false;
     }
     return deliveryDetailCache.load(
@@ -1449,7 +1487,7 @@
   }
 
   async function loadWorkspaceBody(message: MailMessage, force = false) {
-    if (authExpired || message.source === 'inbound') return false;
+    if (authExpired || (!readingTrash && unverifiedReaders.has(readerKey(message))) || message.source === 'inbound') return false;
     const trash = readingTrash;
     return workspaceBodyCache.load(
       bodyCacheKey(message, trash),
@@ -2082,9 +2120,9 @@
         void refreshWorkspace(false);
         void reloadMailLabels();
         const current = selectedMessage;
-        if (deepLinkedMessage && current?.id === deepLinkedMessage.id) refreshDeepLinkedMessage(current);
+        if (current && !readingTrash) void verifyReader(current);
         else if (deepLinkedMessage) deepLinkedMessage = null;
-        if (current) {
+        if (current && readingTrash) {
           if (current.source === 'inbound') void loadInboundDetail(current, true);
           else void loadWorkspaceBody(current, true);
           if (current.folder === 'sent' && current.source === 'workspace') void loadDeliveryDetail(current, true);
@@ -2119,38 +2157,84 @@
   }
 
   function refreshDeepLinkedMessage(current: MailMessage) {
-    if (!authenticated || authExpired || deepLinkedMessage?.id !== current.id) return;
-    const section = activeSection;
+    if (!authenticated || authExpired || deepLinkedMessage?.id !== current.id || readingTrash ||
+        selectedMessageId !== current.id || unverifiedReaders.has(readerKey(current))) return;
+    return reconcileReader(current);
+  }
+
+  function verifyReader(current: MailMessage, freshPage?: Promise<MailboxPage | undefined>) {
+    targetMessageRequest.cancel();
+    readActivation.suppress(current.id);
+    selectedMessageId = current.id;
+    deepLinkedMessage = current;
+    unverifiedReaders.add(readerKey(current));
+    deepLinkedRefreshError = null;
+    if (current.source === 'inbound') inboundDetailCache.invalidate(current.id);
+    else {
+      workspaceBodyCache.invalidate(bodyCacheKey(current, false));
+      if (current.folder === 'sent') deliveryDetailCache.invalidate(current.id);
+    }
+    return reconcileReader(current, freshPage);
+  }
+
+  async function reconcileReader(current: MailMessage, freshPage?: Promise<MailboxPage | undefined>) {
+    const key = readerKey(current);
+    const scope = readerScope;
+    readerCheckScope = scope;
+    const generation = workspaceAuthGeneration;
     const flagRevision = deepLinkedFlagRevisions.get(current.id) ?? { read: 0, starred: 0 };
     const request = syncMessageRequest.begin();
-    const fetchDetail = current.folder === 'drafts'
-      ? fetchDraftDetail(current.id, request.signal, { activeOnly: true })
-      : fetchWorkspaceMessage(current.id, request.signal);
-    return fetchDetail.then((result) => {
-      if (!request.isCurrent() || !authenticated || authExpired || deepLinkedMessage?.id !== current.id) return;
-      if (activeSection !== section || selectedMessageId !== current.id) {
-        deepLinkedMessage = null;
-        if (deepLinkedRefreshError === current.id) deepLinkedRefreshError = null;
-        return;
+    const ownsReader = () => request.isCurrent() && authenticated && !authExpired &&
+      generation === workspaceAuthGeneration && scope === readerScope && !readingTrash &&
+      deepLinkedMessage && readerKey(deepLinkedMessage) === key;
+    const draft = current.folder === 'drafts';
+    // /messages/email:... always routes to inbound. A legacy workspace ID
+    // in that namespace cannot be proven missing by that endpoint.
+    const routable = draft || isInboundMessageId(current.id) === (current.source === 'inbound');
+    try {
+      const page = freshPage && await freshPage;
+      if (!ownsReader()) return;
+      let message = page?.messages.find(item => readerKey(item) === key);
+      if (!message) {
+        if (!routable) throw new Error('Ambiguous message source');
+        const result = draft
+          ? await fetchDraftDetail(current.id, request.signal, { activeOnly: true })
+          : await fetchWorkspaceMessage(current.id, request.signal);
+        if (!ownsReader()) return;
+        message = result.message;
       }
-      const refreshed = flagController.overlay(result.message);
+      if (!message || readerKey(message) !== key || !messageMatchesIdentity(message) ||
+          typeof message.read !== 'boolean' || typeof message.starred !== 'boolean' ||
+          typeof message.subject !== 'string') throw new Error('Unverified reader metadata');
+      const retained = deepLinkedMessage;
+      if (!retained) return;
+      const refreshed = flagController.overlay(message);
       const latestRevision = deepLinkedFlagRevisions.get(current.id);
       deepLinkedMessage = {
         ...refreshed,
-        read: (latestRevision?.read ?? 0) === flagRevision.read ? refreshed.read : deepLinkedMessage.read,
-        starred: (latestRevision?.starred ?? 0) === flagRevision.starred ? refreshed.starred : deepLinkedMessage.starred
+        read: (latestRevision?.read ?? 0) === flagRevision.read ? refreshed.read : retained.read,
+        starred: (latestRevision?.starred ?? 0) === flagRevision.starred ? refreshed.starred : retained.starred
       };
-      if (deepLinkedRefreshError === current.id) deepLinkedRefreshError = null;
-    }).catch((error) => {
-      if (!request.isCurrent() || !authenticated || authExpired || deepLinkedMessage?.id !== current.id) return;
-      const stillSelected = activeSection === section && selectedMessageId === current.id;
-      if (error instanceof ClientApiError && error.status === 404) {
+      deepLinkedRefreshError = null;
+      unverifiedReaders.delete(key);
+    } catch (error) {
+      if (!ownsReader()) return;
+      if (routable && error instanceof ClientApiError && error.status === 404 &&
+          error.code === (draft ? 'DRAFT_NOT_FOUND' : 'MESSAGE_NOT_FOUND')) {
+        targetMessageRequest.cancel();
+        suppressedSelectionScope = mailboxViewScope;
+        retainedSplitMessageId = null;
         clearRetainedMessage(current.id);
-        if (stillSelected) void closeMobileDetail();
+        void closeMobileDetail();
+        notify(t('notify.messageUnavailable'), 'warning');
         return;
       }
-      if (stillSelected) deepLinkedRefreshError = current.id;
-    });
+      deepLinkedRefreshError = current.id;
+    }
+  }
+
+  function retryReaderStatus() {
+    if (selectedMessage && !authExpired && authenticated && !readingTrash) void verifyReader(selectedMessage);
   }
 
   function handleWorkspaceSync(event: import('$lib/client/workspace-sync').WorkspaceSyncEvent, refreshNotifications = true) {
@@ -2196,31 +2280,31 @@
       }
       if (!event.id) {
         deliveryDetailCache.reset();
-        if (current?.folder === 'sent' && messageReaderVisible) {
-          void loadDeliveryDetail(current, true);
-        }
       }
     }
 
     mailboxController.invalidate();
     metricsCache.clear();
-    if (event.id) invalidateMessageCaches(event.id);
-    const current = event.id && selectedMessage?.id === event.id ? selectedMessage : null;
-    const cached = deepLinkedMessage && (!event.id || deepLinkedMessage.id === event.id) ? deepLinkedMessage : null;
-    if (event.id && event.id === urlMessageId && !cached) {
+    const current = selectedMessage && (!event.id || event.id === selectedMessage.id) ? selectedMessage : null;
+    const active = current && (!urlMessageId || urlMessageId === current.id) && activeSection !== 'profile' && !readingTrash &&
+      !parseMailSearchQuery(urlQuery).filters.is.includes('trash') ? current : null;
+    if (event.id && !active) invalidateMessageCaches(event.id);
+    if (!active && urlMessageId && (!event.id || event.id === urlMessageId)) {
       targetMessageRequest.cancel();
       targetMessageRevision++;
     }
-    if (cached) {
-      if (cached.id === selectedMessage?.id) void refreshDeepLinkedMessage(cached);
-      else clearRetainedMessage(cached.id);
+    if (deepLinkedMessage && (!event.id || event.id === deepLinkedMessage.id) &&
+        deepLinkedMessage.id !== selectedMessage?.id) clearRetainedMessage(deepLinkedMessage.id);
+
+    const previousPage = acceptedMailboxPage;
+    const refresh = refreshWorkspace(false, true);
+    if (active) {
+      // A broad signal may reuse a newly accepted page. A missing row
+      // (pagination, category, archive, labels) is never proof of deletion.
+      void verifyReader(active, event.id ? undefined : refresh.then(() =>
+        !mailboxError && !pagingDisabled && acceptedMailboxPage !== previousPage ? acceptedMailboxPage : undefined));
     }
-    if (current) {
-      if (current.source === 'inbound') void loadInboundDetail(current, true);
-      else if (current.folder !== 'drafts') void loadWorkspaceBody(current, true);
-      if (current.folder === 'sent' && current.source === 'workspace') void loadDeliveryDetail(current, true);
-    }
-    void refreshWorkspace(false, event.delivery === true).then(() => {
+    void refresh.then(() => {
       if (event.delivery && viewingDiagnostics) void refreshOwnerMetrics(true);
     });
   }
@@ -2252,12 +2336,12 @@
     if (page.metrics) acceptMetrics(page.metrics, page.identityFilter ?? null);
     mailboxError = null;
     const currentMessages = merged.mailboxPages?.[page.folder]?.messages ?? [];
-    if (activeSection === page.folder) {
+    if (activeSection === page.folder && !readerBlocked) {
       const selectable = (id: string) => page.folder === 'inbox' || page.folder === 'sent' || page.folder === 'archive'
         ? visibleThreads.some((thread) => thread.messages.some((message) => message.id === id))
         : visibleMessages.some((message) => message.id === id);
       const retained = deepLinkedMessage;
-      if (retained && selectable(retained.id)) clearRetainedMessage(retained.id);
+      if (retained && selectable(retained.id) && currentMessages.some(item => readerKey(item) === readerKey(retained))) clearRetainedMessage(retained.id);
       if (openMessage && deepLinkedMessage?.id !== openMessage.id && !selectable(openMessage.id)) {
         if (previousInbox?.messages.some(message => message.id === openMessage.id)) readActivation.suppress(openMessage.id);
         selectedMessageId = openMessage.id;
@@ -2402,9 +2486,11 @@
     else if (suppressedSelectionScope !== mailboxViewScope) suppressedSelectionScope = null;
   }
 
+  let acceptedMailboxPage: MailboxPage | undefined;
   const mailboxController = new MailboxController(fetchMailboxPage, {
     onPage: (page, append, pageNumber) => {
       if (!matchesActiveMailboxScope(page)) return;
+      acceptedMailboxPage = page;
       reconcileSplitSelectionScope();
       mailboxPageNumber = pageNumber ?? 1;
       applyMailboxPage(page, append);
@@ -3073,7 +3159,7 @@
       selectedId: selectedMessageId,
       urlId: urlMessageId,
       message,
-      eligible: Boolean(authenticated && !authExpired && !readingTrash && activeSection !== 'profile' &&
+      eligible: Boolean(authenticated && !authExpired && !readerBlocked && !readingTrash && activeSection !== 'profile' &&
         !parseMailSearchQuery(urlQuery).filters.is.includes('trash') && mailboxViewScope === readUrlScope(urlState) &&
         !isTurningCurrentPage() && (!pagingDisabled || linked) && message && messageMatchesIdentity(message) &&
         deepLinkedRefreshError !== message.id),
@@ -3879,7 +3965,7 @@
       const canMove = !pagingDisabled && !listLoading && !isTurningCurrentPage() &&
         !(activeSection === 'trash' ? trashLoading : mailboxLoadingMore) &&
         keyboardRows.length > 0;
-      const canRespond = messageReaderVisible && !pagingDisabled && !readingTrash && selectedMessage &&
+      const canRespond = !readerBlocked && messageReaderVisible && !pagingDisabled && !readingTrash && selectedMessage &&
         selectedMessage.folder !== 'drafts' && !selectedMessage.quarantinedAt &&
         (selectedMessage.source === 'inbound' ? Boolean(selectedInboundDetail) : selectedWorkspaceBody !== null);
       const action = shortcuts.handle(event, {
@@ -4427,7 +4513,7 @@
                     workspaceBodyPending={workspaceBodyPendingId === selectedBodyKey}
                     {pending}
                     statusRefreshError={deepLinkedRefreshError === selectedMessage?.id}
-                    onReloadStatus={() => { if (selectedMessage) refreshDeepLinkedMessage(selectedMessage); }}
+                    {readerBlocked} onReloadStatus={retryReaderStatus}
                     rawDownloadHref={selectedInboundDownloadHref}
                     showBack={true}
                     sectionTitle={activeSectionTitle}
@@ -4486,7 +4572,7 @@
           workspaceBodyPending={workspaceBodyPendingId === selectedBodyKey}
           {pending}
           statusRefreshError={deepLinkedRefreshError === selectedMessage.id}
-          onReloadStatus={() => { if (selectedMessage) refreshDeepLinkedMessage(selectedMessage); }}
+          {readerBlocked} onReloadStatus={retryReaderStatus}
           rawDownloadHref={selectedInboundDownloadHref}
           threadMessages={selectedThreadMessages}
           onEditDraft={handleEditDraft}

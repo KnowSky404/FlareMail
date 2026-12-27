@@ -29,6 +29,7 @@
     workspaceBodyError = '',
     workspaceBodyPending = false,
     pending = false,
+    readerBlocked = false,
     statusRefreshError = false,
     onReloadStatus,
     onEditDraft,
@@ -75,6 +76,7 @@
     workspaceBodyError?: string;
     workspaceBodyPending?: boolean;
     pending?: boolean;
+    readerBlocked?: boolean;
     statusRefreshError?: boolean;
     onReloadStatus?: () => void | Promise<void>;
     onEditDraft?: (message: MailMessage) => void | Promise<void>;
@@ -151,6 +153,13 @@
 </script>
 
 <div class:fm-reader-body={readerMode} class="fm-detail-shell flex h-full min-h-0 min-w-0 flex-col bg-[var(--fm-surface)]">
+  {#if readerBlocked}
+    <div class="flex flex-wrap items-center gap-3 p-4">
+      <Button variant="secondary" onclick={onCloseReader ?? onBack}>{t(onCloseReader ? 'reader.close' : 'mail.backToList')}</Button>
+      <h1 class="min-w-0 flex-1 truncate text-sm" tabindex="-1">{message?.subject}</h1>
+      {#if !statusRefreshError}<span role="status">{t('common.loading')}</span>{/if}
+    </div>
+  {:else}
   <MessageHeader
     {message}
     {inboundDetail}
@@ -190,6 +199,7 @@
     {/snippet}
   </MessageHeader>
   {#if message?.quarantinedAt}<p class="mx-4 mt-3 text-xs text-[var(--fm-text-muted)]">{t('blocked.releaseToReply')}</p>{/if}
+  {/if}
   {#if statusRefreshError}
     <div class="mx-4 mt-3 flex items-center gap-2 text-xs text-[var(--fm-danger)]" role="alert">
       <span>{t('mail.statusRefreshFailed')}</span>
@@ -197,7 +207,7 @@
     </div>
   {/if}
 
-  {#if message}
+  {#if message && !readerBlocked}
     <div class="fm-detail-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <article class="message-content mx-auto min-w-0 w-full max-w-none px-4 py-4 sm:px-6 sm:py-5 lg:px-8" aria-label={t('mail.bodyDetail')}>
         {#if inboundDetailError || deliveryDetailError || workspaceBodyError}
@@ -264,7 +274,7 @@
         {/if}
       </article>
     </div>
-  {:else}
+  {:else if !readerBlocked}
     <div class="min-h-0 flex-1 overflow-y-auto">
       <EmptyState title={t('mail.selectToRead')} description={t('mail.selectFromList')} class="h-full" />
     </div>
