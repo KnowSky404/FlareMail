@@ -14,6 +14,7 @@
 
   let {
     category,
+    compactCategories = false,
     fullWidth = false,
     pending = false,
     onArchive,
@@ -49,6 +50,7 @@
     onToggleSelect
   }: {
     category?: InboxCategoryFilter;
+    compactCategories?: boolean;
     fullWidth?: boolean;
     pending?: boolean;
     onArchive?: (message: MailMessage) => void | Promise<void>;
@@ -154,7 +156,7 @@
 
 </script>
 
-<section id={category ? "inbox-category-panel" : undefined} role={category ? "tabpanel" : undefined} aria-labelledby={category ? `inbox-tab-${category}` : undefined} bind:this={listElement} onfocusin={revealFocusedRow} class="fm-list-scroll min-h-0 flex-1 overflow-y-auto bg-[var(--fm-surface)]" class:fm-list-loading={loadingMore} aria-label={t('mail.listLabel', { section: sectionLabels[activeSection] })}>
+<section id={category ? "inbox-category-panel" : undefined} role={category && !compactCategories ? "tabpanel" : undefined} aria-labelledby={category && !compactCategories ? `inbox-tab-${category}` : undefined} bind:this={listElement} onfocusin={revealFocusedRow} class="fm-list-scroll min-h-0 flex-1 overflow-y-auto bg-[var(--fm-surface)]" class:fm-list-loading={loadingMore} aria-label={t('mail.listLabel', { section: sectionLabels[activeSection] })}>
   {#if refreshing}
     <div class="flex items-center gap-2 px-4 py-2 text-xs text-[var(--fm-text-muted)]" role="status"><RefreshCw class="size-3 animate-spin" aria-hidden="true" />{t('mail.refreshingList')}</div>
   {:else if error && !loading && visibleItems.length > 0}

@@ -272,6 +272,7 @@
   let searchQuery = $state('');
   let mailFilter = $state<MailFilter>('all');
   let inboxCategory = $state<InboxCategoryFilter>('all');
+  let compactCategories = $state(false);
   let categoryPending = $state(false);
   const inboxCategories = mailInboxCategories;
   let mailIdentityFilter = $state<MailboxIdentityFilter | null>(null);
@@ -3981,9 +3982,10 @@
                     {/if}
                   {/if}
                   {#if activeSection === 'inbox'}
-                    <InboxCategoryTabs category={inboxCategory} onChange={handleCategoryChange} />
+                    <InboxCategoryTabs bind:compact={compactCategories} category={inboxCategory} onChange={handleCategoryChange} />
                   {/if}
                   <MessageList
+                    {compactCategories}
                     category={activeSection === 'inbox' ? inboxCategory : undefined}
                     fullWidth={readingLayout === 'list' && desktopWorkspace.current}
                     {pending}
