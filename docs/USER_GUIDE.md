@@ -78,6 +78,8 @@ Clients that support these optional actions can confirm one to eight selected it
 
 ## Search
 
+Open **Search syntax** next to the search field for examples. Search starts after a short pause and waits for input method composition to finish. With the field focused, press Esc or select **Clear search** to remove just the query. Your address, category and message filter stay selected. Trash and Settings have no mail search field.
+
 Use keywords or combine advanced filters:
 
 ```text
@@ -85,7 +87,7 @@ from:alice@example.com subject:invoice attachment:yes
 to:hello@example.com date:2026-10-01
 ```
 
-Supported filters include `from:`, `to:`, `subject:`, `date:`, and `attachment:yes|no`. A date selects that UTC day. Address scope and pagination still apply. See the [search API contract](./API.md#mailbox-search) for syntax and searchable content.
+Supported filters include `from:`, `to:`, `subject:`, `label:`, `date:`, and `attachment:yes|no`. A date selects that UTC day. Address scope and pagination still apply. See the [search API contract](./API.md#mailbox-search) for syntax and searchable content.
 
 Clients supporting verified attachment changes can add, rename or remove one file at a time on an existing plain-text draft. The limits are ten files, 8 MiB per file and 12 MiB total. Refresh after confirmation. If the result is unclear, keep the local file and check the original receipt without uploading again. The Web workflow is unchanged.
 

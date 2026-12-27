@@ -2681,3 +2681,101 @@ test('distinguishes an empty category from the Inbox and keeps empty refresh fai
     release();
   }
 });
+
+test('keeps search preedit local and submits only the committed text after composition', async ({ page, consoleErrors }) => {
+  await login(page);
+  const search = page.getByRole('searchbox', { name: '搜索邮件' });
+  const queries: string[] = [];
+  const actions: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/workspace/mailbox' && url.searchParams.has('q')) queries.push(url.searchParams.get('q')!);
+    if (url.pathname.startsWith('/api/workspace/messages/') || url.pathname.endsWith('/mailbox/mutate')) actions.push(url.pathname);
+  });
+
+  await search.focus();
+  // An IME can start during debounce and deliver an unflagged input before
+  // compositionend, followed by another input with the committed text.
+  await search.evaluate((field: HTMLInputElement) => {
+    field.value = 'subject:';
+    field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    field.value = 'subject:zhong';
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: false }));
+  });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500); // Observe a full 250 ms debounce with the candidate still open.
+  expect(queries).toEqual([]);
+  await expect(search).toHaveValue('subject:zhong');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('subject:');
+  const query = 'subject:中文ＡＢ';
+  await search.evaluate((field: HTMLInputElement, value) => {
+    field.value = value;
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: value }));
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, data: value }));
+  }, query);
+  await expect(page.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
+  expect(queries).toEqual([query]);
+  expect(new URL(page.url()).searchParams.get('q')).toBe(query);
+
+  const help = page.getByRole('button', { name: '搜索语法' });
+  await help.press('Enter');
+  const dialog = page.getByRole('dialog', { name: '搜索语法' });
+  await expect(dialog).toContainText('attachment:yes');
+  await expect(dialog.getByRole('button', { name: '关闭' })).toBeFocused();
+  await page.keyboard.press('c');
+  await page.keyboard.press('Escape');
+  await expect(help).toBeFocused();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(search).toHaveValue(query);
+  await search.press('Escape');
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(page).not.toHaveURL(/[?&](q|message)=/u);
+  await expect(page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' })).toBeVisible();
+  expect(queries).toEqual([query]);
+  expect(actions).toEqual([]);
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('clears only the search text within an identity and rejects late search results', async ({ page }) => {
+  await login(page);
+  const search = page.getByRole('searchbox', { name: '搜索邮件' });
+  const scope = page.getByLabel('按邮件身份筛选');
+  const support = 'address:00000000-0000-4000-8000-000000000022';
+  const query = 'subject:"E2E Inbox Welcome"';
+  const welcome = page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' });
+  await expect(welcome).toBeVisible();
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const requested: (string | null)[] = [];
+  await page.route('**/api/workspace/mailbox?**', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('q') !== query) return route.continue();
+    requested.push(params.get('identity'));
+    if (params.has('identity')) return route.continue();
+    const response = await route.fetch();
+    await gate;
+    await route.fulfill({ response }).catch(() => {}); // Superseded requests can already be cancelled.
+  });
+  try {
+    await search.fill(query);
+    await expect.poll(() => requested.length).toBe(1);
+    await expect(search).toHaveAttribute('aria-busy', 'true');
+    await scope.selectOption(support);
+    await expect(page.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
+    await expect(search).toHaveAttribute('aria-busy', 'false');
+    release();
+    await search.press('Escape');
+    await expect(page.getByRole('heading', { name: '当前范围内暂无邮件' })).toBeVisible();
+    await expect(welcome).toHaveCount(0);
+    await expect(scope).toHaveValue(support);
+    expect(new URL(page.url()).searchParams.get('identity')).toBe(support);
+    await expect(page).not.toHaveURL(/[?&](q|message)=/u);
+    expect(requested).toEqual([null, support]);
+  } finally {
+    release();
+  }
+});
