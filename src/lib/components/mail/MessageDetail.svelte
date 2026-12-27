@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getDeliveryRetryEligibility } from '$lib/domain/mail';
   import type { DeliveryAttentionAction, DeliveryDetail, InboundMessageDetail, MailAttachmentSummary, MailMessage, MessageBodyView } from '$lib/domain/mail';
+  import { activeOverlay } from '$lib/components/ui/overlay';
   import { Avatar, Button, EmptyState } from '$lib/components/ui';
   import { Forward, Reply, ReplyAll } from '@lucide/svelte';
   import AttachmentList from './AttachmentList.svelte';
@@ -111,6 +112,14 @@
   const i18n = useLocale();
   const { t } = i18n;
 
+  // Preserve an already mounted analysis tab across metadata checks. Never
+  // mount a new one, or leave a nested consent dialog active, while blocked.
+  let analysisId = $state<string>();
+  $effect(() => {
+    if (!readerBlocked) analysisId = message?.id;
+    else if ($activeOverlay && !$activeOverlay.panel.hasAttribute('data-reader-dialog')) analysisId = undefined;
+  });
+
   let localBodyView = $state<MessageBodyView>('text');
   const localMessageId = $derived(message?.id);
   $effect(() => {
@@ -207,8 +216,8 @@
     </div>
   {/if}
 
-  {#if message && !readerBlocked}
-    <div class="fm-detail-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+  {#if message}
+    <div hidden={readerBlocked} inert={readerBlocked} class="fm-detail-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <article class="message-content mx-auto min-w-0 w-full max-w-none px-4 py-4 sm:px-6 sm:py-5 lg:px-8" aria-label={t('mail.bodyDetail')}>
         {#if inboundDetailError || deliveryDetailError || workspaceBodyError}
           <div class="mb-5 grid gap-2" aria-live="polite">
@@ -218,9 +227,10 @@
           </div>
         {/if}
 
-        {#if message.folder === 'inbox' && !message.quarantinedAt && !trashMode}
+        {#if message.folder === 'inbox' && !message.quarantinedAt && !trashMode && (!readerBlocked || analysisId === message.id)}
           {#key message.id}<MailAiPanel {message} onApplyCategory={onApplyAiCategory} />{/key}
         {/if}
+        {#if !readerBlocked}
         {#key message.id}
           <MessageBody
             body={visibleBody}
@@ -272,9 +282,10 @@
             {#if onForward}<Button variant="outline" class="rounded-full px-5" disabled={pending} onclick={() => message && onForward?.(message)}><Forward class="size-4" aria-hidden="true" />{t('mail.forward')}</Button>{/if}
           </nav>
         {/if}
+        {/if}
       </article>
     </div>
-  {:else if !readerBlocked}
+  {:else}
     <div class="min-h-0 flex-1 overflow-y-auto">
       <EmptyState title={t('mail.selectToRead')} description={t('mail.selectFromList')} class="h-full" />
     </div>

@@ -1052,13 +1052,16 @@
   const readerScope = $derived(JSON.stringify([mailboxViewScope, mailboxPageNumber, readUrlScope(urlState),
     urlMessageId, selectedMessageId, selectedMessage && readerKey(selectedMessage), readingTrash]));
   let readerCheckScope: string | null = null;
+  let readerRevision = 0;
 
   $effect.pre(() => {
     const scope = readerScope;
     const verify = authenticated && !authExpired && readerBlocked;
     untrack(() => {
       if (readerCheckScope !== null && readerCheckScope !== scope) {
-        syncMessageRequest.cancel();
+        // Retire this opening even across A → B → A. An already dispatched
+        // GET may finish, but can no longer change the next reader.
+        readerRevision++;
         readerCheckScope = null;
       }
       if (verify && selectedMessage && readerCheckScope === null) void verifyReader(selectedMessage);
@@ -1336,7 +1339,6 @@
       deepLinkedRefreshError = null;
       deepLinkedFlagRevisions.clear();
       unverifiedReaders.clear();
-      acceptedMailboxPage = undefined;
       cancelLabelActions();
       labelEditorInterrupted = false;
       resetComposeState();
@@ -1414,7 +1416,6 @@
     deepLinkedRefreshError = null;
     deepLinkedFlagRevisions.clear();
     unverifiedReaders.clear();
-    acceptedMailboxPage = undefined;
     profile = initial.profile;
     mailbox = initial.mailbox;
     activeSection = initial.activeSection;
@@ -2181,11 +2182,12 @@
     const key = readerKey(current);
     const scope = readerScope;
     readerCheckScope = scope;
+    const revision = readerRevision;
     const generation = workspaceAuthGeneration;
     const flagRevision = deepLinkedFlagRevisions.get(current.id) ?? { read: 0, starred: 0 };
     const request = syncMessageRequest.begin();
     const ownsReader = () => request.isCurrent() && authenticated && !authExpired &&
-      generation === workspaceAuthGeneration && scope === readerScope && !readingTrash &&
+      generation === workspaceAuthGeneration && revision === readerRevision && scope === readerScope && !readingTrash &&
       deepLinkedMessage && readerKey(deepLinkedMessage) === key;
     const draft = current.folder === 'drafts';
     // /messages/email:... always routes to inbound. A legacy workspace ID
@@ -2194,9 +2196,9 @@
     try {
       const page = freshPage && await freshPage;
       if (!ownsReader()) return;
+      if (!routable) throw new Error('Ambiguous message source');
       let message = page?.messages.find(item => readerKey(item) === key);
       if (!message) {
-        if (!routable) throw new Error('Ambiguous message source');
         const result = draft
           ? await fetchDraftDetail(current.id, request.signal, { activeOnly: true })
           : await fetchWorkspaceMessage(current.id, request.signal);
@@ -2296,13 +2298,13 @@
     if (deepLinkedMessage && (!event.id || event.id === deepLinkedMessage.id) &&
         deepLinkedMessage.id !== selectedMessage?.id) clearRetainedMessage(deepLinkedMessage.id);
 
-    const previousPage = acceptedMailboxPage;
+    const previousPage = mailboxPublication;
     const refresh = refreshWorkspace(false, true);
     if (active) {
       // A broad signal may reuse a newly accepted page. A missing row
       // (pagination, category, archive, labels) is never proof of deletion.
       void verifyReader(active, event.id ? undefined : refresh.then(() =>
-        !mailboxError && !pagingDisabled && acceptedMailboxPage !== previousPage ? acceptedMailboxPage : undefined));
+        !mailboxError && !pagingDisabled && mailboxPublication !== previousPage ? displayedMailboxPage : undefined));
     }
     void refresh.then(() => {
       if (event.delivery && viewingDiagnostics) void refreshOwnerMetrics(true);
@@ -2486,11 +2488,11 @@
     else if (suppressedSelectionScope !== mailboxViewScope) suppressedSelectionScope = null;
   }
 
-  let acceptedMailboxPage: MailboxPage | undefined;
+  let mailboxPublication = 0;
   const mailboxController = new MailboxController(fetchMailboxPage, {
     onPage: (page, append, pageNumber) => {
       if (!matchesActiveMailboxScope(page)) return;
-      acceptedMailboxPage = page;
+      mailboxPublication++;
       reconcileSplitSelectionScope();
       mailboxPageNumber = pageNumber ?? 1;
       applyMailboxPage(page, append);
