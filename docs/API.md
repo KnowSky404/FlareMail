@@ -872,6 +872,94 @@ draft creation, mark-read, HTML loading, file download, upload or send.
   A missing, truncated or HTML-only body cannot be quoted. Recheck the
   selection after every interruption. Never treat preview as a send grant.
 
+### Save a confirmed Reply All or Forward preview (schema 49)
+
+Use the existing selection and preview above. Only unarchived, active
+Inbox or Sent sources with an exact current managed identity qualify. Review
+the complete preview including the sender, visible participants, threading
+and quote. Require explicit confirmation of **this unchanged preview**.
+If any file is selected, stop. Never silently strip file references.
+A separate, newly reviewed text-only preview can be saved.
+
+Send one same-origin UTF-8 JSON `POST /api/workspace/composition/v1/create/from-source`
+with no query or operation headers, no BOM, at most 8192 bytes. All keys are
+required and unique. No draft fields, sender overrides, recipient edits, HTML,
+file references, message IDs, source content or delivery options are accepted.
+
+```json
+{
+  "ownerUserId": "<owner>",
+  "operationId": "<ten Unix seconds digits>.<lowercase UUIDv4>",
+  "target": {"entityKind":"inbound","id":"email:m","folder":"inbox","addressId":"a","domainId":"d"},
+  "revision": "<selection revision>",
+  "mode": "replyAll",
+  "includeText": true,
+  "candidateDigest": "<lowercase SHA-256 of reviewed fields>",
+  "attachments": []
+}
+```
+
+Copy `target`, `revision`, `mode` and `includeText` exactly from the confirmed
+preview. Both modes require an empty attachment array. For `forward` require
+`includeText:true`, no recipients and no thread. For `replyAll` allow either
+quote choice. Only validated visible roles and the normalized reply chain
+from the preview are retained. No parent means no thread. Partial or
+unsupported message ID chains are rejected. The new draft has no copied
+Message-ID, Bcc, Reply-To, attachment or source idempotency key. Create
+limits apply after quoting, including 1 MiB text and 2 MiB canonical JSON.
+
+#### Candidate digest for native clients
+
+Concatenate frames in the following exact order. A string frame is its
+UTF-8 byte count in ASCII decimal with no leading zeros, one ASCII `:`,
+then the original UTF-8 bytes. Empty is `0:` and null is `-:`. Booleans
+are framed strings `1` or `0`. Counts are framed decimal strings.
+Do not normalize Unicode, sort recipients, escape JSON or change newlines.
+Hash the resulting bytes with SHA-256 and encode as 64 lowercase hex digits.
+
+1. Literal `flaremail-candidate-v1`, ownerUserId, then target entityKind, id,
+   folder, addressId, domainId.
+2. revision, mode, includeText.
+3. draft.from addressId, domainId, name, email, canSend, canReceive.
+4. To count, then name and email per To entry in order. Repeat for Cc.
+5. draft.subject, body, inReplyTo, references and the zero attachments count.
+
+Test vector as individual unframed values below. The revision has 64 zeros.
+JSON escapes denote the decoded scalars including the decomposed accent.
+
+```json
+["flaremail-candidate-v1","u","inbound","email:m","inbox","a","d",
+ "0000000000000000000000000000000000000000000000000000000000000000","replyAll","1",
+ "a","d","阿/达","a@example.test","1","1","1","🙂","t@example.test","0",
+ "Re: e\u0301","\n\n> A/B\r\n> 中文",null,null,"0"]
+```
+
+Expected digest is `81b83151e2f536d2e6487560b2f9ea101a89527fdf36902444a84ee55ad95433`.
+This digest checks client/server agreement. The server independently
+regenerates the candidate and checks its source inside the draft insert.
+Quoted object bytes must match the stored SHA-256. Object versions are
+checked during save, including just before the D1 batch. D1 and R2 do not
+share a lock. This contract compares current evidence and cannot prove
+that identical historical values were never restored.
+
+#### Confirmation and recovery
+
+Freeze the exact POST bytes and their **separate raw request SHA-256**
+before submission. The normal create receipt above, including `action:"create"`,
+applies unchanged. The raw digest binds the source, mode, quote choice and
+candidate digest. The ordinary and from-source routes share one operation
+namespace, 24-hour expiry and capacity. Changed bytes conflict even across
+routes. Matching committed operations still confirm after the source moves.
+
+After an ambiguous result, use only `GET /api/workspace/composition/v1/create`
+with `X-Composition-Operation-Id` and `X-Composition-Request-SHA256` from
+the raw confirmed request. Verify the complete create receipt before adopting
+the draft ID. A missing or expired receipt leaves the outcome unresolved.
+Never automatically replay, change operation IDs or fall back to ordinary
+creation. Reconcile and reselect before any later explicit field edits.
+Stale or unavailable evidence requires a new review. Saving does not send
+mail or mark the original as read.
+
 ## Draft text operations v1 (schema 45)
 
 Use `/api/workspace/drafts/:id/text?entityKind=draft&folder=drafts` with the

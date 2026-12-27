@@ -1,4 +1,7 @@
-import { createDraft, listCreateSenders, lookupCreation } from './draft-create';
+import type { CollectionTarget } from '$lib/server/db/collection-detail';
+import { candidateDigest } from './draft-candidate';
+import { prepareBodyObject } from '$lib/server/body';
+import { createDraft, createFromSource, listCreateSenders, lookupCreation } from './draft-create';
 import { selectComposition, previewComposition, patchComposition, lookupComposition } from './composition';
 import { createHash } from 'node:crypto';
 import { readDraftText, patchDraftText, lookupDraftText, requireTextSchema } from './draft-text';
@@ -515,8 +518,8 @@ describe('narrow draft text operations', () => {
 describe('draft composition v1', () => {
   const a = { id: 'session-1',userId: 'user-1',tokenHash: 'synthetic' };
   const target = { entityKind: 'draft',id: 'same',folder: 'drafts',addressId: 'ada',domainId: 'zone' };
-  const inbound = { ...target,entityKind: 'inbound',id: 'email:same',folder: 'inbox' };
-  const sent = { ...target,entityKind: 'message',folder: 'sent' };
+  const inbound = { ...target,entityKind: 'inbound',id: 'email:same',folder: 'inbox' } as const;
+  const sent = { ...target,entityKind: 'message',folder: 'sent' } as const;
   const addr = (email: string,name = '') => ({ name,email });
   const bytes = (input: unknown) => new TextEncoder().encode(typeof input === 'string' ? input : JSON.stringify(input));
   const op = (offset = 0) => Math.floor(Date.now()/1000)+offset+'.'+crypto.randomUUID();
@@ -564,7 +567,7 @@ describe('draft composition v1', () => {
         attachmentIds: current.attachments.map(f => f.id),patch };
     };
     const post = (input: unknown) => patchComposition(env,a,bytes(input));
-    const preview = async (source = inbound,mode = 'replyAll',revision?: string,attachments: unknown[] = []) =>
+    const preview = async (source: CollectionTarget = inbound,mode = 'replyAll',revision?: string,attachments: unknown[] = []) =>
       previewComposition(env,a,bytes({ target: source,ownerUserId: a.userId,revision: revision ?? (await select(source)).revision,
         mode,includeText: true,attachments }));
     const row = () => database.query('SELECT * FROM workspace_drafts').get() as Record<string,unknown>;
@@ -923,5 +926,167 @@ describe('draft composition v1', () => {
       await expect(state.create()).rejects.toMatchObject({ status: 409 });
       expect(state.counts()).toEqual({ drafts: 0,receipts: 0 });
     }
+  });
+
+  test('frames UTF-8 bytes including slash, combining mark, emoji and CRLF for native confirmation', () => {
+    expect(candidateDigest({ ownerUserId: 'u',target: { entityKind: 'inbound',id: 'email:m',folder: 'inbox',
+      addressId: 'a',domainId: 'd' },revision: '0'.repeat(64),mode: 'replyAll',includeText: true },{
+      from: { addressId: 'a',domainId: 'd',name: '阿/达',email: 'a@example.test',canSend: true,canReceive: true },
+      to: [addr('t@example.test','🙂')],cc: [],subject: 'Re: e\u0301',body: '\n\n> A/B\r\n> 中文',
+      inReplyTo: null,references: null
+    })).toBe('81b83151e2f536d2e6487560b2f9ea101a89527fdf36902444a84ee55ad95433');
+  });
+
+  async function reviewed(source: CollectionTarget = inbound,mode: 'replyAll'|'forward' = 'replyAll',includeText = true,
+    configure?: (state: Awaited<ReturnType<typeof creation>>) => Promise<void>) {
+    const state = await creation();
+    await configure?.(state);
+    const { revision } = await state.select(source);
+    const params = { ownerUserId: a.userId,target: source,revision,mode,includeText,attachments: [] };
+    const { draft } = await previewComposition(state.env,a,bytes(params));
+    const command = { ...params,operationId: state.request.operationId,candidateDigest: candidateDigest(params,draft) };
+    const save = (changes: object = {}) => createFromSource(state.env,a,bytes({ ...command,...changes }));
+    const saved = () => state.database.query("SELECT * FROM workspace_drafts WHERE id<>'same'").get();
+    return { ...state,draft,command,save,saved };
+  }
+
+  test('commits only a confirmed reply once, preserving participants and thread but no envelope or Bcc', async () => {
+    const { save,saved,lookupCreate,command,create,database,counts } = await reviewed();
+    const original = () => database.query('SELECT * FROM email_messages').get();
+    const before = original();
+    const [one,two] = await Promise.all([save(),save()]);
+    expect(one).toEqual(two);
+    expect(one).toEqual(await lookupCreate(command));
+    expect(counts()).toEqual({ drafts: 1,receipts: 1 });
+    expect(saved()).toMatchObject({ subject: 'Re: In',body: '\n\n> Visible',sender_address_id: 'ada',from_email: 'ada@example.test',
+      to_json: JSON.stringify([addr('reply@example.test','Reply')]),bcc_json: '[]',message_id: null,
+      cc_json: JSON.stringify([addr('to@example.test','To'),addr('copy@example.test')]),reply_to_json: '[]',
+      in_reply_to: '<parent@example.test>',references: '<root@example.test> <parent@example.test>',
+      thread_key: '<root@example.test> <parent@example.test>',idempotency_key: 'flaremail:draft:'+one.id });
+    expect(original()).toEqual(before);
+    expect(database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({ n: 0 });
+    expect(JSON.stringify(one)).not.toMatch(/example|Visible|parent|candidateDigest|snapshot|email:same/u);
+    await expect(create()).rejects.toMatchObject({ status: 409 });
+    await expect(save({ includeText: false })).rejects.toMatchObject({ status: 409 });
+    database.exec('DELETE FROM email_messages');
+    expect(await save()).toEqual(one);
+    expect(await lookupCreate(command)).toEqual(one);
+  });
+
+  test('forwards only confirmed text with no recipients, thread or files, and supports unquoted Sent replies', async () => {
+    const forward = await reviewed(inbound,'forward');
+    await forward.save();
+    expect(forward.saved()).toMatchObject({ subject: 'Fwd: In',body: forward.draft.body,to_email: '',to_json: '[]',
+      cc: '',cc_json: '[]',bcc_json: '[]',in_reply_to: null,references: null,thread_key: null,attachment_revision: 0 });
+    expect(forward.database.query('SELECT count(*) n FROM workspace_attachments').get()).toEqual({ n: 0 });
+    const reply = await reviewed(sent,'replyAll',false);
+    await reply.save();
+    expect(reply.saved()).toMatchObject({ body: '',to_email: 'reader@example.test',bcc_json: '[]' });
+    expect(JSON.stringify(reply.saved())).not.toContain('hidden@example');
+  });
+
+  test('requires the exact approved source, mode, identity and zero selected attachments', async () => {
+    const { save,counts,command,env,create } = await reviewed(inbound,'forward');
+    for (const invalid of [{ includeText: false },{ attachments: undefined },{ attachments: [{ id: 'selected' }] },
+      { subject: 'edited' },{ bcc: [] },{ to: [] },{ html: '' },{ send: true },{ ownerUserId: 'foreign' },
+      { target },{ candidateDigest: undefined },{ source: 'same' }]) {
+      await expect(save(invalid)).rejects.toMatchObject({ status: 400 });
+    }
+    for (const changed of [{ target: sent },{ target: { ...inbound,addressId: 'team' } },{ mode: 'replyAll' },
+      { revision: 'a'.repeat(64) },{ candidateDigest: '0'.repeat(64) }]) {
+      await expect(save(changed)).rejects.toMatchObject({ status: 409 });
+    }
+    await expect(createFromSource(env,{ ...a,tokenHash: 'other' },bytes(command))).rejects.toMatchObject({ status: 409 });
+    await expect(save({ operationId: op(-86401) })).rejects.toMatchObject({ status: 410 });
+    expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+    await create();
+    await expect(save()).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('guards same-time candidate dependencies inside the insert, independent of selection clocks', async () => {
+    for (const sql of [
+      "UPDATE email_messages SET text_body='replaced'","UPDATE email_messages SET subject='new'",
+      "UPDATE email_messages SET headers_json='[]'","UPDATE email_messages SET reply_to_json='[]'",
+      "UPDATE email_messages SET to_json='[]'","UPDATE email_messages SET cc_json='[]'",
+      "UPDATE email_messages SET message_id='<other@example.test>'","UPDATE email_messages SET in_reply_to='other@example.test'",
+      'UPDATE email_messages SET "references"=NULL',"UPDATE email_messages SET owner_user_id='other'",
+      "UPDATE mail_domains SET unknown_recipient_policy='collect',catch_all_target='this_worker'",
+      "UPDATE mail_addresses SET email='to@example.test',local_part='to' WHERE id='old'",
+      "UPDATE mail_addresses SET display_name='Other' WHERE id='ada'","UPDATE mail_domains SET enabled=0",
+      "UPDATE workspace_users SET login_email='to@example.test'","UPDATE workspace_sessions SET revoked_at='now'",
+      ...['archived_at','deleted_at','quarantined_at'].map(k =>
+        "INSERT INTO workspace_email_states(user_id,email_message_id,"+k+") VALUES('user-1','same','now')")
+    ]) {
+      const { DB,database,save,counts } = await reviewed();
+      DB.beforeBatch = () => database.exec(sql);
+      await expect(save()).rejects.toMatchObject({ status: 409 });
+      expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+    }
+  });
+
+  test('rejects already archived sources, partial thread chains and quotes over the stored body limit', async () => {
+    for (const sql of [
+      "INSERT INTO workspace_email_states(user_id,email_message_id,archived_at) VALUES('user-1','same','now')",
+      'UPDATE email_messages SET "references"=\'invalid <ok@example.test>\'',
+      'UPDATE email_messages SET message_id=NULL'
+    ]) {
+      const { save } = await reviewed(inbound,'replyAll',true,async ({ database }) => { database.exec(sql); });
+      await expect(save()).rejects.toMatchObject({ status: 409 });
+    }
+    const { save } = await reviewed(sent,'forward',true,async ({ database }) => {
+      database.query('UPDATE workspace_messages SET body=?').run('s'.repeat(1024*1024));
+    });
+    await expect(save()).rejects.toMatchObject({ status: 409 });
+  });
+
+  async function storedCandidate() {
+    const object = await prepareBodyObject('email_message','same',large,'');
+    if (!object) throw new Error('expected split body');
+    const state = await reviewed(inbound,'forward',true,async ({ database,bucket }) => {
+      await bucket.put(object.key,object.bytes);
+      database.query(`INSERT INTO mail_body_objects(id,owner_user_id,entity_type,entity_id,r2_key,size_bytes,
+        sha256,text_bytes,created_at,updated_at) VALUES(?,'user-1','email_message','same',?,?,?,?,'now','now')`)
+        .run(object.id,object.key,object.sizeBytes,object.sha256,object.textBytes);
+      database.query("UPDATE email_messages SET body_object_id=? WHERE id='same'").run(object.id);
+    });
+    return { ...state,object };
+  }
+
+  test('checks source canonical bytes and version through staging and rolls back late source changes', async () => {
+    for (const step of ['read','rotation','pointer','sender','receipt']) {
+      const { object,bucket,database,DB,save,counts } = await storedCandidate();
+      if (step==='read') bucket.values.set(object.key,new Uint8Array(object.sizeBytes));
+      if (step==='rotation') {
+        const head = bucket.head.bind(bucket);
+        bucket.head = async key => {
+          const info = await head(key);
+          return key===object.key && bucket.values.size>1 && info ? { ...info,version: 'rotated' } : info;
+        };
+      }
+      if (step==='pointer') DB.beforeBatch = () => database.exec("UPDATE email_messages SET body_object_id=NULL");
+      if (step==='sender') DB.beforeBatch = () => database.exec("UPDATE mail_addresses SET send_enabled=0");
+      if (step==='receipt') database.exec(`CREATE TRIGGER fail_candidate BEFORE INSERT ON workspace_draft_create_operations
+        BEGIN SELECT RAISE(ABORT,'synthetic'); END`);
+      await expect(save()).rejects.toThrow();
+      expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+      expect(database.query("SELECT state FROM mail_body_objects WHERE entity_type='draft'").all())
+        .toEqual(step==='read' ? [] : [{ state: 'delete_pending' }]);
+    }
+  });
+
+  test('reconciles a lost candidate response by lookup only after source removal and verifies stored body', async () => {
+    const { DB,database,command,lookupCreate,save,select,draft,counts } = await storedCandidate();
+    const prepare = DB.prepare.bind(DB);
+    DB.afterCommit = () => {
+      DB.prepare = () => { throw new Error('no confirmation'); };
+      throw new Error('lost');
+    };
+    await expect(save()).rejects.toMatchObject({ status: 503 });
+    DB.prepare = prepare;
+    database.exec('DELETE FROM email_messages');
+    const receipt = await lookupCreate(command);
+    expect(receipt.bodyRevision).toBeTruthy();
+    expect(await select({ ...target,id: receipt.id })).toMatchObject({ body: draft.body,hasBcc: false });
+    expect(counts()).toEqual({ drafts: 1,receipts: 1 });
   });
 });

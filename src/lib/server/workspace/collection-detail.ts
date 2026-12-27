@@ -121,17 +121,23 @@ export async function collectionPage(env: CloudflareEnv, workspace: WorkspaceCon
   return { version: 1, ...scope(query), limit: query.limit, messages, nextCursor, hasMore: nextCursor !== null };
 }
 
+export function canonicalCoordinates(row: CollectionRow) {
+  if (row.bodyId === null) return null;
+  const segment = row.entityId.replace(/[^A-Za-z0-9_-]/gu, '_').slice(0,128);
+  if (!/^[A-Za-z0-9_-]{1,128}$/u.test(row.bodyId) || !row.objectDigest || !/^[a-f0-9]{64}$/u.test(row.objectDigest)
+    || !row.objectSize || row.objectSize < 0 || !Number.isSafeInteger(row.objectSize)
+    || row.objectKey !== `body/v1/${row.objectKind}/${segment}/${row.bodyId}-${row.objectDigest}.json`) stale();
+  if (row.objectSize > collectionObjectLimit) incomplete();
+  return { key: row.objectKey,size: row.objectSize,sha: row.objectDigest };
+}
+
 export async function plainText(env: CloudflareEnv, row: CollectionRow) {
   let body = row.selectedBody;
   let hasHtml = Boolean(row.hasHtml);
-  if (row.bodyId !== null) {
-    const segment = row.entityId.replace(/[^A-Za-z0-9_-]/gu, '_').slice(0,128);
-    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(row.bodyId) || !row.objectDigest || !/^[a-f0-9]{64}$/u.test(row.objectDigest)
-      || !row.objectSize || row.objectSize < 0 || !Number.isSafeInteger(row.objectSize)
-      || row.objectKey !== `body/v1/${row.objectKind}/${segment}/${row.bodyId}-${row.objectDigest}.json`) stale();
-    if (row.objectSize > collectionObjectLimit) incomplete();
+  const object = canonicalCoordinates(row);
+  if (object) {
     if (!env.BUCKET) throw new ApiError(503, 'BODY_STORAGE_UNAVAILABLE', '正文存储服务暂不可用。');
-    const canonical = await readBodyObject(env.BUCKET, row.objectKey, row.objectSize, row.objectDigest).catch(stale);
+    const canonical = await readBodyObject(env.BUCKET, object.key, object.size, object.sha).catch(stale);
     if (utf8ByteLength(canonical.textBody) !== row.textBytes || utf8ByteLength(canonical.htmlBody) !== row.htmlBytes) stale();
     body = canonical.textBody;
     hasHtml = canonical.htmlBody.length > 0;

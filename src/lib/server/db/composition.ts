@@ -4,7 +4,7 @@ import { actor, auth, type Actor } from './organization';
 import { assertOneDraftChange } from './drafts';
 
 export type CompositionRow = CollectionRow & {
-  snapshot: string; directory: string; files: string; profileEmail: string; loginEmail: string | null;
+  snapshot: string; selection: string; deliveryTime: string | null; directory: string; files: string; profileEmail: string; loginEmail: string | null;
   bcc: string | null; attachmentRevision: number | null; updatedAt: string; objectTime: string | null;
   evidence: string; catchAll: string; parent: string | null; inReplyTo: string | null; refs: string | null;
 };
@@ -137,4 +137,17 @@ export function commitComposition(db: D1Database, a: Actor, row: CompositionRow,
         row.id,edit.time,changes.body_object_id === undefined ? row.bodyId : changes.body_object_id,
         row.attachmentRevision,edit.expiresAt), assertOneDraftChange(db));
   return db.batch(batch);
+}
+
+// PATCH uses the draft generation. Original mail has no equivalent token.
+// Also compare every source field outside snapshot that contributes to the
+// revision or the derived candidate. Names here are constants, never input.
+export function candidateGuard(a: Actor,row: CompositionRow) {
+  const fields = ['snapshot','selection','entityId','archivedAt','sentAt','subject','isRead','starred',
+    'deliveryStatus','deliveryTime','sender','senderName','recipient','toJson','cc','ccJson','replyJson',
+    'objectKind','hasHtml','inlineSource','selectedBody','catchAll','evidence','parent','inReplyTo','refs'] as const;
+  return {
+    sql: ` AND EXISTS (SELECT 1 FROM (${projection(row)}) WHERE ${fields.map(k => k+' COLLATE BINARY IS ?').join(' AND ')})`,
+    values: [...bindings(a,row),...fields.map(k => row[k] ?? null)]
+  };
 }

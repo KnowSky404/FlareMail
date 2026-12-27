@@ -1,9 +1,13 @@
 import type { PreparedBodyObject } from '$lib/server/body';
-import { activateCompositionBody, type Edit } from './composition';
+import { activateCompositionBody, candidateGuard, type CompositionRow, type Edit } from './composition';
 import { assertOneDraftChange } from './drafts';
 import { actor, auth, type Actor } from './organization';
 
 export type Sender = { addressId: string; domainId: string; email: string; name: string; snapshot: string };
+export type Original = { row: CompositionRow; inReplyTo: string | null; references: string | null };
+function guard(a: Actor,source?: Original) {
+  return source ? candidateGuard(a,source.row) : { sql: '',values: [] };
+}
 type Draft = { id: string; subject: string; body: string; toEmail: string; cc: string;
   toJson: string; ccJson: string; bccJson: string };
 type Confirmation = { operationId: string; requestSha256: string; id: string;
@@ -49,20 +53,23 @@ const allowed = `EXISTS (SELECT 1 FROM (${senders}) WHERE snapshot COLLATE BINAR
     WHERE owner_user_id=? AND expires_at>${clock} LIMIT 1 OFFSET 1023)`;
 const pins = (a: Actor,s: Sender,e: Edit) => [...auth(a),s.snapshot,e.expiresAt,e.operationId,a.userId];
 
-export function reserveCreation(db: D1Database,a: Actor,s: Sender,e: Edit,id: string,o: PreparedBodyObject) {
+export function reserveCreation(db: D1Database,a: Actor,s: Sender,e: Edit,id: string,o: PreparedBodyObject,source?: Original) {
+  const check = guard(a,source);
   return db.prepare(`INSERT INTO mail_body_objects(id,owner_user_id,entity_type,entity_id,r2_key,size_bytes,sha256,
     text_bytes,html_bytes,state,created_at,updated_at,delete_after)
-    SELECT ?,?,'draft',?,?,?,?,?,0,'delete_pending',?,?,? WHERE ${allowed}`)
-    .bind(o.id,a.userId,id,o.key,o.sizeBytes,o.sha256,o.textBytes,e.time,e.time,e.cleanup,...pins(a,s,e)).run();
+    SELECT ?,?,'draft',?,?,?,?,?,0,'delete_pending',?,?,? WHERE ${allowed}${check.sql}`)
+    .bind(o.id,a.userId,id,o.key,o.sizeBytes,o.sha256,o.textBytes,e.time,e.time,e.cleanup,...pins(a,s,e),...check.values).run();
 }
 
-export function commitCreation(db: D1Database,a: Actor,s: Sender,e: Edit,d: Draft,o: PreparedBodyObject | null) {
+export function commitCreation(db: D1Database,a: Actor,s: Sender,e: Edit,d: Draft,o: PreparedBodyObject | null,source?: Original) {
+  const check = guard(a,source);
   const batch = [
     db.prepare(`INSERT INTO workspace_drafts(id,user_id,to_email,cc,to_json,cc_json,bcc_json,subject,body,
-      body_object_id,idempotency_key,sender_address_id,from_name,from_email,created_at,updated_at)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${allowed}`)
+      body_object_id,idempotency_key,sender_address_id,from_name,from_email,created_at,updated_at,in_reply_to,"references",thread_key)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${allowed}${check.sql}`)
       .bind(d.id,a.userId,d.toEmail,d.cc,d.toJson,d.ccJson,d.bccJson,d.subject,d.body,o?.id ?? null,
-        'flaremail:draft:'+d.id,s.addressId,s.name,s.email,e.time,e.time,...pins(a,s,e)),
+        'flaremail:draft:'+d.id,s.addressId,s.name,s.email,e.time,e.time,
+        source?.inReplyTo ?? null,source?.references ?? null,source?.references ?? source?.inReplyTo ?? null,...pins(a,s,e),...check.values),
     assertOneDraftChange(db)
   ];
   if (o) batch.push(...activateCompositionBody(db,a,d.id,e,o));

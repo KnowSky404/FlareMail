@@ -79,6 +79,8 @@ Clients supporting verified draft editing can update individual fields of an exi
 
 Reply All and Forward can prepare an unsaved local preview. Confirm the sending address and every recipient. Forward starts with no recipients. Choose whether to quote plain text and explicitly select any eligible text files. File references still need a separately confirmed download and attachment step. Preview never sends mail.
 
+Clients supporting confirmed saves can create one unsent draft from an unchanged text-only preview of an active, unarchived message. Forward requires a plain-text quote and starts with no recipients. If files were selected, stop and review a new text-only preview explicitly. After a timeout, check the original receipt before proceeding.
+
 Clients supporting verified organization can rename or remove an existing label, or apply one change to up to eight selected items. Removing a label keeps the mail. Confirm the individual messages and addresses shown in the preview. If any item changed, refresh and select again. If a response is lost, check the saved operation receipt before making another change. The Web sidebar and its existing selection limits are unchanged.
 
 Supporting clients can open verified plain text from Archive, Starred and label lists without marking mail read. The list requires a current managed address. If a message moves or the selection expires, refresh and choose it again. HTML-only messages, older unverified text and oversized bodies may be unavailable in this reader. Existing Web detail and HTML views keep their normal behavior.

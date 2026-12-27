@@ -2261,7 +2261,9 @@ test('edits a pinned draft and previews local reply-all and forward on Worker D1
   const endpoint = '/api/workspace/composition/v1';
   const post = (path: string,data: object) => page.request.post(endpoint+path,{ headers: { origin },data });
   expect((await post('/selection',{})).status()).toBe(401);
+  expect((await post('/create/from-source',{})).status()).toBe(401);
   await login(page);
+  const candidateIds: string[] = [];
   const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
   const sql = async (statement: string, params: string[]) => {
     const response = await page.request.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',
@@ -2339,9 +2341,51 @@ test('edits a pinned draft and previews local reply-all and forward on Worker D1
     expect(forward.status(),await forward.text()).toBe(200);
     expect((await forward.json()).data).toMatchObject({ localOnly: true,draft: { to: [],cc: [],attachments: [pin] } });
     expect((await preview('forward',[{ ...pin,sha256: '0'.repeat(64) }])).status()).toBe(409);
+    // Independently frame the preview as a native client would. No recipient
+    // or body overrides travel in the confirmation request.
+    const savePath = '/create/from-source';
+    const roles = (items: { name: string; email: string }[]) => [String(items.length),...items.flatMap(v => [v.name,v.email])];
+    for (const mode of ['replyAll','forward']) {
+      const selected = await select(source);
+      const args = { ownerUserId,target: source,revision: selected.revision,mode,includeText: true,attachments: [] };
+      const reviewed = await post('/preview',args);
+      expect(reviewed.status(),await reviewed.text()).toBe(200);
+      const approved = (await reviewed.json()).data.draft;
+      const sender = approved.from;
+      const values = ['flaremail-candidate-v1',ownerUserId,source.entityKind,source.id,source.folder,
+        source.addressId,source.domainId,args.revision,mode,'1',sender.addressId,sender.domainId,sender.name,
+        sender.email,Number(sender.canSend).toString(),Number(sender.canReceive).toString(),
+        ...roles(approved.to),...roles(approved.cc),approved.subject,approved.body,approved.inReplyTo,approved.references,'0'];
+      const candidateDigest = digest(values.map(v => v===null ? '-:' : Buffer.byteLength(v)+':'+v).join(''));
+      const command = { ...args,candidateDigest,operationId: op() };
+      candidateIds.push(command.operationId);
+      const sum = digest(JSON.stringify(command));
+      const reconcile = () => page.request.get(endpoint+'/create',{ headers: {
+        'x-composition-operation-id': command.operationId,'x-composition-request-sha256': sum } });
+      expect((await reconcile()).status()).toBe(404);
+      expect((await post(savePath,{ ...command,attachments: [pin] })).status()).toBe(400);
+      expect((await post(savePath,{ ...command,candidateDigest: 'f'.repeat(64) })).status()).toBe(409);
+      const responses = await Promise.all([post(savePath,command),post(savePath,command)]);
+      const confirmation = await reconcile();
+      expect(confirmation.status(),await confirmation.text()).toBe(200);
+      const receipt = (await confirmation.json()).data.operation;
+      expect(receipt).toMatchObject({ action: 'create',operationId: command.operationId,requestSha256: sum });
+      for (const response of responses) {
+        expect(response.status(),await response.text()).toBe(200);
+        expect((await response.json()).data.operation).toEqual(receipt);
+        expect(await response.text()).not.toMatch(/@|Plain|Hello|snapshot|candidateDigest|r2_key/u);
+      }
+      expect(await select({ ...target,id: receipt.id })).toMatchObject({
+        subject: approved.subject,body: approved.body,to: approved.to,cc: approved.cc,hasBcc: false,attachments: []
+      });
+    }
     await sql("UPDATE email_messages SET subject='Moved' WHERE id='e2e-v3'",[]);
     expect((await preview('replyAll')).status()).toBe(409);
   } finally {
+    for (const key of candidateIds) {
+      await sql('DELETE FROM workspace_drafts WHERE id=(SELECT draft_id FROM workspace_draft_create_operations WHERE operation_id=?)',[key]);
+      await sql('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',[key]);
+    }
     await sql("DELETE FROM workspace_attachments WHERE id IN (?,'e2e-text')",[fileId]);
     await sql("DELETE FROM email_messages WHERE id='e2e-v3'",[]);
     await sql('DELETE FROM workspace_drafts WHERE id=?',[id]);
