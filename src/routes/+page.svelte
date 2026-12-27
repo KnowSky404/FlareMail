@@ -4499,20 +4499,6 @@
     .mail-splitter::after { background: ButtonText; forced-color-adjust: none; }
   }
 
-  :global(.fm-app-shell[data-density='compact']) :global(.mail-list-panel article) {
-    min-height: 60px;
-  }
-
-  :global(.fm-app-shell[data-density='compact']) :global(.mail-list-panel article > button) {
-    min-height: 60px;
-    padding-block: 0.375rem;
-  }
-
-  @media not all and (max-width: 900px) {
-    :global(.fm-app-shell[data-density='compact']) .list-layout :global(.mail-list-item),
-    :global(.fm-app-shell[data-density='compact']) .list-layout :global(.mail-list-item-button) { min-height: 40px; }
-  }
-
   @media (max-width: 900px), (any-pointer: coarse) {
     .bulk-select-control,
     :global(.bulk-action-menu > button) {
