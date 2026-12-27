@@ -165,7 +165,7 @@ for (const reader of ['workspace', 'standalone']) {
         });
         await expect(detail.getByRole('button', { name: '归档', exact: true })).toBeVisible();
 
-        await page.getByRole('tab', { name: '服务通知', exact: true }).click();
+        await page.getByRole('combobox', { name: '收件箱分类' }).selectOption('updates');
         const row = page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' });
         await row.getByRole('button', { name: /E2E Inbox Welcome/u }).first().click();
         await panel.getByRole('tab', { name: '分类建议', exact: true }).click();
@@ -1080,21 +1080,34 @@ test('AI details keep the toolbar reachable in short viewports', async ({ page }
 test('six purpose categories support keyboard navigation and retired deep links', async ({ page, consoleErrors }, info) => {
   await login(page);
   const tabs = page.getByRole('tablist', { name: '收件箱分类', exact: true });
-  await expect(tabs.getByRole('tab')).toHaveCount(7);
-  for (const name of ['主要往来', '交易账务', '账号安全', '服务通知', '订阅资讯', '营销推广']) {
-    await expect(tabs.getByRole('tab', { name, exact: true })).toHaveCount(1);
+  const picker = page.getByRole('combobox', { name: '收件箱分类' });
+  if (await picker.isVisible()) {
+    await expect(tabs).toHaveCount(0);
+    await expect(picker.locator('option')).toHaveText(['全部', '主要往来', '交易账务', '账号安全', '服务通知', '订阅资讯', '营销推广']);
+    await picker.focus();
+    await picker.press('End');
+    await expect(picker).toBeFocused();
+    await expect(picker).toHaveValue('promotions');
+    await page.goto('/?folder=inbox&category=social');
+    await expect(picker).toHaveValue('updates');
+    await expect(picker).toBeInViewport();
+  } else {
+    await expect(tabs.getByRole('tab')).toHaveCount(7);
+    for (const name of ['主要往来', '交易账务', '账号安全', '服务通知', '订阅资讯', '营销推广']) {
+      await expect(tabs.getByRole('tab', { name, exact: true })).toHaveCount(1);
+    }
+    const all = tabs.getByRole('tab', { name: '全部', exact: true });
+    await all.focus(); await all.press('End');
+    await expect(tabs.getByRole('tab', { name: '营销推广', exact: true })).toBeFocused();
+    await expect(tabs.getByRole('tab', { name: '营销推广', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await page.goto('/?folder=inbox&category=social');
+    const selected = tabs.getByRole('tab', { name: '服务通知', exact: true });
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => selected.evaluate((element) => {
+      const tab = element.getBoundingClientRect(); const strip = element.parentElement!.getBoundingClientRect();
+      return tab.left >= strip.left - 1 && tab.right <= strip.right + 1;
+    })).toBe(true);
   }
-  const all = tabs.getByRole('tab', { name: '全部', exact: true });
-  await all.focus(); await all.press('End');
-  await expect(tabs.getByRole('tab', { name: '营销推广', exact: true })).toBeFocused();
-  await expect(tabs.getByRole('tab', { name: '营销推广', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.goto('/?folder=inbox&category=social');
-  const selected = tabs.getByRole('tab', { name: '服务通知', exact: true });
-  await expect(selected).toHaveAttribute('aria-selected', 'true');
-  await expect.poll(() => selected.evaluate((element) => {
-    const tab = element.getBoundingClientRect(); const strip = element.parentElement!.getBoundingClientRect();
-    return tab.left >= strip.left - 1 && tab.right <= strip.right + 1;
-  })).toBe(true);
   await assertNoHorizontalOverflow(page); await assertNoConsoleErrors(consoleErrors);
   await mkdir('/tmp/flaremail-ai-evidence', { recursive: true });
   await page.screenshot({ path: `/tmp/flaremail-ai-evidence/${info.project.name}-categories.png` });

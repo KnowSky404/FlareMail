@@ -98,10 +98,29 @@ function row(page: Page, subject: string) {
   return page.locator('.mail-list-panel').getByRole('listitem').filter({ hasText: subject });
 }
 
+const categoryPicker = (page: Page) => page.getByRole('combobox', { name: '收件箱分类', exact: true });
+
+async function expectCategory(page: Page, label: string, category: Category) {
+  const panel = page.locator('#inbox-category-panel');
+  await expect(panel).toBeVisible();
+  if (await categoryPicker(page).isVisible()) {
+    await expect(categoryPicker(page)).toHaveValue(category);
+    await expect(categoryPicker(page).locator('option:checked')).toHaveText(label);
+    await expect(panel).not.toHaveAttribute('role', 'tabpanel');
+    await expect(panel).not.toHaveAttribute('aria-labelledby');
+  } else {
+    await expect(panel).toHaveAttribute('aria-labelledby', `inbox-tab-${category}`);
+    await expect(page.getByRole('tab', { name: label, exact: true })).toHaveAttribute('aria-selected', 'true');
+  }
+}
+
 async function clickCategory(page: Page, label: string, category: Category) {
-  await page.getByRole('tablist', { name: '收件箱分类' }).getByRole('tab', { name: new RegExp(`^${label}(?:\\s|$)`, 'u') }).click();
-  await expect(page.locator('#inbox-category-panel')).toHaveAttribute('aria-labelledby', `inbox-tab-${category}`);
-  await expect(page.getByRole('tab', { name: new RegExp(`^${label}(?:\\s|$)`, 'u') })).toHaveAttribute('aria-selected', 'true');
+  const picker = categoryPicker(page);
+  const tab = page.getByRole('tablist', { name: '收件箱分类' }).getByRole('tab', { name: label, exact: true });
+  await expect(picker.or(tab)).toBeVisible();
+  if (await picker.isVisible()) await picker.selectOption(category);
+  else await tab.click();
+  await expectCategory(page, label, category);
 }
 
 test.beforeEach(async ({ page, baseURL }) => {
@@ -137,13 +156,13 @@ test('uses a full-width list by default and restores the same inbox after readin
   await expect(list).toBeVisible();
   await expect(detail).toBeHidden();
   await expect(page).not.toHaveURL(/message=/u);
-  await expect(page.getByRole('tab', { name: '主要往来', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expectCategory(page, '主要往来', 'primary');
   await page.goForward();
   await expect(detail.getByRole('heading', { name: 'E2E Inbox Welcome', exact: true })).toBeVisible();
   await detail.getByRole('button', { name: '返回邮件列表' }).click();
   await expect(list).toBeVisible();
   await expect(page).not.toHaveURL(/message=/u);
-  await expect(page.getByRole('tab', { name: '主要往来', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expectCategory(page, '主要往来', 'primary');
   await assertNoHorizontalOverflow(page);
   await assertNoConsoleErrors(consoleErrors);
 });
@@ -184,19 +203,26 @@ test('keeps sidebar collapse at the bottom with scrollable navigation and persis
   await assertNoConsoleErrors(consoleErrors);
 });
 
-test('keeps category navigation in one horizontal accessible tab strip', async ({ page, consoleErrors }) => {
+test('keeps category navigation in one accessible tab strip or compact picker', async ({ page, consoleErrors }) => {
   await login(page);
   const tabs = page.getByRole('tablist', { name: '收件箱分类' });
-  await expect(tabs).toBeVisible();
-  await expect(tabs.getByRole('tab')).toHaveCount(categoryNames.length);
-  const geometry = await tabs.getByRole('tab').evaluateAll((elements) => elements.map((element) => {
-    const bounds = element.getBoundingClientRect();
-    return { top: bounds.top, left: bounds.left, width: bounds.width };
-  }));
-  for (let index = 1; index < geometry.length; index += 1) {
-    expect(Math.abs(geometry[index].top - geometry[0].top)).toBeLessThanOrEqual(1);
-    expect(geometry[index].left).toBeGreaterThan(geometry[index - 1].left);
-    expect(geometry[index].width).toBeGreaterThan(0);
+  const compact = page.viewportSize()!.width <= 390;
+  if (compact) {
+    await expect(tabs).toHaveCount(0);
+    await expect(categoryPicker(page).locator('option')).toHaveText(categoryNames);
+  } else {
+    await expect(categoryPicker(page)).toHaveCount(0);
+    await expect(tabs).toBeVisible();
+    await expect(tabs.getByRole('tab')).toHaveCount(categoryNames.length);
+    const geometry = await tabs.getByRole('tab').evaluateAll((elements) => elements.map((element) => {
+      const bounds = element.getBoundingClientRect();
+      return { top: bounds.top, left: bounds.left, width: bounds.width };
+    }));
+    for (let index = 1; index < geometry.length; index += 1) {
+      expect(Math.abs(geometry[index].top - geometry[0].top)).toBeLessThanOrEqual(1);
+      expect(geometry[index].left).toBeGreaterThan(geometry[index - 1].left);
+      expect(geometry[index].width).toBeGreaterThan(0);
+    }
   }
   for (const name of categoryNames.slice(1)) {
     await expect(page.locator('#fm-main-sidebar').getByRole('button', { name, exact: true })).toHaveCount(0);
@@ -210,19 +236,17 @@ test('keeps category navigation in one horizontal accessible tab strip', async (
     }
     await page.keyboard.press('Escape');
   }
-  // Roving keyboard focus must reveal the final tab on a narrow scroll strip.
-  const all = tabs.getByRole('tab', { name: '全部', exact: true });
-  const lastTab = tabs.getByRole('tab', { name: '营销推广', exact: true });
+  const all = compact ? categoryPicker(page) : tabs.getByRole('tab', { name: '全部', exact: true });
+  const last = compact ? categoryPicker(page) : tabs.getByRole('tab', { name: '营销推广', exact: true });
   await all.focus();
   const lastLoaded = page.waitForResponse((response) => mailboxResponse(response, 'promotions'));
   await all.press('End');
   await lastLoaded;
-  await expect(lastTab).toBeFocused();
-  await expect(lastTab).toHaveAttribute('aria-selected', 'true');
-  await lastTab.press('Home');
-  await expect(page.locator('#inbox-category-panel')).toHaveAttribute('aria-labelledby', 'inbox-tab-all');
+  await expect(last).toBeFocused();
+  await expectCategory(page, '营销推广', 'promotions');
+  await last.press('Home');
   await expect(all).toBeFocused();
-  await expect(all).toHaveAttribute('aria-selected', 'true');
+  await expectCategory(page, '全部', 'all');
   await assertNoHorizontalOverflow(page);
   await assertNoConsoleErrors(consoleErrors);
 });
@@ -240,14 +264,14 @@ test('loads categories from the server and preserves deep links, history, pagina
     await clickCategory(page, '账号安全', 'security');
     await expect(row(page, 'E2E Bulk 02')).toBeVisible();
     await page.goBack();
-    await expect(page.getByRole('tab', { name: '营销推广', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expectCategory(page, '营销推广', 'promotions');
     await expect(row(page, 'E2E Bulk 01')).toBeVisible();
     await expect(row(page, 'E2E Bulk 02')).toHaveCount(0);
     await page.goForward();
-    await expect(page.getByRole('tab', { name: '账号安全', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expectCategory(page, '账号安全', 'security');
     await expect(row(page, 'E2E Bulk 02')).toBeVisible();
     await page.reload();
-    await expect(page.getByRole('tab', { name: '账号安全', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expectCategory(page, '账号安全', 'security');
     await expect(row(page, 'E2E Bulk 02')).toBeVisible();
 
     await page.goto('/?folder=inbox&category=primary');
@@ -265,6 +289,7 @@ test('loads categories from the server and preserves deep links, history, pagina
     await openFolder(page, '已发送');
     await expect(page).not.toHaveURL(/category=/u);
     await expect(page.getByRole('tablist', { name: '收件箱分类' })).toHaveCount(0);
+    await expect(categoryPicker(page)).toHaveCount(0);
     await page.goto(`/?folder=inbox&category=promotions&q=NoSuchCategoryFixture&identity=address%3A${supportAddressId}`);
     await expect(page.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
     const reset = page.waitForResponse((response) => mailboxResponse(response, 'all', false)
@@ -273,7 +298,7 @@ test('loads categories from the server and preserves deep links, history, pagina
     await page.getByRole('button', { name: '清除搜索和筛选', exact: true }).click();
     await reset;
     await expect(page).not.toHaveURL(/category=|q=|identity=|message=/u);
-    await expect(page.getByRole('tab', { name: '全部', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expectCategory(page, '全部', 'all');
     await expect(row(page, 'E2E Inbox Welcome')).toBeVisible();
     await expect(page.getByRole('region', { name: '邮件详情' })).toBeHidden();
   } finally {
@@ -1334,14 +1359,14 @@ test('ignores a slower category response after newer category navigation', async
   try {
     const requested = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/workspace/mailbox'
       && new URL(request.url()).searchParams.get('category') === 'promotions');
-    await page.getByRole('tab', { name: '营销推广', exact: true }).click();
+    await clickCategory(page, '营销推广', 'promotions');
     await requested;
     await clickCategory(page, '账号安全', 'security');
     await expect(row(page, 'E2E Bulk 02')).toBeVisible();
     releasePromotions();
     await page.waitForLoadState('networkidle');
     await expect(page).toHaveURL(/category=security/u);
-    await expect(page.getByRole('tab', { name: '账号安全', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expectCategory(page, '账号安全', 'security');
     await expect(row(page, 'E2E Bulk 01')).toHaveCount(0);
     await expect(row(page, 'E2E Bulk 02')).toBeVisible();
     await expect(page.getByRole('region', { name: '邮件详情' })).toBeHidden();
@@ -1394,7 +1419,7 @@ test('opens a category deep link beyond the first page without selecting a visib
   await expect(page).toHaveURL(/category=primary/u);
   await expect(page).toHaveURL(/message=e2e-bulk-45/u);
   await detail.getByRole('button', { name: '返回邮件列表' }).click();
-  await expect(page.getByRole('tab', { name: '主要往来', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expectCategory(page, '主要往来', 'primary');
   await expect(page).not.toHaveURL(/message=/u);
   await expect(page.locator('.mail-list-panel')).toBeVisible();
   await assertNoConsoleErrors(consoleErrors);

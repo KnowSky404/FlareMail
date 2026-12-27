@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { RefreshCw, PanelRight, Rows3 } from '@lucide/svelte';
+  import { ChevronDown, RefreshCw, PanelRight, Rows3 } from '@lucide/svelte';
   import { IconButton } from '$lib/components/ui';
   import MailFilterBar, { type MailFilter } from './MailFilterBar.svelte';
   import MailSearchBar from './MailSearchBar.svelte';
@@ -64,6 +64,10 @@
     : translateCount(i18n.locale, 'mail.folderCount', count));
   const identityValue = $derived(identityFilter ? `${identityFilter.kind}:${identityFilter.id}` : '');
 
+  const scopeName = $derived((identityFilter?.kind === 'domain'
+    ? identityOptions.domains.find((item) => item.id === identityFilter?.id)?.domainName
+    : identityOptions.addresses.find((item) => item.id === identityFilter?.id)?.email) ?? (identityFilter ? t('mail.identityFilter') : t('mail.allIdentities')));
+
   function changeIdentity(value: string) {
     if (!value) {
       onIdentityFilterChange?.(null);
@@ -119,28 +123,35 @@
   </div>
 
   {#if activeSection !== 'profile'}
-    <div class="folder-search">
+    <div class="folder-search flex flex-wrap items-center gap-x-2 gap-y-1">
       {#if showMobileSearch}
-        <div class="folder-search-field">
+        <div class="min-w-0 basis-full">
           <MailSearchBar {query} onQueryChange={onQueryChange} />
         </div>
       {/if}
       {#if activeSection !== 'trash' && identityOptions.domains.length > 0}
-        <label class="sr-only" for="mail-identity-filter">{t('mail.identityFilter')}</label>
-        <select
-          id="mail-identity-filter"
-          class="min-h-11 min-w-0 w-full rounded-full border border-[var(--fm-border-strong)] bg-[var(--fm-surface)] px-3 text-xs text-[var(--fm-text)]"
-          value={identityValue}
-          onchange={(event) => changeIdentity(event.currentTarget.value)}
-        >
-          <option value="">{t('mail.allIdentities')}</option>
-          {#each identityOptions.domains as domain (domain.id)}
-            <option value={`domain:${domain.id}`}>{t('mail.domainIdentityOption', { domain: domain.domainName })}</option>
-          {/each}
-          {#each identityOptions.addresses as address (address.id)}
-            <option value={`address:${address.id}`}>{t('mail.addressIdentityOption', { email: address.email })}</option>
-          {/each}
-        </select>
+        <div class="scope relative min-w-0" class:scoped={identityFilter !== null}>
+          <label class="sr-only" for="mail-identity-filter">{t('mail.identityFilter')}</label>
+          <select
+            id="mail-identity-filter"
+            class="min-h-11 w-full min-w-0 text-ellipsis rounded-lg border border-[var(--fm-border-strong)] bg-[var(--fm-surface)] px-2 text-sm"
+            title={scopeName}
+            value={identityValue}
+            onchange={(event) => changeIdentity(event.currentTarget.value)}
+          >
+            <option value="">{t('mail.allIdentities')}</option>
+            {#each identityOptions.domains as domain (domain.id)}
+              <option value={`domain:${domain.id}`}>{t('mail.domainIdentityOption', { domain: domain.domainName })}</option>
+            {/each}
+            {#each identityOptions.addresses as address (address.id)}
+              <option value={`address:${address.id}`}>{t('mail.addressIdentityOption', { email: address.email })}</option>
+            {/each}
+          </select>
+          <span class="summary pointer-events-none items-center gap-1 rounded-lg border border-[var(--fm-border-strong)] px-2 text-sm" aria-hidden="true">
+            <span class="min-w-0 flex-1 leading-tight" class:truncate={identityFilter !== null}>{scopeName}</span>
+            <ChevronDown class="size-4 shrink-0" />
+          </span>
+        </div>
       {/if}
       <MailFilterBar showDeliveryAttention={activeSection === 'sent'} {filter} onFilterChange={onFilterChange} />
     </div>
@@ -148,25 +159,33 @@
 </header>
 
 <style>
-  .folder-search {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 4px 8px;
-    margin-top: 4px;
+  .folder-search { margin-top: 4px; }
+  .scope { container-type: inline-size; flex: 1 0 94px; }
+  .summary { display: none; }
+  .scoped :is(select, .summary) {
+    color: var(--fm-primary);
+    border-color: currentColor;
+    background: var(--fm-primary-soft);
+    font-weight: 600;
   }
-  .folder-search-field { grid-column: 1 / -1; }
+  /* The native control keeps its focus, full option labels and touch picker. */
+  @container (width < 144px) {
+    .scope select { opacity: 0; }
+    .summary { position: absolute; inset: 0; display: flex; }
+    select:focus-visible + .summary { outline: 2px solid var(--fm-focus); outline-offset: 2px; }
+    select:hover + .summary { border-color: var(--fm-primary); }
+    select:active + .summary { background: var(--fm-surface-selected); }
+  }
   .reading-layout-control { display: none; }
   @media not all and (max-width: 900px) {
     .reading-layout-control { display: inline-flex; }
     .folder-search select { min-height: 32px; }
     .folder-header.wide-layout { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 24px; }
     .wide-layout > div:first-child { flex: 1 1 220px; }
-    .wide-layout .folder-search { display: flex; align-items: center; margin-top: 0; }
-    .wide-layout select { width: 260px; }
+    .wide-layout .folder-search { margin-top: 0; max-width: 100%; }
+    .wide-layout .scope { flex: 0 1 260px; width: 260px; }
   }
   @media (any-pointer: coarse) {
-    .folder-search select, .folder-search :global(button) { min-width: 44px; min-height: 44px; }
-    .wide-layout .folder-search { flex-wrap: wrap; }
+    .folder-search select { min-height: 44px; }
   }
 </style>

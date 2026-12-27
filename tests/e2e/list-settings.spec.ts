@@ -2297,3 +2297,109 @@ test.describe('workspace shell', () => {
     await assertNoConsoleErrors(consoleErrors);
   });
 });
+
+test('transfers category focus across container changes without opening mail', async ({ page, consoleErrors }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  const activity: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/') && (request.method() !== 'GET' || path.startsWith('/api/workspace/messages/'))) {
+      activity.push(request.method() + ' ' + path);
+    }
+  });
+  const tabs = page.getByRole('tablist', { name: '收件箱分类' });
+  const picker = page.getByRole('combobox', { name: '收件箱分类', exact: true });
+  const panel = page.locator('#inbox-category-panel');
+  const all = tabs.getByRole('tab', { name: '全部', exact: true });
+  await all.hover();
+  await all.focus();
+  await all.press('ArrowLeft');
+  await expect(page).toHaveURL(/category=promotions/u);
+  const url = page.url();
+  const selected = tabs.getByRole('tab', { name: '营销推广' });
+  await expect(selected).toBeFocused();
+  // Keep the desktop viewport fixed and vary only the available list width.
+  const list = page.locator('.mail-list-panel');
+  await list.evaluate((element) => { element.style.maxWidth = '384px'; });
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue('promotions');
+  await expect(picker.locator('option')).toHaveCount(7);
+  await expect(tabs).toHaveCount(0);
+  await expect(panel).not.toHaveAttribute('aria-labelledby');
+  await expect(picker).toHaveAttribute('aria-controls', 'inbox-category-panel');
+  await list.evaluate((element) => { element.style.removeProperty('max-width'); });
+  await expect(selected).toBeFocused();
+  await expect(panel).toHaveAttribute('aria-labelledby', 'inbox-tab-promotions');
+  await expect(picker).toHaveCount(0);
+  await expect(page).toHaveURL(url);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(picker).toBeFocused();
+  await picker.press('Home');
+  await expect(picker).toHaveValue('all');
+  await expect(page).not.toHaveURL(/category=|message=/u);
+  await expect(page.locator('.mail-list-item-button').first()).toBeVisible();
+  expect(activity).toEqual([]);
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('keeps one named identity control at the 144px boundary and Sent filters reachable', async ({ page, consoleErrors }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await login(page);
+  const scope = page.getByRole('combobox', { name: '按邮件身份筛选' });
+  const summary = page.locator('.folder-header .summary');
+  const address = 'address:00000000-0000-4000-8000-000000000022';
+  await scope.selectOption(address);
+  await expect(page).toHaveURL(/identity=address%3A/u);
+  await expect(scope).toHaveAttribute('title', 'support@flaremail.test');
+  await scope.focus();
+  for (const width of [143, 144, 143]) {
+    await scope.evaluate((element, px) => { element.parentElement!.style.flex = '0 0 ' + px + 'px'; }, width);
+    await expect(scope).toHaveCSS('width', width + 'px');
+    await expect(scope).toBeFocused();
+    await expect(scope).toHaveValue(address);
+    await expect(scope.locator('option:checked')).toContainText('support@flaremail.test');
+    if (width === 143) {
+      await expect(summary).toBeVisible();
+      await expect(summary).toHaveText('support@flaremail.test');
+      await expect(summary).toHaveAttribute('aria-hidden', 'true');
+    } else await expect(summary).toBeHidden();
+  }
+  await scope.evaluate((element) => { element.parentElement!.style.removeProperty('flex'); });
+  await assertNoHorizontalOverflow(page);
+  await openFolder(page, '已发送');
+  const filters = page.getByRole('group', { name: '邮件筛选' });
+  await expect(filters.getByRole('button')).toHaveCount(4);
+  const attention = filters.getByRole('button', { name: '待处理投递异常' });
+  await attention.click();
+  await expect(attention).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(/filter=attention/u);
+  await expect(scope).toHaveValue(address);
+  await expect(page).not.toHaveURL(/message=/u);
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('fits the longest English category on a 320px screen', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.evaluate(() => {
+    localStorage.setItem('flaremail-locale', 'en');
+    document.cookie = 'flaremail-locale=en; Path=/';
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto('/?folder=inbox&category=updates', { waitUntil: 'domcontentloaded' });
+  const picker = page.getByRole('combobox', { name: 'Inbox categories' });
+  await expect(picker).toHaveValue('updates');
+  await expect(picker.locator('option:checked')).toHaveText('Service notifications');
+  const room = await picker.evaluate((element: HTMLSelectElement) => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    const style = getComputedStyle(element);
+    context.font = style.font;
+    return element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      - context.measureText(element.selectedOptions[0].text).width;
+  });
+  expect(room).toBeGreaterThanOrEqual(16); // Space for the native indicator.
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
