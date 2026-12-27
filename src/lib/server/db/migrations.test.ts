@@ -689,7 +689,8 @@ describe('versioned D1 migrations', () => {
       '0047_typed_organization.sql',
       '0048_draft_composition.sql',
       '0049_draft_create.sql',
-      '0050_draft_file_operations.sql'
+      '0050_draft_file_operations.sql',
+      '0051_confirmed_send.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1180,4 +1181,20 @@ test('0050 adds an independent file ledger without changing 49 draft versions or
   expect(db.query('SELECT bcc_json FROM workspace_drafts').get()).toEqual({ bcc_json: '[opaque' });
   expect(tableCount(db,'workspace_draft_create_operations')).toBe(1);
   expect(tableCount(db,'workspace_draft_file_operations')).toBe(0);
+});
+
+test('0051 preserves schema 50 drafts, generations and attachment history', () => {
+  using db = createDatabase();
+  applyMigrationsThrough(db,'0050_draft_file_operations.sql');
+  db.exec("INSERT INTO workspace_drafts(id,user_id,bcc_json) VALUES('d','u','[opaque')");
+  db.exec(`INSERT INTO workspace_draft_file_operations VALUES(printf('%047d',1),'u','d',printf('%064d',1),
+    'add','file','now',NULL,1,123)`);
+  const before = db.query('SELECT * FROM workspace_draft_generations').all();
+  applyMigrations(db);
+  expect(tableCount(db,'workspace_draft_file_operations')).toBe(1);
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 51 });
+  expect(db.query('SELECT * FROM workspace_draft_generations').all()).toEqual(before);
+  expect(db.query('SELECT bcc_json FROM workspace_drafts').get()).toEqual({ bcc_json: '[opaque' });
+  expect(tableCount(db,'workspace_confirmed_sends')).toBe(0);
+  expect(tableCount(db,'workspace_send_clock')).toBe(1);
 });

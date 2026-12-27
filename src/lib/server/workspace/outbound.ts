@@ -104,7 +104,7 @@ async function assertPersistedSenderAvailable(env: CloudflareEnv, userId: string
   return address;
 }
 
-const threadKey = (message: MailMessage) => {
+export const threadKey = (message: MailMessage) => {
   const value = headerValue(message.references)?.split(/\s+/)[0] || headerValue(message.inReplyTo) || headerValue(message.messageId);
   return value ? `rfc:${value.replace(/^<|>$/g, '').toLowerCase()}` : null;
 };
@@ -162,7 +162,7 @@ async function loadOutboundAttachments(
   return { rows: readyRows, provider };
 }
 
-const gatewayInput = (
+export const gatewayInput = (
   message: MailMessage,
   idempotencyKey: string,
   body?: CanonicalBody,
@@ -198,7 +198,7 @@ const failedStatus = (error: OutboundGatewayError): DeliveryStatus => {
   return 'failed';
 };
 
-function statusPayload(input: {
+export function statusPayload(input: {
   session: WorkspaceContext; messageId: string; idempotencyKey: string; provider: string; status: DeliveryStatus;
   attempts: number; providerMessageId?: string | null; lastError?: string; remoteTimestamp: string;
 }): DeliveryStatusPayload {
@@ -242,7 +242,7 @@ interface OutboundAttempt {
   startedAt: string;
 }
 
-function startAttemptStatements(db: D1Database, session: WorkspaceContext, messageId: string, idempotencyKey: string, provider: string, attempt: OutboundAttempt) {
+export function startAttemptStatements(db: D1Database, session: WorkspaceContext, messageId: string, idempotencyKey: string, provider: string, attempt: OutboundAttempt) {
   const starting = statusPayload({ session, messageId, idempotencyKey, provider,
     status: 'submitting', attempts: attempt.number, remoteTimestamp: attempt.startedAt });
   return [
@@ -354,6 +354,9 @@ export async function sendWorkspaceMessage(
   const composeInput = sanitizeComposeInput(input);
   const draftId = composeInput.draftId?.trim() || undefined;
   const messageId = draftId || `sent-live-${crypto.randomUUID()}`;
+  if (options.requestId?.trim().startsWith('confirmed-v1.')) {
+    throw new ApiError(409,'IDEMPOTENCY_CONFLICT','此操作只能查询确认发送回执。');
+  }
   const requestId = safeRequestId(options.requestId);
   if (!draftId && !requestId) {
     throw new OutboundGatewayError('client_error', 'A valid Idempotency-Key is required for a new outbound message.', { retryable: false });

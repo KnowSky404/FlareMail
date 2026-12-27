@@ -139,7 +139,7 @@ const normalizeBaseUrl = (value: string | undefined) => {
   return parsed.toString().replace(/\/+$/, '');
 };
 
-function validateInput(input: OutboundMailInput) {
+export function validateInput(input: OutboundMailInput) {
   if (!input || typeof input !== 'object') {
     throw new OutboundGatewayError('configuration', 'Outbound mail input is invalid.');
   }

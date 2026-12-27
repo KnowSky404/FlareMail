@@ -108,6 +108,10 @@ Mail folders, categories, search, Starred, and label views show up to 40 mail re
 
 You can page through search results containing Chinese text, emoji or a literal plus sign. Paging also works when older messages have timestamps recorded only to the second. If a saved page fails to load after you sign in again or the server is upgraded, refresh the list and repeat the search.
 
+### Confirm a saved draft in a local simulation
+
+In clients supporting the optional simulation, check the exact sender, Reply-To, To, Cc, Bcc, signed text, thread and every attachment. If Bcc is unknown, explicitly replace or clear the list and save again before review. Confirm one time only. A confirmed draft moves to Sent even if the simulation stops before handoff. An accepted simulation does not indicate delivery. If the result is unknown, look up the original operation only. Do not resend, copy or switch to Web send. The existing Web composer has no new send control.
+
 ## Delivery issues
 
 Use **Notifications** in the top bar to view delivery issues across all of your
