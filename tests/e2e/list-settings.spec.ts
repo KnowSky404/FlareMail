@@ -3379,3 +3379,131 @@ test('bulk label receipts require a successful check after committed writes with
     expect((await page.request.delete('/api/workspace/labels/' + id, { headers })).ok()).toBe(true);
   }
 });
+
+test.describe('reader verification', () => {
+  const workspace = 'e2e-inbox-message';
+  const inbound = 'email:e2e-html-inbox-message';
+  const endpoint = (id: string) => '/api/workspace/messages/' + encodeURIComponent(id);
+  const sync = (tab: Page, id?: string) => tab.evaluate((id) => {
+    const channel = new BroadcastChannel('flaremail-workspace-v1');
+    channel.postMessage({ type: 'mailbox-refresh', id });
+    channel.close();
+  }, id);
+
+  for (const id of [workspace, inbound]) {
+    test('retires only the externally deleted reader ' + id, async ({ page, context }, info) => {
+      if (info.project.name.includes('desktop')) await page.setViewportSize({ width: 1440, height: 900 });
+      await login(page);
+      const other = await context.newPage();
+      await other.goto('/robots.txt');
+      const headers = { origin: new URL(page.url()).origin };
+      const original = (await (await page.request.get(endpoint(id))).json()).data.message;
+      if (info.project.name.includes('desktop')) await page.getByRole('button', { name: '显示分栏预览' }).click();
+      await page.goto('/?folder=inbox&message=' + encodeURIComponent(id));
+      const detail = page.locator('.fm-detail-shell');
+      await expect(detail.getByRole('article')).toContainText(id === inbound ? 'Safe HTML fixture text fallback.' : 'isolated local D1 database');
+      await page.waitForLoadState('networkidle');
+      const calls: string[] = [];
+      page.on('request', request => {
+        const path = decodeURIComponent(new URL(request.url()).pathname);
+        if (path.startsWith('/api/workspace/messages/')) calls.push(request.method() + ' ' + path);
+      });
+      try {
+        expect(await other.evaluate(async path => (await fetch(path, { method: 'DELETE' })).status, endpoint(id))).toBe(200);
+        const refreshed = page.waitForResponse('**/api/workspace/mailbox?**');
+        await sync(other, id);
+        await (await refreshed).finished();
+        await page.waitForLoadState('networkidle');
+        await expect.poll(() => new URL(page.url()).searchParams.get('message')).toBeNull();
+        expect(calls).toEqual(['GET /api/workspace/messages/' + id]);
+        await expect(detail.getByRole('article')).toHaveCount(0);
+        await expect(detail.getByRole('button', { name: '回复', exact: true })).toHaveCount(0);
+        if (info.project.name.includes('desktop')) await expect(detail.getByText('选择一封邮件开始阅读')).toBeVisible();
+        else await expect(page.locator('#fm-mail-list')).toBeVisible();
+      } finally {
+        expect((await page.request.post('/api/workspace/trash/' + encodeURIComponent(id), { headers })).ok()).toBe(true);
+        expect((await page.request.patch(endpoint(id) + '/flags', { headers, data: { read: original.read } })).ok()).toBe(true);
+        await other.close();
+      }
+    });
+  }
+
+  test('hides stale content until verified and distinguishes a missing body from deletion', async ({ page }) => {
+    await login(page);
+    await page.goto('/?folder=inbox&category=forums&message=' + workspace, { waitUntil: 'domcontentloaded' });
+    const reader = page.locator('.fm-detail-shell');
+    await expect(reader.getByRole('article')).toContainText('isolated local D1 database');
+    await page.waitForLoadState('networkidle');
+    const flags: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'PATCH') flags.push(request.url());
+    });
+    const attempts = [403, 503, 409, 404, 200];
+    let bodies = 0;
+    await page.route('**' + endpoint(workspace), async route => {
+      const status = attempts.shift();
+      if (status === undefined) return route.continue();
+      if (status === 200) {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.data.message.source = 'inbound';
+        return route.fulfill({ response, json });
+      }
+      return route.fulfill({ status, json: { ok: false, error: { code: 'UNVERIFIED', message: 'Synthetic failure' } } });
+    });
+    await page.route('**' + endpoint(workspace) + '/body?**', async route => {
+      bodies++;
+      return route.fulfill({ status: 404, json: { ok: false, error: { code: 'MESSAGE_NOT_FOUND', message: 'Synthetic missing object' } } });
+    });
+    await sync(page, workspace);
+    const alert = reader.getByRole('alert').filter({ hasText: '邮件状态更新失败，请重试。' });
+    for (let remaining = 4; remaining >= 0; remaining--) {
+      await expect.poll(() => attempts.length).toBe(remaining);
+      await expect(alert).toBeVisible();
+      await expect(reader.getByRole('article')).toHaveCount(0);
+      await expect(reader.getByRole('button', { name: '回复', exact: true })).toHaveCount(0);
+      expect(bodies).toBe(0);
+      await alert.getByRole('button', { name: '重试' }).press('Enter');
+    }
+    await expect(reader.getByRole('alert')).toContainText('正文载入失败');
+    await expect(reader.getByRole('heading', { name: 'E2E Inbox Welcome' })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('message')).toBe(workspace);
+    expect(bodies).toBe(1);
+    expect(flags).toEqual([]);
+  });
+
+  test('rejects a late missing response after leaving and reopening the same row', async ({ page }, info) => {
+    test.skip(!info.project.name.includes('desktop'), 'Uses simultaneous split reader and list.');
+    await login(page);
+    await page.getByRole('button', { name: '显示分栏预览' }).click();
+    await page.goto('/?folder=inbox&message=' + workspace, { waitUntil: 'domcontentloaded' });
+    const reader = page.locator('.fm-detail-shell');
+    await expect(reader.getByRole('article')).toContainText('isolated local D1 database');
+    await page.waitForLoadState('networkidle');
+    const delayed = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    let checks = 0;
+    await page.route('**' + endpoint(workspace), async route => {
+      if (++checks !== 1) return route.continue();
+      started.resolve();
+      await delayed.promise;
+      await route.fulfill({ status: 404, json: { ok: false, error: { code: 'MESSAGE_NOT_FOUND', message: 'Late result' } } }).catch(() => {});
+    });
+    try {
+      await sync(page, workspace);
+      await started.promise;
+      await expect(reader.getByRole('article')).toHaveCount(0);
+      await page.locator('.mail-list-item-button').filter({ hasText: 'E2E HTML Safety' }).click();
+      await expect(reader.getByRole('article')).toContainText('Safe HTML fixture text fallback.');
+      await page.locator('.mail-list-item-button').filter({ hasText: 'E2E Inbox Welcome' }).click();
+      await expect(reader.getByRole('article')).toContainText('isolated local D1 database');
+      expect(checks).toBe(2);
+    } finally {
+      delayed.resolve();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+    await page.waitForLoadState('networkidle');
+    await expect(reader.getByRole('article')).toContainText('isolated local D1 database');
+    expect(new URL(page.url()).searchParams.get('message')).toBe(workspace);
+  });
+});
