@@ -112,16 +112,18 @@
   $effect(() => {
     if (!open || typeof document === 'undefined') return;
     return untrack(() => {
+      if (!dialogElement) return;
       restoreElement = restoreFocusElement?.isConnected
         ? restoreFocusElement
         : document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const frame = requestAnimationFrame(() => {
+        if (!isTopOverlay(overlayToken)) return;
         if (focusTarget(initialFocus, dialogElement)) return;
         const first = focusables()[0];
         if (first) first.focus({ preventScroll: true });
         else dialogElement?.focus({ preventScroll: true });
       });
-      const releaseOverlay = registerOverlay(overlayToken);
+      const releaseOverlay = registerOverlay(overlayToken, dialogElement);
       document.addEventListener('keydown', handleKeydown);
       return () => {
         cancelAnimationFrame(frame);
@@ -135,8 +137,8 @@
 </script>
 
 {#if open}
-  <div class={cn('fixed inset-0 z-50 grid place-items-center bg-[var(--fm-overlay)] p-2 sm:p-4', backdropClass)} role="presentation" onclick={(event) => { if (closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
-    <div id={dialogId} bind:this={dialogElement} tabindex="-1" class={cn('flex max-h-[min(94dvh,48rem)] w-full flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--fm-border)] bg-[var(--fm-surface)] shadow-[var(--fm-shadow-overlay)]', sizeClasses[size], className)} role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`} aria-describedby={description ? `${dialogId}-description` : undefined}>
+  <div class={cn('fixed inset-0 z-50 grid place-items-center bg-[var(--fm-overlay)] p-2 sm:p-4', backdropClass)} role="presentation" onclick={(event) => { if (isTopOverlay(overlayToken) && closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
+    <div id={dialogId} bind:this={dialogElement} tabindex="-1" class={cn('fm-modal-panel flex max-h-[min(94dvh,48rem)] w-full flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--fm-border)] bg-[var(--fm-surface)] shadow-[var(--fm-shadow-overlay)]', sizeClasses[size], className)} role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`} aria-describedby={description ? `${dialogId}-description` : undefined}>
       <div class="flex min-w-0 flex-none items-start justify-between gap-3 border-b border-[var(--fm-border)] px-4 py-3 sm:gap-4 sm:px-5 sm:py-4">
         <div class="min-w-0 [overflow-wrap:anywhere]"><h2 id={`${dialogId}-title`} class="break-words text-base font-semibold text-[var(--fm-text)]">{title}</h2>{#if description}<p id={`${dialogId}-description`} class="mt-1 break-words text-sm text-[var(--fm-text-muted)]">{description}</p>{/if}</div>
         {#if dismissible}<button class={cn('fm-touch-target grid size-8 shrink-0 place-items-center rounded text-[var(--fm-text-muted)] hover:bg-[var(--fm-surface-hover)] hover:text-[var(--fm-text)]', focusRing)} type="button" aria-label={t('common.close')} onclick={() => onClose?.()}><X class="size-4" aria-hidden="true" /></button>{/if}

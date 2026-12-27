@@ -26,12 +26,27 @@ export const resolveTheme = (
   prefersDark = browser && matchMedia('(prefers-color-scheme: dark)').matches
 ): ResolvedTheme => (preference === 'system' ? (prefersDark ? 'dark' : 'light') : preference);
 
+let transitionFrame: number | undefined;
+
 export const applyTheme = (preference: ThemePreference): ResolvedTheme => {
   const resolved = resolveTheme(preference);
 
   if (browser) {
-    document.documentElement.dataset.theme = resolved;
-    document.documentElement.dataset.themePreference = preference;
+    const root = document.documentElement;
+    if (root.dataset.theme && root.dataset.theme !== resolved) {
+      // Paint the new palette atomically. Interpolating both text and background
+      // through mid-gray briefly makes controls unreadable.
+      if (transitionFrame !== undefined) cancelAnimationFrame(transitionFrame);
+      root.dataset.themeChanging = '';
+      transitionFrame = requestAnimationFrame(() => {
+        transitionFrame = requestAnimationFrame(() => {
+          delete root.dataset.themeChanging;
+          transitionFrame = undefined;
+        });
+      });
+    }
+    root.dataset.theme = resolved;
+    root.dataset.themePreference = preference;
     try {
       localStorage.setItem(THEME_STORAGE_KEY, preference);
     } catch {

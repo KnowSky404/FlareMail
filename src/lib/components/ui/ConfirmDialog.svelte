@@ -32,7 +32,7 @@
   const dialogCancel = $derived(cancelLabel ?? t('common.cancel'));
 </script>
 
-<Dialog {open} id={id} title={dialogTitle} {description} size="sm" onClose={onCancel}>
+<Dialog {open} id={id} title={dialogTitle} {description} size="sm" dismissible={!pending} closeOnBackdrop={!pending} onClose={onCancel}>
   {#snippet footer()}
     <Button variant="ghost" disabled={pending} onclick={onCancel}>{dialogCancel}</Button>
     <Button {variant} loading={pending} onclick={() => onConfirm?.()}>{dialogConfirm}</Button>

@@ -1164,7 +1164,11 @@ test('keeps readable optional split columns, persists the layout, and opens one 
   await expect(reader).toBeVisible();
   await expect(reader).toBeFocused();
   await expect(reader).toHaveAttribute('aria-modal', 'true');
-  await expect(page.locator('.fm-workspace-shell')).toHaveAttribute('inert', '');
+  // Isolation may be inherited from the workspace's containing panel.
+  const workspace = page.locator('.fm-workspace-shell');
+  expect(await workspace.evaluate((element) => Boolean(element.closest('[inert]')))).toBe(true);
+  await workspace.locator('.mail-list-item-button').first().evaluate((element) => (element as HTMLElement).focus());
+  await expect(reader).toBeFocused();
   await expect(reader.locator('h1', { hasText: 'E2E Inbox Welcome' })).toHaveCount(1);
   await expect(reader.getByRole('button', { name: '关闭专注阅读' })).toHaveCount(1);
   await expect(page.locator('.toast-region .toast')).toHaveCount(0);
@@ -1178,7 +1182,7 @@ test('keeps readable optional split columns, persists the layout, and opens one 
   await expect(reader).toBeHidden();
   const readerTrigger = page.getByRole('region', { name: '邮件详情' }).getByRole('button', { name: '展开专注阅读' });
   await expect(readerTrigger).toBeFocused();
-  await expect(page.locator('.fm-workspace-shell')).not.toHaveAttribute('inert', '');
+  expect(await workspace.evaluate((element) => Boolean(element.closest('[inert]')))).toBe(false);
   await readerTrigger.click();
   await expect(reader).toBeVisible();
   const readerMoreActions = reader.getByRole('button', { name: '更多邮件操作', exact: true });

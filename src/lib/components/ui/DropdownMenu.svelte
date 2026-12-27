@@ -234,7 +234,7 @@
     <div
       bind:this={menuElement}
       id={contentId}
-      class={cn('absolute top-[calc(100%+0.375rem)] z-40 max-h-[min(70dvh,28rem)] min-w-44 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--fm-border)] bg-[var(--fm-surface)] p-1 shadow-[var(--fm-shadow-overlay)]', align === 'end' ? 'right-0' : 'left-0')}
+      class={cn('absolute top-[calc(100%+0.375rem)] z-40 max-h-[min(70dvh,28rem)] min-w-44 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--fm-border)] bg-[var(--fm-surface)] p-1 shadow-[var(--fm-shadow-menu)]', align === 'end' ? 'right-0' : 'left-0')}
       style:position={viewportAware ? 'fixed' : undefined}
       style:opacity={viewportAware ? 0 : undefined}
       style:pointer-events={viewportAware ? 'none' : undefined}

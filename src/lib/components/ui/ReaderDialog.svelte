@@ -27,7 +27,6 @@
   let readerElement = $state<HTMLElement>();
   let restoreElement: HTMLElement | null = null;
   const overlayToken = {};
-  const inertTargets: Array<{ element: HTMLElement; hadAttribute: boolean }> = [];
   const stableId = (value: string) => {
     let hash = 0;
     for (const character of value) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
@@ -63,34 +62,16 @@
     }
   }
 
-  function makeBackgroundInert() {
-    if (typeof document === 'undefined') return;
-    const candidates = document.querySelectorAll<HTMLElement>('.fm-workspace-shell, .topbar, .mobile-bar');
-    for (const element of candidates) {
-      if (element === readerElement || (readerElement && element.contains(readerElement))) continue;
-      inertTargets.push({ element, hadAttribute: element.hasAttribute('inert') });
-      element.setAttribute('inert', '');
-    }
-  }
-
-  function restoreBackground() {
-    for (const { element, hadAttribute } of inertTargets.splice(0)) {
-      if (!hadAttribute) element.removeAttribute('inert');
-    }
-  }
-
   $effect(() => {
-    if (!open || typeof document === 'undefined') return;
+    if (!open || typeof document === 'undefined' || !readerElement) return;
     restoreElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    makeBackgroundInert();
-    const frame = requestAnimationFrame(() => readerElement?.focus());
-    const releaseOverlay = registerOverlay(overlayToken);
+    const frame = requestAnimationFrame(() => { if (isTopOverlay(overlayToken)) readerElement?.focus(); });
+    const releaseOverlay = registerOverlay(overlayToken, readerElement);
     document.addEventListener('keydown', handleKeydown);
     return () => {
       cancelAnimationFrame(frame);
       releaseOverlay();
       document.removeEventListener('keydown', handleKeydown);
-      restoreBackground();
       restoreElement?.focus();
       restoreElement = null;
     };
@@ -98,11 +79,11 @@
 </script>
 
 {#if open}
-  <div class="fixed inset-0 z-[80] bg-[var(--fm-overlay)] p-0 sm:p-3" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) onClose?.(); }}>
+  <div class="fixed inset-0 z-[80] bg-[var(--fm-overlay)] p-0 sm:p-3" role="presentation" onclick={(event) => { if (isTopOverlay(overlayToken) && event.target === event.currentTarget) onClose?.(); }}>
     <div
       bind:this={readerElement}
       data-reader-dialog
-      class={cn('flex h-full max-h-full w-full flex-col overflow-hidden bg-[var(--fm-surface)] shadow-[var(--fm-shadow-overlay)] sm:rounded-[var(--radius-lg)] sm:border sm:border-[var(--fm-border)]', className)}
+      class={cn('flex h-full max-h-full w-full flex-col overflow-hidden bg-[var(--fm-surface)] shadow-[var(--fm-shadow-overlay)] sm:rounded-[var(--radius-xl)] sm:border sm:border-[var(--fm-border)]', className)}
       role="dialog"
       aria-modal="true"
       aria-labelledby={`${readerId}-title`}

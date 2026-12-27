@@ -347,6 +347,10 @@
     outline-offset: 2px;
   }
 
+  @media (any-pointer: coarse) {
+    .topbar :global(button), .topbar-search :global(input) { min-height: 44px; min-width: 44px; }
+  }
+
   @media (max-width: 1100px) {
     .topbar {
       grid-template-columns: minmax(160px, 0.9fr) minmax(200px, 1.4fr) minmax(136px, auto);

@@ -11,6 +11,74 @@ async function expandQuarantine(page: Page) {
   if (await disclosure.getAttribute('aria-expanded') !== 'true') await disclosure.click();
 }
 
+test('keeps mail reachable by keyboard in a 320 × 223 viewport', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.setViewportSize({ width: 320, height: 223 });
+  const panel = page.locator('.mail-list-panel');
+  const row = panel.locator('.mail-list-item-button').first();
+  await page.keyboard.press('Tab');
+  await row.focus();
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport({ ratio: 0.99 });
+  await expect.poll(() => panel.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  const next = panel.getByRole('button', { name: '下一页', exact: true });
+  await next.focus();
+  await expect(next).toBeInViewport({ ratio: 0.99 });
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: '返回邮件列表' })).toBeVisible();
+  const body = page.locator('.fm-detail-shell .message-plain-body').first();
+  await body.scrollIntoViewIfNeeded();
+  await expect(body).toBeInViewport({ ratio: 0.99 });
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('isolates the folder drawer and returns keyboard focus on Escape', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trigger = page.getByRole('button', { name: '打开导航' });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const drawer = page.getByRole('dialog');
+  const workspace = page.locator('.fm-workspace-main');
+  await expect(drawer).toBeVisible();
+  await expect.poll(() => workspace.evaluate((element) => Boolean(element.closest('[inert]')))).toBe(true);
+  await expect(drawer.locator(':focus')).toHaveCount(1);
+  await page.keyboard.press('Shift+Tab');
+  await expect(drawer.locator(':focus')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  expect(await workspace.evaluate((element) => Boolean(element.closest('[inert]')))).toBe(false);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test.describe('large touch screens', () => {
+  test.use({ hasTouch: true, viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+
+  test('supports comfortable targets and solid keyboard focus in both themes', async ({ page, consoleErrors, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Chromium emulates a coarse desktop pointer.');
+    await login(page);
+    const split = page.getByRole('button', { name: '显示分栏预览' });
+    await page.keyboard.press('Tab');
+    await split.focus();
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+      await expect(split).toHaveCSS('outline-style', 'solid');
+      await expect(split).toHaveCSS('outline-width', '2px');
+      await expect(split).toHaveCSS('transition-duration', '0s');
+    }
+    const small = await page.locator('.fm-touch-target:visible, .bulk-select-control:visible, #mail-identity-filter').evaluateAll((elements) =>
+      elements.filter((element) => Math.min(element.getBoundingClientRect().width, element.getBoundingClientRect().height) < 44)
+        .map((element) => element.getAttribute('aria-label') || element.className)
+    );
+    expect(small).toEqual([]);
+    await assertNoHorizontalOverflow(page);
+    await assertNoConsoleErrors(consoleErrors);
+  });
+});
+
 test('accepts the pending search result at the 200-character query limit', async ({ page }, testInfo) => {
   test.skip(!['desktop', 'firefox-desktop', 'webkit-desktop'].includes(testInfo.project.name), 'This scenario uses the desktop search input.');
   await login(page);

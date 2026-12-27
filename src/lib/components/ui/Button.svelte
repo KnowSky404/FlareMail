@@ -38,7 +38,7 @@
   {id}
   {form}
   {type}
-  class={buttonClass(variant, size, className)}
+  class={buttonClass(variant, size, cn(loading && 'relative', className))}
   disabled={disabled || loading}
   aria-label={ariaLabel}
   aria-expanded={ariaExpanded}
@@ -47,7 +47,9 @@
   {onclick}
 >
   {#if loading}
-    <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+    <LoaderCircle class="absolute size-4 animate-spin motion-reduce:hidden" aria-hidden="true" />
+    {#if children}<span class="inline-flex items-center gap-2 opacity-0 motion-reduce:opacity-100">{@render children()}</span>{/if}
+  {:else if children}
+    {@render children()}
   {/if}
-  {#if children}{@render children()}{/if}
 </button>
