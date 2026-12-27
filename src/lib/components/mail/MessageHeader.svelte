@@ -25,10 +25,10 @@
     isValidMailboxEmail,
     normalizeMailboxEmail,
     parseAddressList,
-    type DeliveryStatus,
     type InboundMessageDetail,
     type MailMessage
   } from '$lib/domain/mail';
+  import type { ReaderReceipt } from '$lib/client/reader-receipt';
   import { isClientAuthExpired } from '$lib/client/auth-session';
   import { translateCount } from '$lib/i18n';
   import { Avatar, ConfirmDialog, DropdownMenu, IconButton, StatusBadge } from '$lib/components/ui';
@@ -42,7 +42,7 @@
     pending = false,
     inboundDetailPending = false,
     deliveryDetailPending = false,
-    receiptStatus = null,
+    receipt = null,
     showBack = false,
     onBack,
     onEditDraft,
@@ -69,7 +69,7 @@
     pending?: boolean;
     inboundDetailPending?: boolean;
     deliveryDetailPending?: boolean;
-    receiptStatus?: DeliveryStatus | null;
+    receipt?: ReaderReceipt;
     showBack?: boolean;
     onBack?: () => void;
     onEditDraft?: (message: MailMessage) => void | Promise<void>;
@@ -155,32 +155,6 @@
     return Math.max(0, to + cc + bcc - 1);
   });
   const downloadHref = $derived(safeHref(rawDownloadHref));
-  const deliveryStatus = $derived(message?.folder === 'sent' ? (receiptStatus ?? message.deliveryStatus ?? 'submitted') : null);
-
-  const deliveryLabel = (status: string | null) => {
-    const labels: Record<string, string> = {
-      draft: t('mail.statusDraft'),
-      queued: t('mail.statusQueued'),
-      submitting: t('mail.statusSubmitting'),
-      submitted: t('mail.statusSubmitted'),
-      sent: t('mail.statusSent'),
-      delivered: t('mail.statusDelivered'),
-      delayed: t('mail.statusDelayed'),
-      bounced: t('mail.statusBounced'),
-      failed: t('mail.statusFailed'),
-      complained: t('mail.statusComplained'),
-      suppressed: t('mail.statusSuppressed')
-    };
-    return status ? labels[status] ?? status : '';
-  };
-
-  const deliveryTone = (status: string | null): 'success' | 'warning' | 'danger' | 'neutral' => {
-    if (status === 'delivered' || status === 'sent') return 'success';
-    if (status === 'queued' || status === 'submitting' || status === 'submitted' || status === 'delayed') return 'warning';
-    if (status === 'bounced' || status === 'failed' || status === 'complained' || status === 'suppressed') return 'danger';
-    return 'neutral';
-  };
-
   const hasActions = $derived(Boolean(
     trashMode
       ? onRestore || onPermanentDelete
@@ -291,9 +265,9 @@
             {subjectExpanded ? t('mail.collapseSubject') : t('mail.expandSubject')}
           </button>
         {/if}
-        {#if message.folder === 'sent' && deliveryStatus}
-          <span class="hidden shrink-0 sm:inline-flex">
-            <StatusBadge status={deliveryStatus} tone={deliveryTone(deliveryStatus)}>{deliveryLabel(deliveryStatus)}</StatusBadge>
+        {#if receipt}
+          <span class="receipt-wide shrink-0">
+            <StatusBadge status={receipt.status ?? ''} tone={receipt.tone}>{t(receipt.label)}</StatusBadge>
           </span>
         {/if}
       </div>
@@ -328,8 +302,8 @@
         </div>
       </div>
 
-      {#if message.folder === 'sent' && deliveryStatus}
-        <div class="mt-2 sm:hidden"><StatusBadge status={deliveryStatus} tone={deliveryTone(deliveryStatus)}>{deliveryLabel(deliveryStatus)}</StatusBadge></div>
+      {#if receipt}
+        <div class="receipt-compact mt-2"><StatusBadge status={receipt.status ?? ''} tone={receipt.tone}>{t(receipt.label)}</StatusBadge></div>
       {/if}
     </div>
   </header>
@@ -431,7 +405,11 @@
     .message-header-row { padding-block: 2px; }
   }
 
+  .receipt-compact { display: none; }
+
   @container reader (max-width: 639px) {
+    .receipt-wide { display: none; }
+    .receipt-compact { display: block; }
     .message-header-row { padding: 0 8px; }
     .message-sender { padding-bottom: 4px; }
     .message-view-tools { order: 1; flex-basis: 100%; padding-inline: 8px; }

@@ -1262,3 +1262,99 @@ test('allows another manual receipt refresh after session recovery', async ({ pa
     await page.request.delete('/api/workspace/messages/' + id, { headers: { origin } });
   }
 });
+
+test('reader receipt distinguishes missing status, unsuccessful attempts and explicit acceptance', async ({ page, baseURL }, info) => {
+  const origin = originOf(baseURL);
+  const id = 'e2e-receipt-evidence-' + info.project.name;
+  const sql = async (statement: string) => {
+    const response = await page.request.post(origin + `/cdn-cgi/local/explorer/api/d1/database/${target.databaseId}/raw`, {
+      data: { batch: [{ sql: statement, params: [id, owner] }] }
+    });
+    expect(response.ok()).toBe(true);
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  await sql(`INSERT INTO workspace_messages
+    (id, user_id, folder, from_name, from_email, to_name, to_email, subject, body, sent_at, is_read)
+    SELECT ?, user_id, 'sent', 'Sender', 'sender@flaremail.test', 'Recipient', 'recipient@flaremail.test',
+      'Receipt evidence', 'Saved message', '2026-08-13T08:00:00.000Z', 1 FROM workspace_owner WHERE user_id = ?`);
+  await login(page);
+  const shell = page.locator('.fm-detail-shell:visible');
+  const timeline = shell.getByRole('region', { name: '投递时间线' });
+  const read = async () => {
+    const result = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/workspace/messages/' + id + '/delivery');
+    await page.goto('/?folder=sent&message=' + id, { waitUntil: 'domcontentloaded' });
+    return (await result).status();
+  };
+  const calls: string[] = [];
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path.endsWith('/delivery') || path.endsWith('/flags') || path.includes('/retry') || path === '/api/send') {
+      calls.push(r.method() + ' ' + path);
+    }
+  });
+  try {
+    expect(await read()).toBe(404);
+    await expect(shell.getByRole('article')).toContainText('Saved message');
+    await expect(shell.getByRole('alert')).toHaveCount(1);
+    await expect(shell.locator('header')).toContainText('暂无可核实状态');
+    await expect(timeline).toContainText('暂无可核实状态');
+    await expect(shell).not.toContainText('已提交至投递服务');
+
+    await sql(`INSERT INTO workspace_outbound_receipts(message_id, user_id, provider, result_kind, last_event_at)
+      SELECT ?, user_id, 'demo', 'permanent_failure', '2026-08-13T08:00:00.000Z' FROM workspace_owner WHERE user_id = ?`);
+    expect(await read()).toBe(200);
+    await expect(timeline).toContainText('提交失败（永久性错误）');
+    await expect(timeline.getByRole('list')).toContainText('提交尝试');
+    await expect(shell).not.toContainText('已提交至投递服务');
+
+    await sql("UPDATE workspace_outbound_receipts SET result_kind = 'accepted' WHERE message_id = ? AND user_id = ?");
+    expect(await read()).toBe(200);
+    await expect(shell.locator('header')).toContainText('已提交至投递服务');
+    await expect(timeline).toContainText('已提交至投递服务');
+    await expect(timeline.getByText('已送达', { exact: true })).toHaveCount(0);
+    expect(calls).toEqual(Array(3).fill('GET /api/workspace/messages/' + id + '/delivery'));
+  } finally {
+    await page.request.delete('/api/workspace/messages/' + id, { headers: { origin } });
+  }
+});
+
+test('reader receipt keeps long evidence readable and restores keyboard focus on refresh failure', async ({ page, baseURL }) => {
+  originOf(baseURL);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await login(page);
+  const id = 'e2e-sent-message';
+  const providerMessageId = 'provider-' + 'abc123'.repeat(20);
+  let reads = 0;
+  await page.route('**/api/workspace/messages/' + id + '/delivery', async (route) => {
+    if (++reads > 1) return route.fulfill({ status: 503, json: { ok: false, error: { code: 'D1_UNAVAILABLE' } } });
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.data.detail, {
+      status: 'submitting', resultKind: 'temporary_failure', lastEvent: 'email.opened',
+      events: ['email.opened', 'submission'].map((type, index) => ({
+        id: String(index), type, createdAt: new Date(Date.UTC(2026, 7, 13, 8, 1 - index)).toISOString(),
+        providerMessageId, summary: '', payloadPreview: 'private-diagnostics'
+      }))
+    });
+    await route.fulfill({ response, json });
+  });
+  await page.goto('/?folder=sent&message=' + id, { waitUntil: 'domcontentloaded' });
+  const receipt = page.getByRole('region', { name: '投递时间线' });
+  await expect(receipt).toContainText('提交结果待确认');
+  await expect(receipt.getByRole('listitem').first()).toContainText('提交尝试');
+  await expect(receipt.getByRole('listitem').last()).toContainText('已打开');
+  await expect(receipt).not.toContainText('private-diagnostics');
+  await expect(receipt.getByText(providerMessageId, { exact: true })).toHaveCount(2);
+  expect(await receipt.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await assertNoHorizontalOverflow(page);
+  const summary = receipt.locator('summary');
+  await summary.press('Enter');
+  await expect(receipt.getByRole('list')).toHaveCount(0);
+  await summary.press('Enter');
+  await expect(receipt.getByRole('list')).toBeVisible();
+  expect(reads).toBe(1);
+  await receipt.getByRole('button', { name: '刷新投递回执' }).press('Enter');
+  await expect(receipt).toContainText('无法核实最新回执');
+  await expect(receipt.getByRole('heading')).toBeFocused();
+  expect(reads).toBe(2);
+});
