@@ -32,7 +32,7 @@ export async function compositionScope(event: RequestEvent) {
   const env = getRequestEnv(event)!;
   if (event.request.method !== 'GET' && (event.url.search || event.request.headers.has('x-composition-operation-id')
     || event.request.headers.has('x-composition-request-sha256'))) invalid();
-  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49)").first()
+  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49,50)").first()
     || !await hasCompositionStorage(env.DB)) {
     throw new ApiError(503,'COMPOSITION_UNAVAILABLE','当前版本不支持此草稿操作。',undefined,undefined,false);
   }
@@ -55,7 +55,7 @@ export function parseComposition(a: Actor, bytes: Uint8Array, fields: string[]) 
 }
 
 type File = { id: string; filename: string; mime: string; size: number; key: string; sha256: string;
-  state: string; inline: number; cid: string | null; disposition: string; retiring: string | null; shared: number };
+  state: string; inline: number; cid: string | null; disposition: string; retiring: string | null; shared: number; created: string };
 
 function usable(f: File) {
   return !f.shared && f.state === 'ready' && f.retiring === null && digest(f.sha256)
@@ -106,12 +106,15 @@ export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionT
   if (draft && (!Number.isSafeInteger(row.attachmentRevision) || !Number.isFinite(Date.parse(row.updatedAt)))) conflict();
   const observed = draft ? await versions(env,row,files) : [];
   const revision = sha(JSON.stringify([Object.keys(row).sort().map(k => row[k as keyof CompositionRow]),observed]));
-  const recheck = async () => {
+  const recheckObjects = async () => {
     if (draft && JSON.stringify(await versions(env,row,files)) !== JSON.stringify(observed)) conflict();
+  };
+  const recheck = async () => {
+    await recheckObjects();
     const current = await compositionRow(env.DB,a,t);
     if (!current || JSON.stringify(current) !== JSON.stringify(row)) conflict();
   };
-  return { row,files,revision,recheck };
+  return { row,files,revision,recheck,recheckObjects };
 }
 
 export async function selectComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {

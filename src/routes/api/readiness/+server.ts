@@ -1,3 +1,4 @@
+import { hasFileStorage } from '$lib/server/db/draft-files';
 import { hasCreateStorage } from '$lib/server/db/draft-create';
 import { hasCompositionStorage } from '$lib/server/db/composition';
 import { hasOrganizationStorage } from '$lib/server/db/organization';
@@ -65,7 +66,8 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   if (version.schema_version >= 46 && !await hasRestoreStorage(db)) return false;
   if (version.schema_version >= 47 && !await hasOrganizationStorage(db)) return false;
   if (version.schema_version >= 48 && !await hasCompositionStorage(db)) return false;
-  if (version.schema_version === 49 && !await hasCreateStorage(db)) return false;
+  if (version.schema_version >= 49 && !await hasCreateStorage(db)) return false;
+  if (version.schema_version === 50 && !await hasFileStorage(db)) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 

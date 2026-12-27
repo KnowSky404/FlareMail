@@ -57,7 +57,7 @@ function projection(t: CollectionTarget) {
     FROM target CROSS JOIN actor JOIN workspace_users u ON u.id=actor.owner
     JOIN ${table} r ON r.id=target.entityId
     ${draft ? 'JOIN workspace_draft_generations g ON g.draft_id=r.id' : ''}
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49))
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49,50))
       AND length(CAST(coalesce(r."references",'')||coalesce(r.message_id,'')||coalesce(r.in_reply_to,'') AS BLOB))<=8192
       ${draft ? 'AND length(CAST(r.bcc_json AS BLOB))<=16384 AND coalesce(target.htmlBytes,0)=0' : ''})
     SELECT *,json_array('compose-v1',session,generation,entityKind,id,folder,entityVersion,identityVersion,addressId,
@@ -150,4 +150,10 @@ export function candidateGuard(a: Actor,row: CompositionRow) {
     sql: ` AND EXISTS (SELECT 1 FROM (${projection(row)}) WHERE ${fields.map(k => k+' COLLATE BINARY IS ?').join(' AND ')})`,
     values: [...bindings(a,row),...fields.map(k => row[k] ?? null)]
   };
+}
+
+// Only the attachment reservation itself may advance the draft generation.
+// Return that observation inside the reservation batch, never by a later read.
+export function draftFileSource(a: Actor,row: CompositionRow) {
+  return { sql: `SELECT snapshot,selection FROM (${projection(row)})`,values: bindings(a,row) };
 }

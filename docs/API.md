@@ -666,7 +666,7 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
-## Create one plain-text draft (composition v1, schema 49)
+## Create one plain-text draft (composition v1, schema 49 or 50)
 
 These three routes use the normal authenticated Owner session, the standard
 `{ok:true,data,requestId}` response and no query parameters. Writes require
@@ -743,9 +743,9 @@ resubmit, or mint a replacement operation to resolve uncertainty.
 
 ## Draft composition v1
 
-Use the normal authenticated Owner session on schema 48 or 49. Base path
+Use the normal authenticated Owner session on schemas 48–50. Base path
 `/api/workspace/composition/v1`. Responses use the standard `data` envelope.
-Send UTF-8 JSON with the usual same-origin protection. No query keys on
+Use same-origin protection and UTF-8 JSON except for binary attachment commands. No query keys on
 POST or PATCH. Unknown and duplicate keys, including nested duplicates,
 are rejected. The selection and preview POSTs are read-only with an 8192-byte request limit.
 
@@ -841,6 +841,96 @@ Missing confirmation (404), expiry (410), service error (503) or transport
 failure after a write leaves the outcome uncertain. Never automatically
 replay or infer success from a mailbox refresh.
 
+### Draft attachment operations
+
+Schema 50 only. Use the authenticated Owner session and existing same-origin
+write protection. Select an active plain-text draft with `POST /selection`
+first. Preserve its exact target, revision, versions and ordered complete
+attachment records. Never infer an ID from a filename. Each command acts on
+one file. No replacement, reordering, message import, HTML editing or send.
+
+`POST /api/workspace/composition/v1/attachments` accepts exactly
+`Content-Type: application/octet-stream`, no content encoding, query or
+receipt headers. Construct a frame of at most **8,404,996 bytes** by
+concatenating these three parts in order.
+
+1. Four bytes containing the unsigned big-endian byte length of part 2.
+2. One UTF-8 JSON object of at most 16,384 bytes. No duplicate, extra or
+   omitted fields. Use the exact selected values shown by placeholders.
+3. Only for add, append the selected file's exact binary bytes, without any
+   separator, base64 conversion or multipart encoding. Zero bytes are valid.
+
+```json
+{
+  "ownerUserId": "<owner>",
+  "target": {"entityKind":"draft","folder":"drafts","id":"<draft>","addressId":"<address>","domainId":"<domain>"},
+  "operationId": "<ten Unix seconds digits>.<lowercase UUIDv4>",
+  "revision": "<selection revision>",
+  "expectedUpdatedAt": "<selection updatedAt>",
+  "bodyRevision": null,
+  "attachmentRevision": 0,
+  "attachments": [],
+  "change": {"action":"add","filename":"note.txt","contentType":"text/plain","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}
+}
+```
+
+The example assumes no existing files, revision counter zero, inline body
+and payload bytes `61 62 63` (hex). Otherwise copy the nullable body object
+ID, numeric counter and all `{id,filename,contentType,size,sha256}` records
+in their selected order. For rename replace only the change shape with
+`{"action":"rename","attachmentId":"<id>","filename":"new.txt"}`. For
+removal use `{"action":"remove","attachmentId":"<id>"}`. Both require a
+selected ready ID and an empty part 3. An unchanged name is a conflict.
+
+Use a filename of 1–255 UTF-8 bytes unchanged by the Web filename sanitizer
+(NFKC, trimmed, no leading dots or underscores, path separators or
+`<>:"|?*`). Reject controls, format characters, unpaired surrogates and
+line/paragraph separators. Use a lowercase ASCII MIME type of at most 127
+bytes matching `^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$`. Use integer
+byte counts and lowercase hexadecimal SHA-256. Keep at most ten ready
+files, 8 MiB each and 12 MiB combined. The server checks actual bytes and
+rechecks capacity in D1. It appends new IDs, preserves all other references
+and draft fields, advances the attachment counter once and updates draft time.
+
+Before submitting once, durably retain the Owner, selected draft, operation ID,
+action, expected result and lowercase hex SHA-256 of **the entire frame**
+including prefix, exact JSON bytes and payload. Do not reconstruct JSON to
+compute this value later. To reconcile use only
+`GET /api/workspace/composition/v1/attachments?entityKind=draft&folder=drafts&id=<encoded draft ID>`
+with `X-Composition-Operation-Id` and `X-Composition-Request-SHA256`.
+A committed POST and confirmed GET return exactly this `data.operation` shape.
+
+```json
+{
+  "version":1,"outcome":"committed","ownerUserId":"<owner>","entityKind":"draft","folder":"drafts",
+  "id":"<draft>","operationId":"<operation>","requestSha256":"<frame SHA-256>",
+  "action":"add","attachmentId":"<server UUID>","updatedAt":"<committed time>",
+  "bodyRevision":null,"attachmentRevision":1,"expiresAt":1800000000
+}
+```
+
+Check the entire receipt, including the targeted ID for rename/remove.
+Times use the existing composition formats. Expiry is Unix seconds at
+issuance plus 86,400 seconds with at most 60 seconds of future clock skew.
+Use a fresh ID per intent. File operations share one independent ledger,
+limited to 1,024 live claims per Owner including pending uploads. Each claim
+prunes up to 16 expired records. A committed duplicate returns its historical
+receipt even after further edits or deletion. Changed bytes conflict. Pending
+claims cannot start another upload. GET 404 means unconfirmed. HTTP 410
+means expired. Treat a timeout, ambiguous response, pending operation or
+503 as unresolved. Keep local state and query only. Never replay the write,
+infer success from a list or downgrade to legacy routes. On confirmed success
+refresh selection. On 409 recheck state and obtain explicit new intent.
+
+Adds use fresh private keys, a delayed cleanup reservation and one conditional
+put followed by bounded readback and version checks. The post-reservation
+generation comes from the reservation batch. Final D1 CAS checks the same
+session, managed identity, generation, file set and unexpired attempt. D1
+commits activation or reference change with the receipt. Rename and remove
+verify HEAD metadata without transferring file contents. Removal schedules
+delayed cleanup. No synchronous R2 deletion occurs. Object checks cannot
+lock R2 against a later external change.
+
 ### Build an unsaved reply-all or forward
 
 POST `/preview` with exactly `{ownerUserId,target,revision,mode,includeText,attachments}`
@@ -872,7 +962,7 @@ draft creation, mark-read, HTML loading, file download, upload or send.
   A missing, truncated or HTML-only body cannot be quoted. Recheck the
   selection after every interruption. Never treat preview as a send grant.
 
-### Save a confirmed Reply All or Forward preview (schema 49)
+### Save a confirmed Reply All or Forward preview (schema 49 or 50)
 
 Use the existing selection and preview above. Only unarchived, active
 Inbox or Sent sources with an exact current managed identity qualify. Review
@@ -1351,7 +1441,7 @@ never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 ### Typed organization v1
 
 Use the existing authenticated Owner session, JSON responses under `data`, and
-the normal same-origin write protections. All routes require schema 47, 48 or 49 and
+the normal same-origin write protections. All routes require schemas 47–50 and
 reject URL parameters. Both POST requests take UTF-8 JSON of at most 32 KiB
 with exactly the keys specified below. Duplicate keys, unknown fields, implicit
 selections and fallback to older mutations are forbidden.
@@ -1430,7 +1520,7 @@ reauthentication. Older schemas return 503 for this opt-in feature.
 ### Verified collection details v1
 
 Use these two opt-in GET endpoints with an active Owner session. They are
-available on schemas 46–49 with the separately approved server-only
+available on schemas 46–50 with the separately approved server-only
 `SEARCH_PROOF_SIGNING_KEY`. They derive a collection-specific session key
 with HMAC-SHA256 and separate purposes for cursors, revisions and selections.
 Search proofs and ordinary mailbox cursors cannot be interchanged with them.
@@ -1659,7 +1749,7 @@ maintenance command does not perform remote destructive trash cleanup.
 ### Typed single-item Trash restore v1
 
 Use only `/api/workspace/trash/restore/v1` with a current Owner mailbox session and
-schema 46 through 49. This opt-in contract never falls back to ID-only Web operations.
+schema 46 through 50. This opt-in contract never falls back to ID-only Web operations.
 Responses below describe the normal `data` envelope. No R2, send, purge, read
 flag change or release from quarantine is part of this contract.
 

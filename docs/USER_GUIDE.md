@@ -73,6 +73,8 @@ to:hello@example.com date:2026-10-01
 
 Supported filters include `from:`, `to:`, `subject:`, `date:`, and `attachment:yes|no`. A date selects that UTC day. Address scope and pagination still apply. See the [search API contract](./API.md#mailbox-search) for syntax and searchable content.
 
+Clients supporting verified attachment changes can add, rename or remove one file at a time on an existing plain-text draft. The limits are ten files, 8 MiB per file and 12 MiB total. Refresh after confirmation. If the result is unclear, keep the local file and check the original receipt without uploading again. The Web workflow is unchanged.
+
 Clients supporting confirmed creation can save one plain-text draft with an explicit active sender and no recipients. This does not send mail. After a timeout, keep the local text and check the original operation receipt before making any further changes.
 
 Clients supporting verified draft editing can update individual fields of an existing plain-text draft. Unchanged fields and attached files stay in place. Blind copies remain hidden, so only replace or clear them deliberately. Reply-To is stored on the draft. Existing Web sending does not transmit a custom Reply-To. If a save is interrupted, keep newer typing and check the original receipt.
