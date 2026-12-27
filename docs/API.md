@@ -1203,6 +1203,98 @@ objects. `GET /api/workspace/messages/:id/body` includes sent attachment
 summaries, and the owned attachment route forces safe download headers after a
 fresh integrity check.
 
+## Single-file binary export v4
+
+Use this opt-in read only on schemas 47–50 with the current authenticated
+Owner session. Start from one explicitly selected attachment of a current
+unarchived message. Construct the URL on the configured mailbox origin.
+Never follow a supplied download URL, redirect to another origin, or retry
+on the Web, CID, v2, v3 or raw endpoints. Do not issue speculative requests.
+
+`GET /api/workspace/messages/:id/attachments/:attachmentId/export/v4?entityKind=inbound&folder=inbox&ownerUserId=owner&addressId=addr&domainId=domain&mode=metadata`
+
+Encode both path segments and each query value separately. Require all six
+keys exactly once. Use only these sources.
+
+| Source | Typed selector | Identity to compare | Limit |
+| --- | --- | --- | --- |
+| Managed Inbox | `entityKind=inbound&folder=inbox`, public ID with exactly one `email:` prefix | Exact envelope recipient, recipient address ID and domain | 15 MiB or a smaller configured inbound per-file limit |
+| Sent | `entityKind=message&folder=sent`, unprefixed public ID | Exact From email, sender address ID and domain | 8 MiB |
+
+These correspond to inbound ingest and the outbound draft-to-message
+transfer. Workspace Inbox rows have no verified file writer under this
+contract. Reject them, unmapped and plus-alias-only mappings, archive,
+Trash, quarantine, disabled identities and ambiguous ownership. Do not
+infer the address from display headers. Use the selected address and
+domain IDs from the current managed directory. The server verifies the
+live session and exact stored recipient or sender against that directory.
+
+1. Use the ordinary Inbox detail or typed Sent body to identify the desired
+   file. Request metadata with no pin headers. This makes an R2 HEAD
+   observation and rechecks the source without reading the file body.
+   Require HTTP 200 and the following `data` shape. Placeholder revisions
+   stand for opaque values. The example size is in bytes.
+
+```json
+{
+  "version":4,"ownerUserId":"owner","id":"email:mail-1","entityKind":"inbound",
+  "folder":"inbox","addressId":"addr","domainId":"domain","status":"active",
+  "addressEmail":"owner@example.test","sentAt":"2026-08-20T00:00:00Z",
+  "scopeRevision":"<64 lowercase hexadecimal digits>","attachmentId":"file-1",
+  "filename":"photo.png","contentType":"image/png","size":1234,
+  "sha256":"<64 lowercase hexadecimal digits>","inline":false,"contentId":null,
+  "disposition":"attachment","state":"ready","exportRevision":"v4.<64 lowercase hexadecimal digits>"
+}
+```
+
+2. Compare the exact account, typed mail, timestamp, managed identity and
+   all previously observed attachment fields including the digest if known.
+   For Inbox use the stored envelope. For Sent require the selected body
+   digest to match. Keep the entire response frozen in memory. Show the
+   file name, MIME, size and expected SHA-256 for explicit confirmation.
+   The scope revision binds the session, identity and current message.
+   The export revision also binds the file row, digest, private key and
+   R2 version. These values compare observations and grant no access.
+   Changes to mailbox selection state can conservatively invalidate them.
+3. On confirmation use the same GET with only `mode` changed to `download`.
+   Supply `X-Attachment-Revision` equal to the frozen `exportRevision` and
+   `X-Attachment-SHA256` equal to the frozen lowercase hex `sha256`. Send
+   no ranges, conditional headers, CID, v3 or other operation credentials.
+   Keep pins out of URLs and logs. Require 200, exact revision echo,
+   `Content-Type: application/octet-stream`, exact `Content-Length`,
+   `Content-Disposition: attachment` with the same filename, and
+   `Content-Digest: sha-256=:<standard base64 of digest bytes>:`.
+   Responses use private no-store caching, nosniff and sandbox policy.
+4. **Apple Files** clients should enforce the same byte cap, length, name,
+   type and digest against the frozen metadata before offering a file.
+   Discard on cancellation, changed selection/session, missing evidence or
+   late completion. Use a private temporary location, an explicit system
+   export picker and cleanup on every exit. No automatic preview, execution,
+   sync, overwrite, sharing, opening or sending.
+
+Accepted types are `application/pdf` (.pdf), `image/png` (.png),
+`image/jpeg` (.jpg, .jpeg), `image/gif` (.gif) and `image/webp` (.webp).
+Require exact lowercase MIME without parameters and an ASCII extension
+(case insensitive). The name must be unchanged by the Web sanitizer,
+NFKC, at most 255 UTF-8 bytes and fully representable in the 512-character
+disposition header. Require one dot. Start the stem with a Unicode letter
+or number and use only letters, numbers, combining marks, spaces, hyphens,
+underscores and parentheses. Reject trailing spaces and reserved device names.
+Exclude inline or CID objects, generic binary types, archives, executables,
+HTML, SVG, .eml, multiple extensions and unverifiable legacy metadata.
+
+The server checks unique reference, object key namespace, size, required
+writer metadata, native SHA-256 and version. It buffers one capped file,
+verifies the full count and SHA-256, checks the format prefix for nonempty
+files and rechecks R2 HEAD and D1 before releasing any bytes. A zero-byte
+file requires the empty digest. Prefix checks cannot certify file safety.
+There is no cross-store lock or long-lived capability. No read flag changes.
+
+Stop on invalid scope or pins (400), missing session (401), inaccessible
+or missing file (404), stale or unverifiable evidence (409), size violation
+(413), unsupported format (415), or unavailable storage (503). Require
+fresh user review after a conflict. Never silently replace a pin.
+
 ## Active Inbox text attachment v3
 
 Use this opt-in contract only from an ordinary, unsearched Inbox selection.
