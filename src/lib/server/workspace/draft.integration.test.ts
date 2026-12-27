@@ -1039,6 +1039,39 @@ describe('draft composition v1', () => {
     await expect(save()).rejects.toMatchObject({ status: 409 });
   });
 
+  test('rejects mixed or non-ASCII reply chains before staging even when preview normalizes them', async () => {
+    const bare = 'B@example.test', bracketed = '<a@example.test>';
+    for (const field of ['"references"','in_reply_to','message_id']) {
+      const chains = ['<K@example.test>'];
+      if (field!=='message_id') chains.unshift(bracketed+' '+bare,bare+' '+bracketed);
+      for (const value of chains) {
+        const { save,database,counts,bucket,draft } = await reviewed(inbound,'replyAll',true,async state => {
+          state.database.query('UPDATE email_messages SET '+field+'=?,text_body=?').run(value,'\n'.repeat(100000));
+        });
+        expect(draft.body.length).toBeGreaterThan(256*1024);
+        if (value.includes(bare)) expect(draft.references).not.toContain('b@example.test');
+        await expect(save()).rejects.toMatchObject({ status: 409 });
+        expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+        expect(database.query('SELECT count(*) n FROM mail_body_objects').get()).toEqual({ n: 0 });
+        expect(bucket.objects.size).toBe(0);
+      }
+    }
+  });
+
+  test('retains ordered canonical IDs for all-bare and all-bracketed reply chains', async () => {
+    for (const brackets of [false,true]) {
+      const chain = (...names: string[]) => names.map(name => brackets ? '<'+name+'@example.test>' : name+'@example.test').join(' ');
+      const { save,saved,draft } = await reviewed(inbound,'replyAll',true,async state => {
+        state.database.query('UPDATE email_messages SET "references"=?,in_reply_to=?,message_id=?')
+          .run(chain('A','b','a'),chain('B','C'),chain('Parent'));
+      });
+      const references = '<a@example.test> <b@example.test> <c@example.test> <parent@example.test>';
+      expect(draft.references).toBe(references);
+      await save();
+      expect(saved()).toMatchObject({ references,thread_key: references,in_reply_to: '<parent@example.test>' });
+    }
+  });
+
   async function storedCandidate() {
     const object = await prepareBodyObject('email_message','same',large,'');
     if (!object) throw new Error('expected split body');

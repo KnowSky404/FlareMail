@@ -904,7 +904,9 @@ preview. Both modes require an empty attachment array. For `forward` require
 `includeText:true`, no recipients and no thread. For `replyAll` allow either
 quote choice. Only validated visible roles and the normalized reply chain
 from the preview are retained. No parent means no thread. Partial or
-unsupported message ID chains are rejected. The new draft has no copied
+unsupported message ID chains are rejected. Each References or In-Reply-To
+field must use all bare IDs or all angle-bracketed IDs in ASCII. Mixed
+formats or non-ASCII IDs return 409 before staging. The new draft has no copied
 Message-ID, Bcc, Reply-To, attachment or source idempotency key. Create
 limits apply after quoting, including 1 MiB text and 2 MiB canonical JSON.
 
