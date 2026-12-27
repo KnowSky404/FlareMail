@@ -120,6 +120,7 @@
     else if ($activeOverlay && !$activeOverlay.panel.hasAttribute('data-reader-dialog')) analysisId = undefined;
   });
 
+  let replyHeight = $state(0);
   let localBodyView = $state<MessageBodyView>('text');
   const localMessageId = $derived(message?.id);
   $effect(() => {
@@ -214,7 +215,7 @@
   {/if}
 
   {#if message}
-    <div hidden={readerBlocked} inert={readerBlocked} class="fm-detail-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div hidden={readerBlocked} inert={readerBlocked} style:--reply-height={replyHeight ? `${replyHeight}px` : undefined} class="fm-detail-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <article class="message-content mx-auto min-w-0 w-full" aria-label={t('mail.bodyDetail')}>
         {#if inboundDetailError || deliveryDetailError || workspaceBodyError}
           <div class="mb-5 grid gap-2" aria-live="polite">
@@ -275,7 +276,7 @@
         {/if}
       </article>
       {#if !readerBlocked && !trashMode && !message.quarantinedAt && message.folder !== 'drafts' && (onReply || onReplyAll || onForward)}
-        <nav class="message-reply-actions" aria-label={t('mail.actions')}>
+        <nav bind:offsetHeight={replyHeight} class="message-reply-actions" aria-label={t('mail.actions')}>
           {#if onReply}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReply?.(message)}><Reply class="size-4" aria-hidden="true" />{t('mail.reply')}</Button>{/if}
           {#if onReplyAll}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReplyAll?.(message)}><ReplyAll class="size-4" aria-hidden="true" />{t('mail.replyAll')}</Button>{/if}
           {#if onForward}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onForward?.(message)}><Forward class="size-4" aria-hidden="true" />{t('mail.forward')}</Button>{/if}
@@ -319,7 +320,11 @@
   }
   .message-reply-actions :global(.reply-command) { padding-inline: 16px; }
   @container reader (max-width: 639px) {
-    .fm-detail-scroll:not([hidden]) { display: flex; flex-direction: column; scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+    .fm-detail-scroll:not([hidden]) { display: flex; flex-direction: column; }
+    /* The bar includes the safe area and may wrap at larger font sizes. */
+    .fm-detail-scroll:has(> .message-reply-actions) {
+      scroll-padding-bottom: calc(var(--reply-height, 64px) + 8px);
+    }
     .message-content { flex: none; }
     .message-reply-actions {
       position: sticky;
