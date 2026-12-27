@@ -25,9 +25,135 @@ async function tabTo(page: Page, target: Locator, backwards = false) {
   })).toBe(true);
 }
 
+async function blurToBody(page: Page) {
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await expect(page.locator('body')).toBeFocused();
+}
+
 test.describe('modal feedback', () => {
   test.beforeEach(async ({}, testInfo) => {
     test.skip(!testInfo.project.name.includes('desktop'), 'Uses the desktop label controls and focused reader.');
+  });
+
+  test('preserves overlapping failures and blocks BODY shortcuts during a disabled submit', async ({ page }) => {
+    await login(page);
+    const url = page.url();
+    const writes: string[] = [];
+    let finishStar!: () => void;
+    let finishLabel!: () => void;
+    const star = new Promise<void>((resolve) => { finishStar = resolve; });
+    const label = new Promise<void>((resolve) => { finishLabel = resolve; });
+    await page.route('**/api/workspace/messages/*/flags*', async (route) => {
+      const patch = route.request().postDataJSON();
+      writes.push(patch.starred !== undefined ? 'star' : 'read');
+      await star;
+      await route.fulfill({ status: 409, json: { ok: false, error: { code: 'TEST_STAR' }, requestId: 'star-409' } });
+    });
+    await page.route('**/api/workspace/labels', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      writes.push('create');
+      await label;
+      await route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_LABEL' }, requestId: 'label-503' } });
+    });
+
+    const trigger = page.getByRole('button', { name: '新建标签' });
+    const editor = page.locator('#label-editor');
+    const alerts = editor.getByRole('alert');
+    try {
+      await page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' })
+        .getByRole('button', { name: /加星|取消星标/u }).press('Enter');
+      await expect.poll(() => writes.length).toBe(1);
+      await trigger.press('Enter');
+      await editor.getByLabel('标签名称').fill('Keep both errors');
+      await editor.getByRole('button', { name: '保存' }).press('Enter');
+      await expect(editor.getByLabel('标签名称')).toBeDisabled();
+      await blurToBody(page);
+      for (const key of ['j', 'k', 'g', 's', 'g', 'i', 'c', 'Escape']) {
+        await page.keyboard.press(key);
+        await expect(page).toHaveURL(url);
+      }
+      await expect(editor).toBeVisible();
+      await expect(page.locator('#compose-to')).toHaveCount(0);
+      finishLabel();
+      await expect(alerts).toContainText('label-503');
+      finishStar();
+      await expect(alerts).toHaveText([/label-503/u, /star-409/u]);
+      await expect(page.locator('.toast-region [role=alert]')).toHaveCount(0);
+      const dismiss = alerts.first().getByRole('button', { name: '关闭通知' });
+      await expect(dismiss).toHaveAccessibleDescription(/label-503/u);
+      await dismiss.press('Enter');
+      await expect(alerts).toHaveCount(1);
+      await expect(alerts).toContainText('star-409');
+      await expect(alerts).toBeInViewport({ ratio: 0.99 });
+      await alerts.getByRole('button').press('Enter');
+      await expect(alerts).toHaveCount(0);
+      await expect(editor).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+      await expect(page.locator('[role=alert]')).toHaveCount(0);
+      expect(writes).toEqual(['star', 'create']);
+    } finally {
+      finishLabel();
+      finishStar();
+    }
+  });
+
+  test('keeps the parent error mounted and discards only the closed child queue', async ({ page }) => {
+    const writes: string[] = [];
+    await page.route('**/api/workspace/labels**', (route) => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({ json: { ok: true, data: { labels: [{ id: 'ui-label', name: 'UI Test' }] } } });
+      }
+      writes.push(route.request().method());
+      return route.fulfill({ status: 503, json: { ok: false, error: { code: 'CHILD_FAILURE' } } });
+    });
+    await page.route('**/api/workspace/messages/*/flags*', (route) => {
+      writes.push(route.request().method());
+      return route.fulfill({ status: 409, json: { ok: false, error: { code: 'PARENT_FAILURE' } } });
+    });
+    await login(page);
+    await page.locator('.mail-list-item-button').filter({ hasText: 'E2E Bulk 02' }).click();
+    const expand = page.getByRole('button', { name: '展开专注阅读' });
+    const reader = page.locator('[data-reader-dialog]');
+    await expand.press('Enter');
+    await expect(reader).toBeFocused();
+    await reader.getByRole('button', { name: '加星', exact: true }).press('Enter');
+    const parent = reader.getByRole('alert');
+    await expect(parent).toContainText('PARENT_FAILURE');
+    const original = await parent.elementHandle();
+    const manage = reader.getByRole('button', { name: '管理标签' });
+    await manage.press('Enter');
+    const child = page.locator('#message-labels');
+    await child.getByRole('checkbox', { name: 'UI Test' }).press('Space');
+    await expect(child.getByRole('alert')).toContainText('CHILD_FAILURE');
+    expect(await original.evaluate((element) => !!element.closest('[inert]'))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(manage).toBeFocused();
+    expect(await original.evaluate((element) => element.isConnected)).toBe(true);
+    await expect(parent).toBeVisible();
+    await expect(page.locator('[role=alert]')).toHaveCount(1);
+    await reader.getByRole('button', { name: '关闭专注阅读' }).press('Enter');
+    await expect(expand).toBeFocused();
+    await expect(page.locator('[role=alert]')).toHaveCount(0);
+    expect(writes).toEqual(['PATCH', 'PUT']);
+  });
+
+  test('gives the mobile dialog first Escape even if focus falls back to BODY', async ({ page }) => {
+    await login(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.mail-list-item-button').filter({ hasText: 'E2E Bulk 02' }).click();
+    const manage = page.getByRole('button', { name: '管理标签' });
+    const url = page.url();
+    await manage.press('Enter');
+    await expect(page.locator('#message-labels :focus')).toHaveCount(1);
+    await blurToBody(page);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#message-labels')).toHaveCount(0);
+    await expect(page).toHaveURL(url);
+    await expect(manage).toBeFocused();
+    await expect(page.getByRole('button', { name: '返回邮件列表' })).toBeVisible();
   });
 
   test('keeps failed writes in the active dialog exactly once', async ({ page }) => {
@@ -205,6 +331,9 @@ test('isolates the folder drawer and returns keyboard focus on Escape', async ({
   await expect(drawer.locator(':focus')).toHaveCount(1);
   await page.keyboard.press('Shift+Tab');
   await expect(drawer.locator(':focus')).toHaveCount(1);
+  await blurToBody(page);
+  await page.keyboard.press('c');
+  await expect(page.locator('#compose-to')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   expect(await workspace.evaluate((element) => Boolean(element.closest('[inert]')))).toBe(false);

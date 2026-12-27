@@ -10,6 +10,7 @@
     title,
     children,
     dismissible = false,
+    dismissLabel,
     onDismiss,
     class: className = ''
   }: {
@@ -17,10 +18,12 @@
     title?: string;
     children?: Snippet;
     dismissible?: boolean;
+    dismissLabel?: string;
     onDismiss?: () => void;
     class?: string;
   } = $props();
 
+  const contentId = $props.id();
   const icons = { info: Info, success: CheckCircle2, warning: TriangleAlert, danger: AlertCircle };
   const { t } = useLocale();
   const Icon = $derived(icons[variant]);
@@ -34,6 +37,6 @@
 
 <div class={cn('flex items-start gap-3 rounded-[var(--radius-md)] border px-3 py-2.5 text-sm', toneClasses[variant], className)} role={variant === 'danger' ? 'alert' : 'status'}>
   <Icon class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-  <div class="min-w-0 flex-1">{#if title}<p class="font-semibold">{title}</p>{/if}{#if children}<div class={title ? 'mt-0.5' : ''}>{@render children()}</div>{/if}</div>
-  {#if dismissible}<button class="fm-touch-target grid size-8 place-items-center rounded opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current" aria-label={t('common.close')} type="button" onclick={onDismiss}><X class="size-4" aria-hidden="true" /></button>{/if}
+  <div id={contentId} class="min-w-0 flex-1">{#if title}<p class="font-semibold">{title}</p>{/if}{#if children}<div class={title ? 'mt-0.5' : ''}>{@render children()}</div>{/if}</div>
+  {#if dismissible}<button class="fm-touch-target grid size-8 place-items-center rounded opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current" aria-label={dismissLabel ?? t('common.close')} aria-describedby={contentId} type="button" onclick={onDismiss}><X class="size-4" aria-hidden="true" /></button>{/if}
 </div>

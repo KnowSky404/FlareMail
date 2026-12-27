@@ -1,10 +1,17 @@
 import { getContext, setContext, type Snippet } from 'svelte';
-import { readonly, writable } from 'svelte/store';
+import { derived, readonly, writable } from 'svelte/store';
 
 type OverlayToken = object;
-type Overlay = { token: OverlayToken; panel: HTMLElement; error?: { message: string } };
-const top = writable<Overlay | null>(null);
-export const activeOverlay = readonly(top);
+type OverlayError = { message: string };
+type Overlay = { token: OverlayToken; panel: HTMLElement; errors: OverlayError[]; omitted: number };
+const overlayStack: Overlay[] = [];
+const stack = writable<readonly Overlay[]>([]);
+export const overlays = readonly(stack);
+export const activeOverlay = derived(stack, (entries) => entries.at(-1) ?? null);
+
+// Match the global toast limit, but keep each panel's feedback until
+// individually dismissed or the panel is released.
+const maxErrors = 4;
 
 // The workspace supplies the content. Other consumers can use the same
 // primitives without depending on the workspace or its session state.
@@ -15,20 +22,25 @@ export const getOverlayFeedback = () => getContext<Snippet<[OverlayToken]> | und
 export function showOverlayError(message: string) {
   const current = overlayStack.at(-1);
   if (!current) return false;
-  current.error = { message };
-  top.set(current);
+  const errors = [...current.errors, { message }];
+  overlayStack[overlayStack.length - 1] = {
+    ...current,
+    errors: errors.slice(-maxErrors),
+    omitted: current.omitted + Math.max(0, errors.length - maxErrors)
+  };
+  stack.set([...overlayStack]);
   return true;
 }
 
-export function dismissOverlayError(token: OverlayToken) {
+export function dismissOverlayError(token: OverlayToken, error: OverlayError) {
   const current = overlayStack.at(-1);
-  if (!current || current.token !== token) return;
-  delete current.error;
-  top.set(current);
+  if (!current || current.token !== token || !current.errors.includes(error)) return;
+  const errors = current.errors.filter((item) => item !== error);
+  overlayStack[overlayStack.length - 1] = { ...current, errors, omitted: errors.length ? current.omitted : 0 };
+  stack.set([...overlayStack]);
   current.panel.focus({ preventScroll: true });
 }
 
-const overlayStack: Overlay[] = [];
 let originalBodyOverflow = '';
 const isolated = new Set<HTMLElement>();
 let observer: MutationObserver | undefined;
@@ -63,9 +75,9 @@ export function registerOverlay(token: OverlayToken, panel: HTMLElement) {
   if (overlayStack.length === 0) {
     originalBodyOverflow = document.body.style.overflow;
   }
-  overlayStack.push({ token, panel });
+  overlayStack.push({ token, panel, errors: [], omitted: 0 });
   syncBackground();
-  top.set(overlayStack.at(-1) ?? null);
+  stack.set([...overlayStack]);
   document.body.style.overflow = 'hidden';
 
   let released = false;
@@ -76,7 +88,7 @@ export function registerOverlay(token: OverlayToken, panel: HTMLElement) {
     const index = overlayStack.findIndex((entry) => entry.token === token);
     if (index >= 0) overlayStack.splice(index, 1);
     syncBackground();
-    top.set(overlayStack.at(-1) ?? null);
+    stack.set([...overlayStack]);
     if (overlayStack.length === 0) {
       document.body.style.overflow = originalBodyOverflow;
       originalBodyOverflow = '';
