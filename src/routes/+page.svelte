@@ -769,6 +769,26 @@
     }
   });
 
+  // The active endpoint determines the entity, not the current list filter.
+  // Older links may open mail outside the displayed category or cursor.
+  function matchesReaderTarget(message: MailMessage | null, id: string, draft: boolean) {
+    if (!message || message.id !== id || typeof message.subject !== 'string' ||
+        typeof message.read !== 'boolean' || typeof message.starred !== 'boolean' ||
+        !sameIdentityScope(urlIdentityFilter, mailIdentityFilter) || !messageMatchesIdentity(message)) return false;
+    const kind = draft ? 'draft' : isInboundMessageId(id) ? 'inbound' : 'message';
+    if (message.entityKind !== undefined && message.entityKind !== kind) return false;
+    if (kind === 'draft') return message.source === 'workspace' && message.folder === 'drafts';
+    if (kind === 'inbound') return message.source === 'inbound' && message.folder === 'inbox';
+    return message.source === 'workspace' && (message.folder === 'inbox' || message.folder === 'sent');
+  }
+
+  // Mixed lists can contain an explicitly selected draft. Only the current
+  // scoped row can establish that exception, never a retained draft alone.
+  function targetsDraft(id: string) {
+    return activeSection === 'drafts' || ((activeSection === 'label' || activeSection === 'starred') &&
+      !pagingDisabled && displayedMailboxPage?.messages.some(row => row.id === id && row.folder === 'drafts') === true);
+  }
+
   $effect(() => {
     void targetMessageRevision;
     const targetId = urlMessageId;
@@ -778,7 +798,8 @@
     if (
       !authenticated ||
       authExpired ||
-      !targetId || parseMailSearchQuery(urlQuery).filters.is.includes('trash') ||
+      !targetId || section !== urlSection || !sameIdentityScope(urlIdentityFilter, mailIdentityFilter) ||
+      parseMailSearchQuery(urlQuery).filters.is.includes('trash') ||
       section === 'profile' ||
       section === 'trash' ||
       (section !== 'inbox' && section !== 'archive' && section !== 'sent' && section !== 'drafts' &&
@@ -790,19 +811,38 @@
         : section === 'sent' ? mailbox.sent
         : section === 'drafts' ? mailbox.drafts
         : mailboxPages?.[section]?.messages ?? [];
-    if (currentMessages.some((message) => message.id === targetId) || deepLinkedMessage?.id === targetId) return;
+    const draft = targetsDraft(targetId);
+    const row = !pagingDisabled && currentMessages.find(message => message.id === targetId);
+    const retained = deepLinkedMessage;
+    if (retained?.id === targetId && (!matchesReaderTarget(retained, targetId, draft) ||
+        (row && readerKey(row) !== readerKey(retained)))) {
+      // Drop the previous opening and its typed content before resolving this URL again.
+      untrack(() => {
+        clearRetainedMessage(targetId);
+        if (retained.source === 'inbound') inboundDetailCache.invalidate(targetId);
+        else {
+          workspaceBodyCache.invalidate(bodyCacheKey(retained, false));
+          if (retained.folder === 'sent') deliveryDetailCache.invalidate(targetId);
+        }
+      });
+      return;
+    }
+    if (row) {
+      // A conflicting typed row is not permission to try a different endpoint.
+      if (!matchesReaderTarget(row, targetId, draft)) untrack(() => notify(t('notify.targetMessageFailed'), 'error'));
+      return;
+    }
+    if (retained?.id === targetId) return;
 
     const request = targetMessageRequest.begin();
     void (async () => {
       try {
-        const result = section === 'drafts'
+        const result = draft
           ? await fetchDraftDetail(targetId, request.signal, { activeOnly: true })
           : await fetchWorkspaceMessage(targetId, request.signal);
         if (!request.isCurrent() || urlMessageId !== targetId || activeSection !== section ||
             scope !== mailboxViewScope || generation !== workspaceAuthGeneration || authExpired) return;
-        if (result.message.id !== targetId || !messageMatchesIdentity(result.message) ||
-            (section === 'drafts' ? result.message.folder !== 'drafts' :
-              result.message.source !== (isInboundMessageId(targetId) ? 'inbound' : 'workspace'))) {
+        if (!matchesReaderTarget(result.message, targetId, draft)) {
           notify(t('notify.targetMessageFailed'), 'error');
           return;
         }
@@ -815,7 +855,7 @@
         if (request.signal.aborted || !request.isCurrent() || scope !== mailboxViewScope ||
             generation !== workspaceAuthGeneration || authExpired || urlMessageId !== targetId) return;
         if (error instanceof ClientApiError && error.status === 404 &&
-            error.code === (section === 'drafts' ? 'DRAFT_NOT_FOUND' : 'MESSAGE_NOT_FOUND')) {
+            error.code === (draft ? 'DRAFT_NOT_FOUND' : 'MESSAGE_NOT_FOUND')) {
           suppressedSelectionScope = mailboxViewScope;
           selectedMessageId = null;
           mobileDetailOpen = false;
@@ -969,8 +1009,7 @@
       ?? (selectedMessageId || readingLayout === 'list' || suppressDefaultSelection ? null : threads[0]);
   });
   const selectedThreadId = $derived(selectedThread?.id ?? null);
-  const selectedMessage = $derived.by(() => {
-    if (deepLinkedMessage && deepLinkedMessage.id === selectedMessageId && (urlMessageId === selectedMessageId || readingLayout === 'split')) return deepLinkedMessage;
+  const selectedRow = $derived.by(() => {
     if (activeSection === 'drafts' || activeSection === 'trash' || activeSection === 'starred' || activeSection === 'label') {
       const list = visibleMessages;
 
@@ -992,6 +1031,19 @@
       thread.sectionLatestMessage ??
       thread.latestMessage
     );
+  });
+  const selectedMessage = $derived.by(() => {
+    if (activeSection !== urlSection || !sameIdentityScope(urlIdentityFilter, mailIdentityFilter)) return null;
+    if (readingTrash) return selectedRow;
+    if (parseMailSearchQuery(urlQuery).filters.is.includes('trash')) return null;
+    const id = selectedMessageId ?? selectedRow?.id;
+    if (!id) return null;
+    const draft = targetsDraft(id);
+    if (selectedRow && !matchesReaderTarget(selectedRow, id, draft)) return null;
+    if (selectedMessageId && deepLinkedMessage && (urlMessageId === id || readingLayout === 'split') &&
+        matchesReaderTarget(deepLinkedMessage, id, draft) &&
+        (!selectedRow || readerKey(selectedRow) === readerKey(deepLinkedMessage))) return deepLinkedMessage;
+    return selectedRow;
   });
   // Keep the mounted split reader's scroll position when the viewport narrows.
   $effect(() => {
@@ -2192,7 +2244,7 @@
     const draft = current.folder === 'drafts';
     // /messages/email:... always routes to inbound. A legacy workspace ID
     // in that namespace cannot be proven missing by that endpoint.
-    const routable = draft || isInboundMessageId(current.id) === (current.source === 'inbound');
+    const routable = matchesReaderTarget(current, current.id, draft);
     try {
       const page = freshPage && await freshPage;
       if (!ownsReader()) return;
@@ -2205,9 +2257,9 @@
         if (!ownsReader()) return;
         message = result.message;
       }
-      if (!message || readerKey(message) !== key || !messageMatchesIdentity(message) ||
-          typeof message.read !== 'boolean' || typeof message.starred !== 'boolean' ||
-          typeof message.subject !== 'string') throw new Error('Unverified reader metadata');
+      if (!matchesReaderTarget(message, current.id, draft) || readerKey(message) !== key) {
+        throw new Error('Unverified reader metadata');
+      }
       const retained = deepLinkedMessage;
       if (!retained) return;
       const refreshed = flagController.overlay(message);
@@ -3154,7 +3206,7 @@
 
   function currentReadContext() {
     const message = selectedMessage;
-    const linked = Boolean(message && deepLinkedMessage?.id === message.id && urlMessageId === message.id);
+    const linked = Boolean(message && deepLinkedMessage === message && urlMessageId === message.id);
     return {
       generation: workspaceAuthGeneration,
       scope: readScope(urlState, mailboxPageNumber),
@@ -3219,6 +3271,10 @@
   }
 
   async function handleSelectMessage(message: MailMessage) {
+    if (!readingTrash && !matchesReaderTarget(message, message.id, targetsDraft(message.id))) {
+      notify(t('notify.targetMessageFailed'), 'error');
+      return;
+    }
     if (message.folder === 'drafts' && !readingTrash && readingLayout === 'list') {
       await handleEditDraft(message);
       return;
