@@ -25,7 +25,7 @@ export class MessageFlagsController {
     return { ...message, ...this.states.get(message.id)?.pending };
   }
 
-  update(message: MailMessage, patch: MessagePatch, send: () => Promise<MessageDelta>): Promise<boolean> {
+  update(message: MailMessage, patch: MessagePatch, send: () => Promise<MessageDelta>, canSend?: () => boolean): Promise<boolean> {
     const epoch = this.epoch;
     const revision = ++this.revision;
     const prior = this.queues.get(message.id);
@@ -40,6 +40,12 @@ export class MessageFlagsController {
       await prior;
       if (epoch !== this.epoch) return false;
       try {
+        // Automatic reads are scoped to an explicit opening, unlike manual flag writes.
+        // Recheck after older queued writes settle and before any request leaves.
+        if (canSend && !canSend()) {
+          this.callbacks.onPatch(message.id, currentFields(state.confirmed));
+          return false;
+        }
         const result = await send();
         if (epoch !== this.epoch) return false;
         state.confirmed = { read: result.message.read, starred: result.message.starred };
@@ -74,14 +80,90 @@ export class MessageFlagsController {
   async flush() { await Promise.all(this.queues.values()); }
 }
 
-/** One auto-read per visible opening; a manual unread does not reopen the reader. */
+type ReaderMessage = Pick<MailMessage, 'id' | 'source' | 'folder' | 'read'>;
+type ReaderOpening = { id: string; generation: number; scope: string; source?: MailMessage['source']; folder?: MailMessage['folder']; link?: boolean };
+type ReadContext = {
+  generation: number;
+  scope: string;
+  selectedId: string | null;
+  urlId?: string | null;
+  message: ReaderMessage | null;
+  eligible: boolean;
+  foreground: boolean;
+};
+type ReadClaim = ReaderOpening & { consumed: boolean; suppressed: boolean };
+
+/** Only an explicit opening may authorize one automatic read, not a visible preview. */
 export class ReadActivationController {
-  private activeId: string | null = null;
-  activate(message: Pick<MailMessage, 'id' | 'folder' | 'read'> | null): boolean {
-    const id = message?.id ?? null;
-    if (id === this.activeId) return false;
-    this.activeId = id;
-    return Boolean(message?.folder === 'inbox' && !message.read);
+  private opening: ReadClaim | null = null;
+
+  open(intent: ReaderOpening) {
+    const previous = this.opening;
+    if (previous && previous.id === intent.id && previous.generation === intent.generation && previous.scope === intent.scope &&
+        (!intent.source || !previous.source || previous.source === intent.source && previous.folder === intent.folder)) return;
+    this.opening = { ...intent, consumed: false, suppressed: false };
   }
-  reset() { this.activeId = null; }
+
+  /** Retire an unconfirmed or queued opening without making a repeated click a new opening. */
+  suppress(id?: string) {
+    if (this.opening && (!id || this.opening.id === id)) {
+      this.opening.consumed = true;
+      this.opening.suppressed = true;
+    }
+  }
+
+  observe(context: ReadContext): ReadClaim | null {
+    const opening = this.opening;
+    if (!opening) return null;
+    if (opening.generation !== context.generation || opening.scope !== context.scope) {
+      this.reset();
+      return null;
+    }
+    // A direct link can be awaiting its independent detail request. Never
+    // mistake the current default or another visible row for that target.
+    if (context.selectedId !== opening.id) {
+      if (context.urlId === opening.id && (!opening.consumed && opening.link || context.selectedId === null)) return null;
+      this.reset();
+      return null;
+    }
+    const message = context.message;
+    if (!message || message.id !== opening.id) return null;
+    if (opening.source !== undefined && (opening.source !== message.source || opening.folder !== message.folder)) {
+      this.reset();
+      return null;
+    }
+    opening.source = message.source;
+    opening.folder = message.folder;
+    if (opening.consumed || !context.eligible || !context.foreground) return null;
+    // Consume even if already read: a later manual unread or refresh is not an opening.
+    opening.consumed = true;
+    return message.folder === 'inbox' && !message.read ? opening : null;
+  }
+
+  isCurrent(claim: ReadClaim, context: ReadContext): boolean {
+    return this.opening === claim && !claim.suppressed && claim.consumed &&
+      claim.generation === context.generation && claim.scope === context.scope &&
+      context.selectedId === claim.id && context.message?.id === claim.id &&
+      context.message.source === claim.source && context.message.folder === claim.folder &&
+      context.eligible && context.foreground;
+  }
+
+  reset() { this.opening = null; }
+}
+
+
+/** Same-document standalone return is a resume, not a new mail opening.
+ * The marker is never persisted, never sent, and consumed by the destination once.
+ */
+type ReaderReturn = { href: string; account: string; id: string };
+let pendingReaderReturn: ReaderReturn | null = null;
+export function beginReaderReturn(returning: ReaderReturn) {
+  pendingReaderReturn = returning;
+  return () => { if (pendingReaderReturn === returning) pendingReaderReturn = null; };
+}
+export function takeReaderReturn(href: string, account: string, id: string | null): 'none' | 'resume' | 'mismatch' {
+  const returning = pendingReaderReturn;
+  pendingReaderReturn = null;
+  if (!returning) return 'none';
+  return returning.href === href && returning.account === account && returning.id === id ? 'resume' : 'mismatch';
 }
