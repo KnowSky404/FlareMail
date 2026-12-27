@@ -3176,3 +3176,124 @@ for (const change of ['identity', 'query', 'thread', 'expired', 'unchanged'] as 
     }
   });
 }
+
+test('bulk label receipts keep incomplete selections and never replay an uncertain write', async ({ page }, testInfo) => {
+  const writes: string[] = [];
+  let reply: unknown;
+  let status = 200;
+  await page.route('**/api/workspace/labels', route => route.fulfill({
+    json: { ok: true, data: { labels: [{ id: 'receipt-test', name: 'Review' }] } }
+  }));
+  await page.route('**/api/workspace/labels/receipt-test/messages', async route => {
+    const { enabled, targets } = route.request().postDataJSON();
+    writes.push([route.request().method(), enabled, ...targets.map((target: { id: string }) => target.id)].join(' '));
+    await route.fulfill({ status, json: reply });
+  });
+  await login(page);
+  const en = testInfo.project.name === 'mobile' || testInfo.project.name === 'webkit-iphone';
+  if (en) {
+    await page.evaluate(() => {
+      localStorage.setItem('flaremail-locale', 'en');
+      document.cookie = 'flaremail-locale=en; Path=/';
+    });
+    await page.reload();
+  }
+  const check = (n: number) => page.getByRole('listitem').filter({ hasText: 'E2E Bulk 0' + n }).getByRole('checkbox');
+  const trigger = page.getByRole('button', { name: en ? 'Manage selected labels' : '批量管理标签' });
+  const dialog = page.locator('#bulk-message-labels');
+  const review = dialog.getByRole('alert');
+  const refresh = dialog.getByRole('button', { name: en ? 'Refresh list' : '刷新列表' });
+  const unexpected: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/flags') || request.url().includes('/mailbox/mutate')) unexpected.push(request.method());
+  });
+  await check(1).press('Space');
+  await check(3).press('Space');
+  for (const processed of [1, '2', 3, null]) {
+    reply = { ok: true, data: { processed } };
+    const before = writes.length;
+    await trigger.press('Enter');
+    await dialog.getByRole('button', { name: en ? 'Remove from selected' : '从已选邮件移除' }).press('Space');
+    await expect(review).toContainText(processed === 1
+      ? (en ? '1 of 2' : '共提交 2 封邮件，仅确认处理了 1 封')
+      : (en ? 'Label update unconfirmed' : '无法确认标签更新结果'));
+    await expect(review).toBeInViewport({ ratio: 0.99 });
+    await expect(dialog.getByRole('combobox')).toHaveCount(0);
+    await expect(refresh).toBeEnabled();
+    await expect(dialog).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dialog.locator(':focus')).toHaveCount(1);
+    await assertNoHorizontalOverflow(page);
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await expect(check(1)).toBeChecked();
+    await expect(check(3)).toBeChecked();
+    expect(writes.slice(before)).toEqual(['PATCH false e2e-bulk-01 e2e-bulk-03']);
+  }
+
+  // A rejection keeps the editable controls, but a lost reply requires review.
+  for (status of [409, 503]) {
+    reply = { ok: false, error: { code: 'TEST_FAILURE' }, requestId: 'receipt-' + status };
+    const before = writes.length;
+    await trigger.press('Enter');
+    const add = dialog.getByRole('button', { name: en ? 'Add to selected' : '添加到已选邮件' });
+    await add.press('Enter');
+    await expect(review).toContainText('receipt-' + status);
+    if (status === 409) {
+      await expect(add).toBeEnabled();
+      await page.keyboard.press('Escape');
+    } else {
+      await expect(add).toHaveCount(0);
+      const refreshed = page.waitForResponse(r => r.url().includes('/mailbox?') && r.request().method() === 'GET');
+      await refresh.press('Enter');
+      await refreshed;
+    }
+    await expect(trigger).toBeFocused();
+    await expect(check(3)).toBeChecked();
+    expect(writes.slice(before)).toEqual(['PATCH true e2e-bulk-01 e2e-bulk-03']);
+  }
+  expect(unexpected).toEqual([]);
+});
+
+test('bulk label receipts return focus after one confirmed write and defer expired sessions', async ({ page }) => {
+  await page.route('**/api/workspace/labels', route => route.fulfill({
+    json: { ok: true, data: { labels: [{ id: 'confirmed', name: 'Review' }] } }
+  }));
+  const gate = Promise.withResolvers<void>();
+  let count = 0;
+  await page.route('**/api/workspace/labels/confirmed/messages', async route => {
+    count++;
+    await gate.promise;
+    if (count === 1) return route.fulfill({ json: { ok: true, data: { processed: 1 } } });
+    await route.fulfill({ status: 401, json: { ok: false, error: { code: 'AUTHENTICATION_REQUIRED' } } });
+  });
+  await login(page);
+  const row = page.getByRole('listitem').filter({ hasText: 'E2E Bulk 01' }).getByRole('checkbox');
+  const dialog = page.locator('#bulk-message-labels');
+  const trigger = page.getByRole('button', { name: '批量管理标签' });
+  const add = dialog.getByRole('button', { name: '添加到已选邮件' });
+  await row.press('Space');
+  await trigger.press('Enter');
+  await add.press('Enter');
+  try {
+    await expect.poll(() => count).toBe(1);
+    await expect(add).toBeDisabled();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally {
+    gate.resolve();
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.bulk-toolbar')).toBeFocused();
+  await expect(page.getByText('添加标签请求已处理，共 1 封邮件。', { exact: true })).toBeVisible();
+  await expect(row).not.toBeChecked();
+  expect(count).toBe(1);
+  await row.press('Space');
+  await trigger.press('Enter');
+  await add.press('Enter');
+  await expect(page.getByRole('heading', { name: '登录状态已过期' })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('无法确认标签更新结果。')).toHaveCount(0);
+  expect(count).toBe(2);
+});
