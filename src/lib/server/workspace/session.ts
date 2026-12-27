@@ -50,13 +50,14 @@ export async function getWorkspaceSession(
   env: CloudflareEnv,
   token?: string | null,
   authContext: SessionAuthContext = { authMethod: 'local' },
-  expectedOwnerId?: string
+  expectedOwnerId?: string,
+  readOnly = false
 ) {
   if (!token) return null;
   try {
     const active = await loadD1WorkspaceContextByTokenHash(env, await hashSessionToken(token), authContext);
     if (!active || (expectedOwnerId !== undefined && active.session.userId !== expectedOwnerId)) return null;
-    if (active.needsTouch) await touchSession(env.DB, active.session.id).run();
+    if (!readOnly && active.needsTouch) await touchSession(env.DB, active.session.id).run();
     return active.session;
   } catch (error) {
     console.error(JSON.stringify({ level: 'error', event: 'auth_session_store_unavailable', errorName: error instanceof Error ? error.name : 'UnknownError' }));

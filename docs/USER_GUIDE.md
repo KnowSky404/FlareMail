@@ -65,6 +65,10 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 
 Inbox categories require migration `0028_inbox_categories.sql`. Apply the current ordered migrations through the [deployment procedure](../DEPLOY.md); the repository's migration files do not establish that a remote database has been upgraded.
 
+### Show an inline image privately
+
+On supported clients, open the offline HTML view of a managed Inbox or archived message. Choose an individual placeholder to show its verified PNG or JPEG in memory. Other images stay blocked. If the view expires, the message moves or a file cannot be verified, return to plain text. The Web reader keeps its existing behavior.
+
 ### Review moves to Trash and Inbox category changes
 
 Clients that support these optional actions can confirm one to eight selected items from the same managed address and domain, including in Starred and label views. Save edits and resolve pending uploads and sends first. Check each address, subject and source folder. A changed item stops the whole operation. Recover items from Trash to their previous folder or archive. To return to automatic classification, clear the Inbox override. If the result is unknown, check the original receipt and avoid repeating the action. The existing Web controls remain unchanged.

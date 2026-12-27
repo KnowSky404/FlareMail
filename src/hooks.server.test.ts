@@ -109,6 +109,20 @@ describe('request session cookie policy', () => {
       expect(statements).toHaveLength(2);
       expect(resolve).toHaveBeenCalledTimes(1);
 
+      // Inline reads still verify Access but cannot mint a missing session or touch an idle one.
+      database.exec("UPDATE workspace_sessions SET last_seen_at=NULL");
+      const changes = () => database.query('SELECT total_changes() AS n').get();
+      const before = changes();
+      for (const hasCookie of [true,false]) {
+        const current = request();
+        if (!hasCookie) current.cookies.get = () => undefined;
+        const inline = { ...current,route: { id: '/api/workspace/messages/[id]/inline/v1' } };
+        await handle({ event: inline as never, resolve: async () => new Response('test') });
+        expect(inline.locals.workspaceSession?.id).toBe(hasCookie ? 'existing-session' : undefined);
+      }
+      expect(changes()).toEqual(before);
+      expect(setCookie).not.toHaveBeenCalled();
+
       database.exec("UPDATE workspace_owner SET user_id = 'other' WHERE singleton = 1");
       const mismatch = await handle({ event: request() as never, resolve });
       expect(mismatch.status).toBe(503);

@@ -78,6 +78,9 @@ export const handle: Handle = async ({ event, resolve }) => {
     }), secure, requestId);
   }
 
+  // Inline documents and images can only observe an already authenticated session.
+  const readOnlySession = event.route?.id === '/api/workspace/messages/[id]/inline/v1'
+    || /^\/api\/workspace\/messages\/[^/]+\/inline\/v1\/?$/u.test(event.url.pathname);
   const authStarted = performance.now();
   let accessPrincipalId: string | null = null;
   let accessExpiresAt: number | null = null;
@@ -137,8 +140,8 @@ export const handle: Handle = async ({ event, resolve }) => {
             session = await getWorkspaceSession(env, sessionToken, {
               authMethod: 'cloudflare-access',
               principalId: accessPrincipalId
-            }, ownerId);
-            if (!session) {
+            }, ownerId, readOnlySession);
+            if (!session && !readOnlySession) {
               if ((await findWorkspaceOwnerId(env.DB)) !== ownerId) {
                 const error = new ApiError(503, 'OWNER_MAPPING_REQUIRED', '工作区 Owner 尚未初始化或与受信配置不匹配。');
                 markUnavailable(error);
@@ -164,7 +167,7 @@ export const handle: Handle = async ({ event, resolve }) => {
             }
           }
         } else {
-          session = await getWorkspaceSession(env, sessionToken, { authMethod: 'local' });
+          session = await getWorkspaceSession(env, sessionToken, { authMethod: 'local' }, undefined, readOnlySession);
           authConfigured = Boolean(session) || await hasWorkspaceOwnerCredential(env.DB);
         }
       }

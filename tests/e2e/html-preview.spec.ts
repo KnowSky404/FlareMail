@@ -632,3 +632,73 @@ for (const scenario of [
     await assertNoHorizontalOverflow(page);
   });
 }
+
+test('native inline slots use authenticated local MIME, D1 and R2 without loading URLs', async ({page,baseURL,request:local},info) => {
+  test.skip(info.project.name!=='desktop','Local synthetic Worker only.');
+  expect(new URL(baseURL!).origin).toMatch(/^http:\/\/127\.0\.0\.1:[0-9]+$/u);
+  const {request} = page;
+  const {databaseId,vars} = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+  expect(vars).toMatchObject({ APP_ENV:'development',ALLOW_FAKE_SERVICES:'true',OUTBOUND_PROVIDER:'demo',
+    AUTO_REPLY_ENABLED:'false',INBOUND_NOTIFICATION_ENABLED:'false',TELEGRAM_ENABLED:'false' });
+  const sql = async (sql:string,...params:string[]) => {
+    const r = await local.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',{data:{batch:[{sql,params}]}});
+    const item = (await r.json()).result[0];
+    expect(item.success).toBe(true);
+    return item.results.rows;
+  };
+  const to='e2e-admin@flaremail.test',from='fixture@example.test',subject='Inline-'+crypto.randomUUID();
+  const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  await login(page);
+  await page.goto('about:blank');
+  // Miniflare's local event simulator invokes the inbound handler without SMTP.
+  const event = await request.post('/cdn-cgi/local/email?'+new URLSearchParams({from,to,format:'json'}),{
+    data:['From: '+from,'To: '+to,'Message-ID: <'+subject+'@example.test>','Subject: '+subject,'MIME-Version: 1.0',
+      'Content-Type: multipart/related; boundary="inline-fixture"','','--inline-fixture','Content-Type: text/html','','<p>local</p>',
+      '<img src="cid:pic@test"><img src="https://tracker.invalid/never">','--inline-fixture','Content-Type: image/png',
+      'Content-Disposition: inline; filename="pixel.png"','Content-ID: <pic@test>','Content-Transfer-Encoding: base64','',
+      image,'--inline-fixture--',''].join('\r\n')
+  });
+  expect(event.status(),await event.text()).toBe(200);
+  expect(await event.json()).toMatchObject({outcome:'ok',forwards:[],replies:[]});
+  const [[id,addressId,domainId,ownerUserId]]=await sql('SELECT id,mail_address_id,mail_domain_id,owner_user_id FROM email_messages WHERE subject=?',subject);
+  const path='/api/workspace/messages/email%3A'+id+'/inline/v1?';
+  const headers={'x-inline-recipient':to};
+  const read=(folder:string,slot?:string) => request.get(path+new URLSearchParams({
+    ownerUserId,entityKind:'inbound',folder,addressId,domainId,mode:slot?'image':'document'
+  }),{ headers:slot?{...headers,'x-inline-slot':slot}:headers });
+  try {
+    await sql('UPDATE workspace_sessions SET last_seen_at=NULL WHERE user_id=?',ownerUserId);
+    expect(await sql('SELECT count(*) FROM workspace_sessions WHERE user_id=? AND last_seen_at IS NOT NULL',ownerUserId)).toEqual([[0]]);
+    const response=await read('inbox');
+    if (process.env.FLAREMAIL_E2E_NO_SEARCH_KEY==='true') {
+      expect(response.status()).toBe(503);
+      return;
+    }
+    expect(response.status(),await response.text()).toBe(200);
+    const {data}=await response.json();
+    expect(data.html).toContain('<span data-fm-slot="0"></span>');
+    expect(await response.text()).not.toMatch(/tracker|pic@test|inbound\/|cid_signature|<img/);
+    expect(data.slots).toHaveLength(1);
+    const [slot]=data.slots;
+    const result=await read('inbox',slot.slotId);
+    expect(result.status()).toBe(200);
+    expect(result.headers()).toMatchObject({'content-type':'image/png','cache-control':'private, no-store',
+      'x-inline-revision':data.revision,'x-inline-width':'1','x-inline-height':'1',etag:'"'+slot.sha256+'"'});
+    expect(await result.body()).toEqual(Buffer.from(image,'base64'));
+    expect(await sql('SELECT count(*) FROM workspace_sessions WHERE user_id=? AND last_seen_at IS NOT NULL',ownerUserId)).toEqual([[0]]);
+    expect(await sql('SELECT count(*) FROM workspace_email_states WHERE email_message_id=? AND is_read=1',id)).toEqual([[0]]);
+    await sql(`INSERT INTO workspace_email_states(id,user_id,email_message_id,archived_at)
+      VALUES(?,?,?,'2026-08-20T00:00:00Z') ON CONFLICT(user_id,email_message_id) DO UPDATE SET archived_at=excluded.archived_at`,
+      crypto.randomUUID(),ownerUserId,id);
+    expect((await read('inbox',slot.slotId)).status()).toBe(409);
+    expect((await read('archive',slot.slotId)).status()).toBe(409);
+    const archived=(await (await read('archive')).json()).data;
+    expect((await read('archive',archived.slots[0].slotId)).status()).toBe(200);
+    await sql("UPDATE workspace_email_states SET deleted_at='2026-08-21T00:00:00Z' WHERE email_message_id=?",id);
+    expect((await read('archive',archived.slots[0].slotId)).status()).toBe(409);
+  } finally {
+    await sql('DELETE FROM workspace_email_states WHERE email_message_id=?',id);
+    await sql("DELETE FROM workspace_attachments WHERE relation_type='inbound' AND message_id=?",id);
+    await sql('DELETE FROM email_messages WHERE id=? AND subject=?',id,subject);
+  }
+});
