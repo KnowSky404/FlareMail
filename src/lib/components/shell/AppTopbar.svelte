@@ -23,6 +23,7 @@
     mailSearch,
     density = 'comfortable',
     pending = false,
+    onOpenShortcuts,
     onOpenAbout,
     onLogout,
     onToggleDensity,
@@ -36,6 +37,7 @@
     mailSearch: MailSearch | null;
     density?: 'comfortable' | 'compact';
     pending?: boolean;
+    onOpenShortcuts: (trigger: HTMLElement | null) => void;
     onOpenAbout: (trigger: HTMLElement | null) => void;
     onLogout: () => void | Promise<void>;
     onToggleDensity?: () => void;
@@ -182,6 +184,13 @@
             <h2 id="display-preferences-language">{t('settings.language')}</h2>
             <LanguageSwitcher variant="segmented" class="preference-options" />
           </section>
+          <button type="button" aria-haspopup="dialog" class="fm-touch-target flex min-h-8 items-center justify-between rounded-md px-2 text-sm text-[var(--fm-primary)] hover:bg-[var(--fm-surface-hover)] active:bg-[var(--fm-surface-pressed)]"
+            onclick={() => {
+              preferencesOpen = false;
+              onOpenShortcuts(document.querySelector('[aria-controls="display-preferences-content"]'));
+            }}>
+            {t('shortcut.title')}<span aria-hidden="true">…</span>
+          </button>
           {#if splitWidth !== undefined}
             <section aria-labelledby="display-preferences-width">
               <h2 id="display-preferences-width">{t('shell.width')} · {splitWidth} px</h2>

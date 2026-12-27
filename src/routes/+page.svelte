@@ -24,6 +24,7 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import ReaderDialog from '$lib/components/ui/ReaderDialog.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
+  import { dismissTooltip } from '$lib/components/ui/tooltip-coordinator';
   import { activeOverlay, dismissOverlayError, overlays, setOverlayFeedback, showOverlayError } from '$lib/components/ui/overlay';
   import ToastRegion from '$lib/components/ui/ToastRegion.svelte';
   import AuthExpiredNotice from '$lib/components/mail/AuthExpiredNotice.svelte';
@@ -279,7 +280,9 @@
   let mailIdentityFilter = $state<MailboxIdentityFilter | null>(null);
   let mailIdentityOptions = $state<WorkspaceSnapshot['mailIdentityOptions']>({ domains: [], addresses: [] });
   let mobileDetailOpen = $state(false);
-  let listReturnFocus: HTMLElement | null = null;
+  let singleKeyShortcuts = $state(true);
+  let shortcutReturnFocus = $state<HTMLElement | null>(null);
+  let searchHistoryRevision = $state(0);
   let readerOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let navigationOpen = $state(false);
@@ -464,6 +467,7 @@
     cancelManualDeliveryRefresh();
     ownerMetricsRequest.cancel();
     workspaceAuthGeneration += 1;
+    shortcuts.reset();
     if (labelEditorMode && labelActionPending) labelEditorInterrupted = true;
     authRecoveryError = '';
     const composeInput = composeLiveInput ? withCurrentComposePersistence(composeLiveInput) : null;
@@ -554,9 +558,19 @@
     if (managementNavigationGuard?.(replay) === false) navigation.cancel();
   });
 
-  afterNavigate(() => {
+  function acceptHistoryUrl() {
+    shortcuts.reset();
+    // An accepted history entry can change q without changing identity or
+    // folder. Retire the native preedit before a late compositionend can
+    // overwrite the restored entry. Ordinary typing never takes this path.
+    if (searchComposing && location.href !== currentWorkspaceUrl.href) searchHistoryRevision++;
+    browserWorkspaceUrl = location.href;
+  }
+
+  afterNavigate((navigation) => {
     managementHistoryTransition = null;
-    browserWorkspaceUrl = window.location.href;
+    if (navigation.type === 'popstate') acceptHistoryUrl();
+    else browserWorkspaceUrl = window.location.href;
     recordWorkspaceHistory?.();
     const visibleUrl = new URL(window.location.href);
     const visibleState = readWorkspaceUrl(visibleUrl);
@@ -608,7 +622,8 @@
   // Trash and Settings do not accept q. Retire an unfinished native edit
   // when the search scope changes, without remounting on each keystroke.
   const mailSearch = $derived(activeSection === 'trash' || activeSection === 'profile' ? null : {
-    scope: JSON.stringify([activeSection, identityKey(mailIdentityFilter), activeLabelId, inboxCategory, mailFilter]),
+    scope: JSON.stringify([activeSection, identityKey(mailIdentityFilter), activeLabelId, inboxCategory, mailFilter, searchHistoryRevision]),
+    shortcutsEnabled: singleKeyShortcuts,
     query: searchQuery,
     busy: Boolean(searchQuery.trim()) && (listLoading || listRefreshing),
     onQueryChange: handleSearchQueryChange,
@@ -1273,6 +1288,7 @@
     ownerMetricsRequest.cancel();
     ownerMetrics = null;
     workspaceAuthGeneration += 1;
+    shortcuts.reset();
     suppressedSelectionScope = null;
     window.dispatchEvent(new Event(WORKSPACE_SESSION_ENDED_EVENT));
     syncMessageRequest.cancel();
@@ -2952,7 +2968,6 @@
   }
 
   async function handleSelectMessage(message: MailMessage) {
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement.closest('.mail-list-panel')) listReturnFocus = document.activeElement;
     if (message.folder === 'drafts' && !readingTrash && readingLayout === 'list') {
       await handleEditDraft(message);
       return;
@@ -2975,8 +2990,6 @@
     mobileDetailOpen = false;
     selectedMessageId = null;
     updateWorkspaceUrl({ messageId: null }, true);
-    await tick();
-    if (listReturnFocus?.isConnected) listReturnFocus.focus();
   }
 
   function standaloneMessageHref(message: MailMessage) {
@@ -2993,7 +3006,7 @@
 
   function persistLayoutPreferences() {
     if (typeof localStorage === 'undefined') return;
-    writeLayoutPreferences({ version: 1, sidebarCollapsed, listWidth, density, readingLayout }, localStorage);
+    writeLayoutPreferences({ version: 1, sidebarCollapsed, listWidth, density, readingLayout, singleKeyShortcuts }, localStorage);
   }
 
   function toggleReadingLayout() {
@@ -3477,13 +3490,61 @@
     }
   }
 
+  $effect(() => {
+    void mailboxViewScope;
+    void urlMessageId;
+    void singleKeyShortcuts;
+    shortcuts.reset();
+  });
+
+  // Match MessageList's single-record views as well as conversation rows.
+  const keyboardRows = $derived(!visibleThreads.length && activeSection !== 'profile'
+    ? visibleMessages
+    : selectionCandidates(mailbox, activeSection, visibleMessages, visibleThreads));
+
+  function openShortcutHelp(trigger: HTMLElement | null) {
+    shortcutReturnFocus = trigger;
+    shortcutHelpOpen = true;
+  }
+
+  // Follow explicit list/detail routes, including browser traversal. Do not
+  // move focus on split-pane selection, async updates or a filter change.
+  let lastRoute: { scope: string; id: string | null } | undefined;
+  $effect(() => {
+    const id = urlMessageId;
+    const scope = mailboxViewScope;
+    if (!authenticated || authExpired) {
+      lastRoute = undefined;
+      return;
+    }
+    const previous = lastRoute;
+    if (id && selectedMessage?.id !== id) return;
+    lastRoute = { scope, id };
+    if (!previous || previous.id === id || scope !== previous.scope || desktopSplitReader ||
+        composeOpen || $activeOverlay) return;
+    // Shallow history updates the URL before panel visibility. Wait for
+    // the DOM and recheck ownership in case another route took over.
+    void tick().then(() => {
+      if (!authenticated || authExpired || desktopSplitReader || composeOpen || $activeOverlay ||
+          scope !== mailboxViewScope || id !== urlMessageId || mobileDetailOpen !== Boolean(id)) return;
+      const element = document.activeElement;
+      if (element !== document.body && !element?.closest('#fm-mail-list, #fm-mail-reader')) return;
+      if (isEditableShortcutTarget(element)) return;
+      if (id) {
+        document.querySelector<HTMLElement>('#fm-mail-reader h1[tabindex]')?.focus();
+      } else {
+        const panel = document.getElementById('fm-mail-list');
+        const index = keyboardRows.findIndex(message => message.id === previous.id);
+        const row = panel?.querySelectorAll<HTMLElement>('.mail-list-item-button')[index];
+        (row ?? panel)?.focus();
+      }
+    });
+  });
+
   function moveMessageSelection(direction: -1 | 1) {
-    const next = moveSelection(
-      selectionCandidates(mailbox, activeSection, visibleMessages, visibleThreads),
-      selectedMessageId,
-      direction
-    );
-    if (!next) return;
+    const current = messageReaderVisible ? selectedMessage?.id ?? selectedMessageId : null;
+    const next = moveSelection(keyboardRows, current, direction);
+    if (!next || next.id === current) return;
     if (next.id !== selectedMessageId) {
       const displayControls = document.activeElement?.closest('.message-view-controls');
       displayControls?.closest('.fm-detail-shell')?.querySelector('h1')?.focus({ preventScroll: true });
@@ -3527,7 +3588,8 @@
       // hooks. Updating the reactive URL here would expose the target view
       // before a dirty navigation has been accepted.
       if (navigationIndex !== null && currentNavigationIndex !== null && navigationIndex !== currentNavigationIndex) return;
-      browserWorkspaceUrl = window.location.href;
+      if (event) acceptHistoryUrl();
+      else browserWorkspaceUrl = window.location.href;
       const historyIndex = readSvelteKitHistoryIndex(historyState);
       if (historyIndex !== null) currentHistoryIndex = historyIndex;
       if (navigationIndex !== null) currentNavigationIndex = navigationIndex;
@@ -3575,6 +3637,7 @@
     sidebarCollapsed = layout.sidebarCollapsed;
     listWidth = layout.listWidth;
     density = layout.density;
+    singleKeyShortcuts = layout.singleKeyShortcuts !== false;
     readingLayout = layout.readingLayout ?? 'list';
     document.documentElement.dataset.density = density;
     workspaceSync = createWorkspaceSync(handleWorkspaceSync);
@@ -3601,28 +3664,51 @@
       shortcutPanel = overlay?.panel;
     });
 
+    const resetPrefix = () => shortcuts.reset();
     const handleShortcut = (event: KeyboardEvent) => {
-      if (!authenticated || composeOpen || event.defaultPrevented) return;
+      if (!authenticated || authExpired || composeOpen || pending || event.defaultPrevented ||
+          isEditableShortcutTarget(event.target) || searchComposing || event.isComposing || event.keyCode === 229 || event.repeat) return resetPrefix();
       const target = event.target instanceof Element ? event.target : null;
       const dialog = target?.closest('[role="dialog"][aria-modal="true"]');
       // During initial focus or a disabled submit, key events can target BODY.
       // Only a focused foreground reader may use workspace actions.
       const readerFocused = shortcutPanel?.hasAttribute('data-reader-dialog') &&
         dialog === shortcutPanel && shortcutPanel.contains(document.activeElement);
-      if (aboutOpen || target?.closest('#delivery-notifications-content') ||
+      const popup = document.querySelector('.fm-menu-trigger[aria-expanded="true"]');
+      if (aboutOpen || navigationOpen || notifications.open || popup ||
+          target?.closest('[role="menu"], [role="dialog"]:not([aria-modal="true"])') ||
           ((shortcutPanel || dialog) && (!readerFocused || event.key === 'Escape'))) {
         shortcuts.reset();
         // Firefox's unmodified "/" quick-find would take focus from the dialog.
-        if (event.key === '/' && !isEditableShortcutTarget(event.target) && !event.ctrlKey && !event.metaKey && !event.altKey) event.preventDefault();
+        if (shortcutPanel && mailSearch && singleKeyShortcuts && event.key === '/' &&
+            !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) event.preventDefault();
         return;
       }
+      // Focus restoration can show the trigger's own description. Only the
+      // focused owner can dismiss it with a command. Hover elsewhere blocks
+      // workspace actions and Escape always belongs to the tooltip first.
+      const tooltip = document.querySelector('[role="tooltip"]:not([hidden])');
+      if (tooltip && (event.key === 'Escape' || target !== document.activeElement ||
+          target?.getAttribute('aria-describedby') !== tooltip.id)) return resetPrefix();
+      const search = event.key === '/' && document.querySelector<HTMLInputElement>('.mail-search-root input:not(:disabled)');
+      const canMove = !pagingDisabled && !listLoading && !isTurningCurrentPage() &&
+        !(activeSection === 'trash' ? trashLoading : mailboxLoadingMore) &&
+        keyboardRows.length > 0;
+      const canRespond = messageReaderVisible && !pagingDisabled && !readingTrash && selectedMessage &&
+        selectedMessage.folder !== 'drafts' && !selectedMessage.quarantinedAt &&
+        (selectedMessage.source === 'inbound' ? Boolean(selectedInboundDetail) : selectedWorkspaceBody !== null);
       const action = shortcuts.handle(event, {
+        enabled: singleKeyShortcuts,
+        canSearch: Boolean(mailSearch && search && search.getClientRects().length && !search.closest('[inert]')),
+        canMove,
+        readerOnly: readerFocused,
         helpOpen: shortcutHelpOpen,
         mobileDetailOpen,
-        canReply: Boolean(!readingTrash && selectedMessage && selectedMessage.folder !== 'drafts'),
-        canReplyAll: selectedReplyAllAvailable,
-        canForward: Boolean(!readingTrash && selectedMessage && selectedMessage.folder !== 'drafts')
+        canReply: Boolean(canRespond),
+        canReplyAll: Boolean(canRespond && selectedReplyAllAvailable),
+        canForward: Boolean(canRespond)
       });
+      if (tooltip && event.defaultPrevented) dismissTooltip();
       const actions: Partial<Record<WorkspaceShortcutAction, () => void>> = {
         'close-help': () => (shortcutHelpOpen = false),
         'close-mobile-detail': closeMobileDetail,
@@ -3636,7 +3722,7 @@
         reply: () => selectedMessage && handleReplyMessage(selectedMessage),
         'reply-all': () => selectedMessage && handleReplyAllMessage(selectedMessage),
         forward: () => selectedMessage && handleForwardMessage(selectedMessage),
-        'open-help': () => (shortcutHelpOpen = true)
+        'open-help': () => openShortcutHelp(null)
       };
       if (action) {
         actions[action]?.();
@@ -3653,6 +3739,10 @@
     };
     window.addEventListener('focus', refreshOnFocus);
     document.addEventListener('keydown', handleShortcut);
+    document.addEventListener('focusin', resetPrefix);
+    document.addEventListener('pointerdown', resetPrefix, true);
+    document.addEventListener('compositionstart', resetPrefix);
+    window.addEventListener('blur', resetPrefix);
     const handleLocaleChange = () => toastController.reset();
     window.addEventListener(LOCALE_CHANGE_EVENT, handleLocaleChange);
     return () => {
@@ -3661,6 +3751,10 @@
       notifications.reset();
       cancelManualDeliveryRefresh();
       document.removeEventListener('keydown', handleShortcut);
+      document.removeEventListener('focusin', resetPrefix);
+      document.removeEventListener('pointerdown', resetPrefix, true);
+      document.removeEventListener('compositionstart', resetPrefix);
+      window.removeEventListener('blur', resetPrefix);
       window.removeEventListener('popstate', syncBrowserWorkspaceUrl);
       window.removeEventListener('popstate', captureShallowPopstate, { capture: true });
       window.removeEventListener(LOCALE_CHANGE_EVENT, handleLocaleChange);
@@ -3771,6 +3865,7 @@
         notificationMenu={mobileTopbar ? undefined : notificationMenu}
         onCloseNotifications={() => notifications.setOpen(false)}
         {mailSearch}
+        onOpenShortcuts={openShortcutHelp}
         {density}
         onOpenAbout={openAbout}
         onLogout={handleLogout}
@@ -3780,6 +3875,7 @@
       <div class:mobile-detail-nav-hidden={mobileDetailOpen}>
         <MobileNavigation
           bind:open={navigationOpen}
+          onOpenShortcuts={openShortcutHelp}
           {rail}
           notificationMenu={mobileTopbar ? notificationMenu : undefined}
           onCloseNotifications={() => notifications.setOpen(false)}
@@ -4340,12 +4436,24 @@
 
     <Dialog
       id="shortcut-dialog"
+      class="!overflow-y-auto [&>div]:!flex-none [&>div]:!overflow-visible"
+      restoreFocusElement={shortcutReturnFocus}
+      fallbackFocus="#fm-mail-list"
       open={shortcutHelpOpen}
       title={t('shortcut.title')}
       description={t('shortcut.description')}
       onClose={() => (shortcutHelpOpen = false)}
     >
+      <label class="flex min-h-11 cursor-pointer items-center gap-3 border-b border-[var(--fm-border)] pb-2 text-sm font-semibold">
+        <input type="checkbox" class="size-5 shrink-0 accent-[var(--fm-primary)]" checked={singleKeyShortcuts}
+          onchange={(event) => {
+            singleKeyShortcuts = event.currentTarget.checked;
+            persistLayoutPreferences();
+          }} />
+        {t('shortcut.enabled')}
+      </label>
       <dl class="shortcut-grid">
+        <div><dt><kbd>Enter</kbd></dt><dd>{t('shortcut.enter')}</dd></div>
         <div><dt><kbd>/</kbd></dt><dd>{t('shortcut.search')}</dd></div>
         <div><dt><kbd>C</kbd></dt><dd>{t('shortcut.compose')}</dd></div>
         <div><dt><kbd>G</kbd> <kbd>I</kbd></dt><dd>{t('shortcut.inbox')}</dd></div>
@@ -4390,7 +4498,7 @@
 
   .shortcut-grid div {
     display: grid;
-    grid-template-columns: 124px minmax(0, 1fr);
+    grid-template-columns: min(32%, 112px) minmax(0, 1fr);
     align-items: center;
     gap: var(--space-4);
     padding: var(--space-2) 0;
