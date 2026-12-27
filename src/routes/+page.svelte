@@ -247,7 +247,7 @@
   let bulkLabelDialogOpen = $state(false);
   let bulkLabelId = $state('');
   let bulkLabelPending = $state(false);
-  let bulkLabelReview = $state<{ total: number; processed: number | null; requestId?: string } | null>(null);
+  let bulkLabelReview = $state<{ scope: string; total: number; processed: number | null; requestId?: string } | null>(null);
   let deleteLabelConfirmOpen = $state(false);
   let managementView = $state<WorkspaceUrlState['managementView']>('settings');
   let managementNavigationGuard = $state<ManagementNavigationGuard | null>(null);
@@ -843,6 +843,7 @@
     : projectMailboxSelection(visibleThreads, visibleMessages, selectedMessageIdSet));
   const bulkSelectableIds = $derived(bulkSelection.ids);
   const bulkSelectedMessages = $derived(bulkSelection.selected);
+  const bulkLabelScope = $derived(JSON.stringify([mailboxViewScope, searchQuery, mailboxPageNumber]));
   const bulkBusy = $derived(pending || bulkLabelPending || categoryPending || isTurningCurrentPage());
   const bulkHasDraftSelection = $derived(bulkSelectedMessages.some((message) => message.folder === 'drafts'));
   const bulkCanMutateMessages = $derived(bulkSelectedMessages.length > 0 && !bulkHasDraftSelection);
@@ -885,7 +886,11 @@
       bulkThreadScope = 'selected';
     }
     if (bulkThreadScope === 'selected') expandedSelection = '';
-    if (!bulkSelectedVisibleCount && !bulkLabelPending && !bulkLabelReview) bulkLabelDialogOpen = false;
+    // Closing a dialog or changing only part of the selection does not resolve a write.
+    if (!bulkSelectedVisibleCount || (bulkLabelReview && bulkLabelReview.scope !== bulkLabelScope)) {
+      bulkLabelReview = null;
+      if (!bulkLabelPending) bulkLabelDialogOpen = false;
+    }
   });
 
   function focusBulkGroup() {
@@ -1671,8 +1676,15 @@
     if (bulkBusy || !bulkSelectedMessages.length) return;
     bulkLabelId = activeLabelId && userLabels.some((label) => label.id === activeLabelId)
       ? activeLabelId : userLabels[0]?.id ?? '';
-    bulkLabelReview = null;
     bulkLabelDialogOpen = true;
+  }
+
+  function isBulkLabelRejection(error: unknown) {
+    return error instanceof ClientApiError && (
+      (error.status === 400 && error.code === 'INVALID_LABEL_TARGETS') ||
+      (error.status === 404 && (error.code === 'MAIL_LABEL_NOT_FOUND' || error.code === 'MAILBOX_MESSAGE_NOT_FOUND')) ||
+      (error.status === 409 && error.code === 'MAIL_LABEL_CHANGED')
+    );
   }
 
   async function changeBulkLabel(enabled: boolean) {
@@ -1683,27 +1695,28 @@
       id: message.source === 'inbound' ? message.id.slice('email:'.length) : message.id
     }));
     const total = targets.length;
+    const scope = bulkLabelScope;
     bulkLabelPending = true;
     try {
       let receipt;
       try {
         receipt = await setManyMailMessageLabels(bulkLabelId, targets, enabled, request.signal);
       } catch (error) {
-        if (!request.isCurrent()) return;
-        if (error instanceof ClientApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        if (!request.isCurrent() || scope !== bulkLabelScope) return;
+        if (isBulkLabelRejection(error)) {
           notifyError(error, t('label.applyFailed'));
           return;
         }
         // A transport failure can follow a committed PATCH. Never offer a blind replay.
         const id = error instanceof ClientApiError ? error.requestId : undefined;
-        bulkLabelReview = { total, processed: null, requestId: id && /^[a-zA-Z0-9._:-]{1,128}$/u.test(id) ? id : undefined };
+        bulkLabelReview = { scope, total, processed: null, requestId: id && /^[a-zA-Z0-9._:-]{1,128}$/u.test(id) ? id : undefined };
         return;
       }
-      if (!request.isCurrent()) return;
+      if (!request.isCurrent() || scope !== bulkLabelScope) return;
       // The server counts processed targets, not changes or per-message outcomes.
       const processed = receipt?.processed;
       if (processed !== total) {
-        bulkLabelReview = { total, processed: Number.isInteger(processed) && processed >= 0 && processed < total ? processed : null };
+        bulkLabelReview = { scope, total, processed: Number.isInteger(processed) && processed >= 0 && processed < total ? processed : null };
         return;
       }
       bulkLabelDialogOpen = false;
@@ -1959,7 +1972,8 @@
     refreshNotice = undefined;
   }
 
-  async function refreshWorkspace(announce = true, preservePage = false) {
+  async function refreshWorkspace(announce = true, preservePage = false, verifyLabels = false) {
+    const review = announce || verifyLabels ? bulkLabelReview : null;
     dismissRefreshNotice();
     const revision = refreshRevision;
     mailboxController.invalidate();
@@ -1989,6 +2003,11 @@
       preservePage
     );
     if (refreshed) {
+      // Never unlock on an unrelated, failed, superseded or background refresh.
+      if (review && review === bulkLabelReview && review.scope === bulkLabelScope && !pagingDisabled) {
+        bulkLabelReview = null;
+        bulkLabelDialogOpen = false;
+      }
       if (announce) {
         const current = selectedMessage;
         if (current && current.id === retainedId) await refreshDeepLinkedMessage(current);
@@ -4525,7 +4544,7 @@
           {/if}
         </div>
         <div class="mt-5 flex justify-end">
-          <Button onclick={() => { bulkLabelDialogOpen = false; void refreshWorkspace(false, true); }}>{t('mail.refreshList')}</Button>
+          <Button onclick={() => { bulkLabelDialogOpen = false; void refreshWorkspace(false, true, true); }}>{t('mail.refreshList')}</Button>
         </div>
       {:else}
         {#if userLabels.length}

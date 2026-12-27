@@ -3228,12 +3228,20 @@ test('bulk label receipts keep incomplete selections and never replay an uncerta
     await expect(trigger).toBeFocused();
     await expect(check(1)).toBeChecked();
     await expect(check(3)).toBeChecked();
+    await trigger.press('Enter');
+    await expect(refresh).toBeVisible();
+    await expect(dialog.getByRole('combobox')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.locator('.bulk-clear').press('Enter');
+    await expect(check(1)).not.toBeChecked();
+    await check(1).press('Space');
+    await check(3).press('Space');
     expect(writes.slice(before)).toEqual(['PATCH false e2e-bulk-01 e2e-bulk-03']);
   }
 
   // A rejection keeps the editable controls, but a lost reply requires review.
   for (status of [409, 503]) {
-    reply = { ok: false, error: { code: 'TEST_FAILURE' }, requestId: 'receipt-' + status };
+    reply = { ok: false, error: { code: status === 409 ? 'MAIL_LABEL_CHANGED' : 'TEST_FAILURE' }, requestId: 'receipt-' + status };
     const before = writes.length;
     await trigger.press('Enter');
     const add = dialog.getByRole('button', { name: en ? 'Add to selected' : '添加到已选邮件' });
@@ -3296,4 +3304,78 @@ test('bulk label receipts return focus after one confirmed write and defer expir
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('无法确认标签更新结果。')).toHaveCount(0);
   expect(count).toBe(2);
+});
+
+test('bulk label receipts require a successful check after committed writes with invalid 4xx replies', async ({ page }, testInfo) => {
+  await login(page);
+  const headers = { origin: new URL(page.url()).origin };
+  const created = await page.request.post('/api/workspace/labels', {
+    headers, data: { name: 'Receipt ' + testInfo.project.name }
+  });
+  expect(created.ok()).toBe(true);
+  const id: string = (await created.json()).data.label.id;
+  const check = page.getByRole('listitem').filter({ hasText: 'E2E Bulk 03' }).getByRole('checkbox');
+  const trigger = page.getByRole('button', { name: '批量管理标签' });
+  const dialog = page.locator('#bulk-message-labels');
+  const update = dialog.getByRole('button', { name: /添加到已选邮件|从已选邮件移除/u });
+  const refresh = dialog.getByRole('button', { name: '刷新列表' });
+  const writes: boolean[] = [];
+  const confirmed: number[] = [];
+  const otherWrites: string[] = [];
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForLoadState('networkidle');
+    await check.press('Space');
+    page.on('request', request => {
+      if (request.url().includes('/flags') || request.url().includes('/mailbox/mutate')) otherWrites.push(request.method());
+    });
+    await page.route(`**/api/workspace/labels/${id}/messages`, async route => {
+      writes.push(route.request().postDataJSON().enabled);
+      // Commit only the two deliberate clicks. Any extra attempt still fails the count.
+      if (writes.length > 2) return route.fulfill({ status: 500, json: { ok: false } });
+      const response = await route.fetch();
+      confirmed.push((await response.json()).data.processed);
+      if (writes.length === 1) return route.fulfill({ status: 409, contentType: 'application/json', body: '{' });
+      return route.fulfill({ status: 499, json: { ok: false, error: { code: 'MAIL_LABEL_CHANGED' } } });
+    });
+    for (const enabled of [true, false]) {
+      await trigger.press('Enter');
+      await dialog.getByLabel('标签名称').selectOption(id);
+      await dialog.getByRole('button', { name: enabled ? '添加到已选邮件' : '从已选邮件移除' }).press('Enter');
+      await expect(dialog.getByRole('alert')).toContainText('无法确认标签更新结果');
+      await expect(update).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+      await trigger.press('Enter');
+      await expect(update).toHaveCount(0);
+      await expect(refresh).toBeVisible();
+      if (enabled) {
+        await page.route('**/api/workspace/mailbox?**', route => route.fulfill({
+          status: 503, json: { ok: false, error: { code: 'TEST_OFFLINE' } }
+        }), { times: 1 });
+        const failed = page.waitForResponse(r => r.url().includes('/mailbox?') && r.status() === 503);
+        await refresh.press('Enter');
+        await failed;
+        await expect(check).toBeChecked();
+        await trigger.press('Enter');
+        await expect(dialog.getByRole('alert')).toContainText('无法确认标签更新结果');
+        await expect(update).toHaveCount(0);
+      }
+      const loaded = page.waitForResponse(r => r.url().includes('/mailbox?') && r.ok());
+      await refresh.press('Enter');
+      const messages: { id: string; userLabels?: { id: string }[] }[] = (await (await loaded).json()).data.page.messages;
+      const target = messages.find(message => message.id === 'e2e-bulk-03');
+      expect(target).toBeDefined();
+      expect(target?.userLabels?.some(label => label.id === id) ?? false).toBe(enabled);
+      const row = page.getByRole('listitem').filter({ hasText: 'E2E Bulk 03' });
+      await expect(row.getByRole('button', { name: /Receipt /u })).toHaveCount(enabled ? 1 : 0);
+      await expect(check).toBeChecked();
+      expect(writes).toEqual(enabled ? [true] : [true, false]);
+    }
+    expect(confirmed).toEqual([1, 1]);
+    expect(otherWrites).toEqual([]);
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+    expect((await page.request.delete('/api/workspace/labels/' + id, { headers })).ok()).toBe(true);
+  }
 });
