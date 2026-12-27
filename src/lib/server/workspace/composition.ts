@@ -4,7 +4,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { sanitizeFilename } from '$lib/domain/mail';
 import { utf8ByteLength } from '$lib/domain/utf8';
 import { hashSessionToken } from '$lib/server/auth/token';
-import { prepareBodyObject, projectBody, readBodyObject } from '$lib/server/body';
+import { prepareBodyObject, type PreparedBodyObject, projectBody, readBodyObject } from '$lib/server/body';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { commitComposition, compositionReceipt, compositionRow, hasCompositionStorage, reserveComposition,
@@ -21,7 +21,7 @@ import { cleanupKeyHasEntityScope } from './r2-cleanup';
 
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const idPattern = /^[a-zA-Z0-9:._-]{1,256}$/u;
-function unknown(): never {
+export function unknown(): never {
   throw new ApiError(503,'COMPOSITION_UNKNOWN','无法确认草稿保存结果，请只查询原操作。',undefined,undefined,false);
 }
 
@@ -32,7 +32,7 @@ export async function compositionScope(event: RequestEvent) {
   const env = getRequestEnv(event)!;
   if (event.request.method !== 'GET' && (event.url.search || event.request.headers.has('x-composition-operation-id')
     || event.request.headers.has('x-composition-request-sha256'))) invalid();
-  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=48").first()
+  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49)").first()
     || !await hasCompositionStorage(env.DB)) {
     throw new ApiError(503,'COMPOSITION_UNAVAILABLE','当前版本不支持此草稿操作。',undefined,undefined,false);
   }
@@ -162,7 +162,7 @@ export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint
     draft: { ...draft,attachments: chosen } };
 }
 
-function expiry(operation: string) {
+export function expiry(operation: string) {
   if (!/^\d{10}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(operation)) invalid();
   const now = Math.floor(Date.now()/1000), issued = Number(operation.slice(0,10));
   if (issued>now+60) invalid();
@@ -183,6 +183,20 @@ export async function lookupComposition(db: D1Database,a: Actor,q: URLSearchPara
   const receipt = await proof(db,a,id,operation,sum);
   if (!receipt) throw new ApiError(404,'COMPOSITION_UNCONFIRMED','没有可确认的草稿回执。');
   return receipt;
+}
+
+export async function uploadCompositionBody(env: CloudflareEnv,staged: PreparedBodyObject,text: string) {
+  if (!env.BUCKET) unknown();
+  const uploaded = await env.BUCKET.put(staged.key,staged.bytes,{ onlyIf: { etagDoesNotMatch: '*' },
+    sha256: staged.sha256,httpMetadata: { contentType: 'application/json; charset=utf-8' } }).catch(unknown);
+  if (!uploaded || uploaded.size !== staged.sizeBytes || !uploaded.version) unknown();
+  const verified = await readBodyObject(env.BUCKET,staged.key,staged.sizeBytes,staged.sha256).catch(conflict);
+  if (verified.textBody !== text || verified.htmlBody) conflict();
+  return uploaded.version;
+}
+
+export async function checkCompositionBody(env: CloudflareEnv,staged: PreparedBodyObject,version: string | undefined) {
+  if ((await head(env,staged.key,staged.sizeBytes,staged.sha256)).version !== version) conflict();
 }
 
 export async function patchComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
@@ -219,15 +233,10 @@ export async function patchComposition(env: CloudflareEnv,a: Actor,bytes: Uint8A
       const reservation = await reserveComposition(env.DB,a,row,edit,staged).catch(unknown);
       if (!reservation?.success || !reservation.meta) unknown();
       if (reservation.meta.changes !== 1) conflict();
-      const uploaded = await env.BUCKET.put(staged.key,staged.bytes,{ onlyIf: { etagDoesNotMatch: '*' },
-        sha256: staged.sha256,httpMetadata: { contentType: 'application/json; charset=utf-8' } }).catch(unknown);
-      if (!uploaded || uploaded.size !== staged.sizeBytes || !uploaded.version) unknown();
-      const verified = await readBodyObject(env.BUCKET,staged.key,staged.sizeBytes,staged.sha256).catch(conflict);
-      if (verified.textBody !== patch.body || verified.htmlBody) conflict();
-      stagedVersion = uploaded.version;
+      stagedVersion = await uploadCompositionBody(env,staged,staged.body.textBody);
     }
     await recheck();
-    if (staged && (await head(env,staged.key,staged.sizeBytes,staged.sha256)).version !== stagedVersion) conflict();
+    if (staged) await checkCompositionBody(env,staged,stagedVersion);
     // Never delete a staged object on an ambiguous write. The reservation
     // stays cleanup-eligible unless the atomic activation committed.
     await commitComposition(env.DB,a,row,edit,fields,staged);

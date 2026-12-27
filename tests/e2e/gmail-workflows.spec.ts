@@ -2349,3 +2349,68 @@ test('edits a pinned draft and previews local reply-all and forward on Worker D1
     await sql("DELETE FROM mail_body_objects WHERE entity_type='draft' AND entity_id=?",[id]);
   }
 });
+
+test('creates typed plain text once and reconciles without a draft ID on the local Worker', async ({ page,baseURL },info) => {
+  test.skip(info.project.name !== 'desktop','Local create contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const base = '/api/workspace/composition/v1';
+  const endpoint = base+'/create';
+  const { request } = page;
+  expect((await request.get(endpoint+'/senders')).status()).toBe(401);
+  expect((await request.post(endpoint,{ headers: { origin },data: {} })).status()).toBe(401);
+  await login(page);
+  const directory = await request.get(endpoint+'/senders');
+  expect(directory.status(),await directory.text()).toBe(200);
+  const { ownerUserId,senders } = (await directory.json()).data;
+  const from = senders.find((s: { addressId: string }) => s.addressId===primaryAddressId);
+  expect(from).toBeTruthy();
+  const operationId = Math.floor(Date.now()/1000)+'.'+crypto.randomUUID();
+  const body = '  中文🙂\r\n'.repeat(24000);
+  const payload = { ownerUserId,operationId,from,subject: '  Typed  ',body,to: [],cc: [],
+    bcc: [{ name: '',email: 'blind@example.test' }] };
+  const raw = JSON.stringify(payload);
+  const sum = createHash('sha256').update(raw).digest('hex');
+  const headers = { 'x-composition-operation-id': operationId,'x-composition-request-sha256': sum };
+  const post = (data = raw) => request.post(endpoint,{ headers: { origin,'content-type': 'application/json' },data });
+  const lookup = () => request.get(endpoint,{ headers });
+  expect((await lookup()).status()).toBe(404);
+  expect((await request.post(endpoint,{ headers: { origin: 'https://foreign.invalid' },data: payload })).status()).toBe(403);
+  expect((await post(' '.repeat(2*1024*1024)+'{}')).status()).toBe(413);
+  try {
+    const pair = await Promise.all([post(),post()]);
+    const confirmed = await lookup();
+    expect(confirmed.status(),await confirmed.text()).toBe(200);
+    const { operation } = (await confirmed.json()).data;
+    expect(operation).toMatchObject({ action: 'create',ownerUserId,operationId,requestSha256: sum,
+      entityKind: 'draft',folder: 'drafts',attachmentRevision: 0,outcome: 'committed' });
+    expect(operation.bodyRevision).toBeTruthy();
+    expect(Object.keys(operation).sort()).toEqual(['version','action','outcome','ownerUserId','entityKind','folder',
+      'attachmentRevision','operationId','requestSha256','id','updatedAt','bodyRevision','expiresAt'].sort());
+    for (const response of [...pair,confirmed]) {
+      expect(response.status(),await response.text()).toBe(200);
+      expect((await response.json()).data.operation).toEqual(operation);
+      expect(await response.text()).not.toMatch(/blind@|"bcc"|subject|r2_key|snapshot|token_hash/u);
+    }
+    expect((await post(raw+' ')).status()).toBe(409);
+    expect((await request.get(endpoint+'?id='+operation.id,{ headers })).status()).toBe(400);
+    expect((await request.get(base+'?entityKind=draft&folder=drafts&id='+operation.id,{ headers })).status()).toBe(404);
+    const target = { id: operation.id,folder: 'drafts',entityKind: 'draft',addressId: from.addressId,domainId: from.domainId };
+    const editor = await request.post(base+'/selection',{ headers: { origin },data: { ownerUserId,target } });
+    expect(editor.status(),await editor.text()).toBe(200);
+    expect(await editor.text()).not.toContain('blind@');
+    expect((await editor.json()).data).toMatchObject({ body,subject: payload.subject,hasBcc: true,to: [],cc: [] });
+  } finally {
+    // The shared desktop fixture expects its original five drafts. Remove
+    // only this test's confirmed ID. Disposable R2 state ends with the run.
+    const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+    const selected = '(SELECT draft_id FROM workspace_draft_create_operations WHERE operation_id=? AND owner_user_id=?)';
+    const batch = [
+      "DELETE FROM mail_body_objects WHERE entity_type='draft' AND entity_id="+selected,
+      'DELETE FROM workspace_drafts WHERE id='+selected,
+      'DELETE FROM workspace_draft_create_operations WHERE operation_id=? AND owner_user_id=?'
+    ].map(sql => ({ sql,params: [operationId,ownerUserId] }));
+    const response = await request.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',{ data: { batch } });
+    expect((await response.json()).result.map((r: { success: boolean }) => r.success)).toEqual([true,true,true]);
+  }
+});

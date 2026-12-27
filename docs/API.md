@@ -666,13 +666,88 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
+## Create one plain-text draft (composition v1, schema 49)
+
+These three routes use the normal authenticated Owner session, the standard
+`{ok:true,data,requestId}` response and no query parameters. Writes require
+same-origin JSON. There is no fallback to the Web autosave route.
+
+1. `GET /api/workspace/composition/v1/create/senders` returns
+   `data = {version:1,ownerUserId,senders}`. Each sender has exactly
+   `{addressId,domainId,name,email,revision}`. Select one explicitly and copy
+   all five fields unchanged. Only active managed senders with sending enabled
+   on an enabled owned domain qualify. At most 100 managed addresses including
+   inactive rows. The lowercase SHA-256 revision compares current identity,
+   timestamps and session. It grants no authority or historical ABA guarantee.
+2. Freeze the exact UTF-8 bytes, their lowercase hex SHA-256, the Owner, the
+   selected sender and operation ID before the first and only submission.
+   `POST /api/workspace/composition/v1/create` takes exactly this shape.
+   Replace angle-bracket placeholders with the selected values and fresh ID.
+
+```json
+{
+  "ownerUserId": "<owner>",
+  "operationId": "<ten Unix seconds digits>.<lowercase UUIDv4>",
+  "from": {"addressId":"<address>","domainId":"<domain>","name":"Ada","email":"ada@example.test","revision":"<revision>"},
+  "to": [{"name":"","email":"friend@example.test"}],
+  "cc": [],
+  "bcc": [],
+  "subject": "",
+  "body": "  plain text\n"
+}
+```
+
+All fields required. All three arrays may be empty, as may subject and body.
+Use exactly `{name,email}` per recipient. Mailboxes normalize to lowercase.
+No untrimmed names or addresses, invalid mailboxes, duplicate mailboxes across
+or within roles, control or format characters in names, or names above 200
+UTF-16 units. Limit 50 recipients combined and 4096 UTF-8 bytes per serialized
+address list. Stored To/Cc/Bcc JSON, first To email, formatted Cc, sender name
+and email and empty Reply-To JSON together must fit 16384 bytes. Subject
+allows 998 UTF-8 bytes without controls. Body allows 1 MiB UTF-8 without NUL.
+Both preserve whitespace. Limit 2 MiB each for request and canonical body.
+Reject unknown or duplicate keys, malformed UTF-8 and unpaired surrogates.
+No draft ID, HTML, files, threading, source reference, Reply-To or send options.
+Bcc is write-only on these routes.
+
+3. For an uncertain result use only `GET /api/workspace/composition/v1/create`
+   with headers `X-Composition-Operation-Id` and
+   `X-Composition-Request-SHA256` from step 2. No draft ID or body is needed.
+   POST and lookup both return HTTP 200 and exactly this `data.operation` shape.
+
+```json
+{
+  "version":1,"action":"create","outcome":"committed","ownerUserId":"<owner>",
+  "entityKind":"draft","folder":"drafts","id":"<assigned UUID>",
+  "operationId":"<operation>","requestSha256":"<digest>",
+  "updatedAt":"2026-12-27T00:00:00.000Z","bodyRevision":null,
+  "attachmentRevision":0,"expiresAt":1798416000
+}
+```
+
+Validate the operation, digest, Owner and typed result before adopting the
+server ID. `bodyRevision` is null or an object UUID. Keep any newer local
+typing and reselect the draft with the original sender IDs for current state.
+This is a historical receipt, even after a later edit or removal. Identical
+concurrent requests converge on the same draft. A changed valid payload or
+digest conflicts. The separate create ledger accepts at most 60 seconds future
+skew, expires at issuance plus 86400 Unix seconds, limits each Owner to 1024
+live entries and prunes up to 16 expired entries per commit.
+
+Malformed input returns 400, invalid session 401, origin failure 403, oversized
+request 413 and unsupported media type 415. Conflicts (409) require inspection.
+An unconfirmed lookup (404), expiry (410), unavailable service (503), lost
+response or mismatched receipt cannot prove absence of a commit. Preserve the
+local draft and pending record. Never infer success from a list, automatically
+resubmit, or mint a replacement operation to resolve uncertainty.
+
 ## Draft composition v1
 
-Use the normal authenticated Owner session on schema 48. Base path
+Use the normal authenticated Owner session on schema 48 or 49. Base path
 `/api/workspace/composition/v1`. Responses use the standard `data` envelope.
 Send UTF-8 JSON with the usual same-origin protection. No query keys on
 POST or PATCH. Unknown and duplicate keys, including nested duplicates,
-are rejected. Both POSTs are read-only with an 8192-byte request limit.
+are rejected. The selection and preview POSTs are read-only with an 8192-byte request limit.
 
 ### Select a draft or source
 
@@ -1186,7 +1261,7 @@ never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 ### Typed organization v1
 
 Use the existing authenticated Owner session, JSON responses under `data`, and
-the normal same-origin write protections. All routes require schema 47 or 48 and
+the normal same-origin write protections. All routes require schema 47, 48 or 49 and
 reject URL parameters. Both POST requests take UTF-8 JSON of at most 32 KiB
 with exactly the keys specified below. Duplicate keys, unknown fields, implicit
 selections and fallback to older mutations are forbidden.
@@ -1265,7 +1340,7 @@ reauthentication. Older schemas return 503 for this opt-in feature.
 ### Verified collection details v1
 
 Use these two opt-in GET endpoints with an active Owner session. They are
-available on schemas 46–48 with the separately approved server-only
+available on schemas 46–49 with the separately approved server-only
 `SEARCH_PROOF_SIGNING_KEY`. They derive a collection-specific session key
 with HMAC-SHA256 and separate purposes for cursors, revisions and selections.
 Search proofs and ordinary mailbox cursors cannot be interchanged with them.
@@ -1494,7 +1569,7 @@ maintenance command does not perform remote destructive trash cleanup.
 ### Typed single-item Trash restore v1
 
 Use only `/api/workspace/trash/restore/v1` with a current Owner mailbox session and
-schema 46, 47 or 48. This opt-in contract never falls back to ID-only Web operations.
+schema 46 through 49. This opt-in contract never falls back to ID-only Web operations.
 Responses below describe the normal `data` envelope. No R2, send, purge, read
 flag change or release from quarantine is part of this contract.
 

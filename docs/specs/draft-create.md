@@ -1,0 +1,6 @@
+# A · Create one unsent draft
+
+- Add an opt-in composition v1 sender selection, create and independent read-only lookup. Keep legacy autosave and PATCH semantics. Never infer a sender or adopt client draft IDs, threading, files, HTML or send options.
+- Require a current authenticated singleton Owner. Compare the selected active owned sender and enabled domain, display name, email, timestamps and session again inside D1. This compares current values, with no historical identity guarantee.
+- Freeze raw UTF-8 bytes and an expiring operation ID. One guarded batch inserts a new draft with its generation and search projection, activates any verified staged object and persists one minimal receipt. Separate 0049 storage allows recovery without a draft ID and isolates PATCH receipts. Only look up unknown outcomes. Never delete an ambiguous upload synchronously.
+- Accept when migration and legacy tests, authenticated local creation, exact field round trips, concurrent replays, stale selection, transaction failure, hidden Bcc, staged faults and lost acknowledgement tests pass. Require independent R3 review. Source only. B can later save explicitly confirmed text via A. C and D handle attachment mutations and export separately.

@@ -57,7 +57,7 @@ function projection(t: CollectionTarget) {
     FROM target CROSS JOIN actor JOIN workspace_users u ON u.id=actor.owner
     JOIN ${table} r ON r.id=target.entityId
     ${draft ? 'JOIN workspace_draft_generations g ON g.draft_id=r.id' : ''}
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=48)
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49))
       AND length(CAST(coalesce(r."references",'')||coalesce(r.message_id,'')||coalesce(r.in_reply_to,'') AS BLOB))<=8192
       ${draft ? 'AND length(CAST(r.bcc_json AS BLOB))<=16384 AND coalesce(target.htmlBytes,0)=0' : ''})
     SELECT *,json_array('compose-v1',session,generation,entityKind,id,folder,entityVersion,identityVersion,addressId,
@@ -96,6 +96,15 @@ export function reserveComposition(db: D1Database, a: Actor, row: CompositionRow
       edit.cleanup,...bindings(a,row),row.snapshot,edit.expiresAt,edit.operationId,a.userId).run();
 }
 
+export function activateCompositionBody(db: D1Database,a: Actor,id: string,edit: Edit,staged: PreparedBodyObject) {
+  return [db.prepare(`UPDATE mail_body_objects SET state='active',delete_after=NULL WHERE id=?
+    AND owner_user_id=? AND entity_type='draft' AND entity_id=? AND state='delete_pending' AND r2_key=? AND sha256=?
+    AND size_bytes=? AND text_bytes=? AND html_bytes=0 AND updated_at=? AND delete_after=?
+    AND datetime(delete_after)>datetime('now')`)
+    .bind(staged.id,a.userId,id,staged.key,staged.sha256,staged.sizeBytes,staged.textBytes,edit.time,edit.cleanup),
+    assertOneDraftChange(db)];
+}
+
 // Column names are selected exclusively by the server's typed patch builder.
 // Keep omitted columns out of UPDATE, including byte-opaque legacy fields.
 export function commitComposition(db: D1Database, a: Actor, row: CompositionRow, edit: Edit,
@@ -108,12 +117,7 @@ export function commitComposition(db: D1Database, a: Actor, row: CompositionRow,
         edit.expiresAt,edit.operationId,a.userId),
     assertOneDraftChange(db)
   ];
-  if (staged) batch.push(db.prepare(`UPDATE mail_body_objects SET state='active',delete_after=NULL WHERE id=?
-    AND owner_user_id=? AND entity_type='draft' AND entity_id=? AND state='delete_pending' AND r2_key=? AND sha256=?
-    AND size_bytes=? AND text_bytes=? AND html_bytes=0 AND updated_at=? AND delete_after=?
-    AND datetime(delete_after)>datetime('now')`)
-    .bind(staged.id,a.userId,row.id,staged.key,staged.sha256,staged.sizeBytes,staged.textBytes,edit.time,edit.cleanup),
-    assertOneDraftChange(db));
+  if (staged) batch.push(...activateCompositionBody(db,a,row.id,edit,staged));
   if (row.bodyId && changes.body_object_id !== undefined) batch.push(
     db.prepare(`UPDATE mail_body_objects SET state='delete_pending',delete_after=?,updated_at=? WHERE id=?
       AND owner_user_id=? AND entity_type='draft' AND entity_id=? AND state='active'
