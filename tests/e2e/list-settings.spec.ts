@@ -3450,6 +3450,66 @@ test.describe('reader verification', () => {
     });
   }
 
+  test('rejects malformed same-ID deep links before body or flag requests', async ({ page }) => {
+    await login(page);
+    const seed = (await (await page.request.get(endpoint(workspace))).json()).data.message;
+    const calls: string[] = [];
+    page.on('request', request => {
+      const path = decodeURIComponent(new URL(request.url()).pathname);
+      if (/^\/api\/workspace\/messages\/[^/]+\/(body|detail|delivery|flags)$/u.test(path)) {
+        calls.push(request.method() + ' ' + path);
+      }
+    });
+    for (const [id, section, patch] of [
+      ['bad-draft-source', 'drafts', { folder: 'drafts', source: 'inbound' }],
+      ['bad-message-folder', 'inbox', { folder: 'drafts' }],
+      ['email:bad-inbound-folder', 'inbox', { source: 'inbound', folder: 'sent' }],
+      ['bad-kind', 'inbox', { entityKind: 'draft' }],
+      ['bad-read', 'inbox', { read: 0 }],
+      ['bad-star', 'inbox', { starred: null }]
+    ] as const) {
+      const path = section === 'drafts' ? '/api/workspace/drafts/' + id + '?active=1' : endpoint(id);
+      const message = { ...seed, id, subject: id, read: false, ...patch };
+      await page.route('**' + path, route => route.fulfill({ json: { ok: true, data: { message } } }));
+      const checked = page.waitForResponse(response => response.url().endsWith(path) && response.ok());
+      await page.goto('/?folder=' + section + '&message=' + encodeURIComponent(id), { waitUntil: 'domcontentloaded' });
+      await checked;
+      await page.waitForLoadState('networkidle');
+      expect.soft(calls.splice(0), id).toEqual([]);
+      await expect.soft(page.locator('.fm-detail-shell article'), id).toHaveCount(0);
+      expect.soft(new URL(page.url()).searchParams.get('message'), id).toBe(id);
+    }
+  });
+
+  test('rechecks a retained identity when history keeps the same off-page ID', async ({ page }) => {
+    await login(page);
+    const address = 'address:00000000-0000-4000-8000-00000000002';
+    const url = new URLSearchParams({ folder: 'inbox', q: 'NoSuchCategoryFixture', identity: address + '1', message: workspace });
+    await page.goto('/?' + url, { waitUntil: 'domcontentloaded' });
+    const reader = page.locator('.fm-detail-shell article');
+    await expect(reader).toContainText('isolated local D1 database');
+    await page.waitForLoadState('networkidle');
+    const calls: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith(endpoint(workspace) + '/')) calls.push(request.method() + ' ' + path);
+    });
+    const checked = page.waitForResponse(response => response.url().endsWith(endpoint(workspace)) && response.ok());
+    await page.evaluate(identity => {
+      const next = new URL(location.href);
+      next.searchParams.set('identity', identity);
+      history.replaceState(history.state, '', next);
+      dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+    }, address + '2');
+    await expect(reader).toHaveCount(0);
+    await checked;
+    await page.waitForLoadState('networkidle');
+    expect(new URL(page.url()).searchParams.get('identity')).toBe(address + '2');
+    expect(new URL(page.url()).searchParams.get('message')).toBe(workspace);
+    await expect(reader).toHaveCount(0);
+    expect(calls).toEqual([]);
+  });
+
   test('hides stale content until verified and distinguishes a missing body from deletion', async ({ page }) => {
     await login(page);
     await page.goto('/?folder=inbox&category=forums&message=' + workspace, { waitUntil: 'domcontentloaded' });
