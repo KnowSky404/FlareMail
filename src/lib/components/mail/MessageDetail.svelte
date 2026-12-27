@@ -288,6 +288,17 @@
     overflow-x: clip;
   }
 
+  /* Let the header and actions scroll away when they fill the reading pane. */
+  @media (max-height: 480px) {
+    .fm-detail-shell {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    .fm-detail-shell > :global(*) { flex: none; }
+    .fm-detail-scroll { overflow-y: visible; }
+  }
+
   .fm-reader-body :global(.message-plain-body) {
     font-size: 1rem;
   }

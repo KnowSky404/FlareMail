@@ -80,15 +80,15 @@
   .warning .icon { color: var(--fm-warning); }
   .error .icon { color: var(--fm-danger); }
   .content { min-width: 0; }
-  p { margin: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; }
-  small { display: block; margin-top: 2px; color: var(--fm-text-muted); font-size: 11px; }
+  p { margin: 0; overflow-wrap: anywhere; font-size: 0.8125rem; line-height: 1.45; }
+  small { display: block; margin-top: 2px; color: var(--fm-text-muted); font-size: 0.75rem; }
   button { min-width: 44px; min-height: 44px; border: 0; color: inherit; background: transparent; cursor: pointer; }
   .action { padding: 0 8px; color: var(--fm-primary); font-size: 12px; font-weight: 650; }
   .dismiss { display: grid; width: 44px; place-items: center; color: var(--fm-text-muted); }
   button:hover { background: var(--fm-surface-hover); }
 
   @media (prefers-reduced-motion: no-preference) {
-    .toast { animation: toast-in 140ms ease-out; }
+    .toast { animation: toast-in var(--motion-default) var(--motion-easing); }
     @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
   }
 

@@ -15,7 +15,7 @@
   } = $props();
 </script>
 
-<div class:above-actions={aboveActions} class="toast-region" aria-live="polite" aria-relevant="additions text">
+<div class:above-actions={aboveActions} class="toast-region">
   {#each messages as toast (toast.id)}
     <Toast {toast} onAction={() => onAction(toast.id)} onDismiss={() => onDismiss(toast.id)} />
   {/each}
@@ -36,6 +36,8 @@
   .toast-region.above-actions {
     bottom: calc(144px + env(safe-area-inset-bottom));
   }
+
+  .toast-region:global([inert]) { visibility: hidden; }
 
   @media (max-width: 600px) {
     .toast-region.above-actions {

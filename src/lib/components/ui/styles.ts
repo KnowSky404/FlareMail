@@ -6,31 +6,29 @@ export function cn(...values: Array<string | false | null | undefined>) {
 }
 
 export const buttonVariants: Record<ButtonVariant, string> = {
-  primary: 'bg-[var(--fm-primary)] text-[var(--fm-text-inverse)] hover:bg-[var(--fm-primary-hover)]',
-  secondary: 'bg-[var(--fm-surface-subtle)] text-[var(--fm-text)] hover:bg-[var(--fm-surface-hover)]',
-  outline: 'border border-[var(--fm-border)] bg-transparent text-[var(--fm-text)] hover:bg-[var(--fm-surface-hover)]',
-  ghost: 'bg-transparent text-[var(--fm-text-secondary)] hover:bg-[var(--fm-surface-hover)] hover:text-[var(--fm-text)]',
-  danger: 'bg-[var(--fm-danger)] text-[var(--fm-text-inverse)] hover:brightness-95',
-  link: 'bg-transparent text-[var(--fm-primary)] underline-offset-4 hover:underline'
+  primary: 'bg-[var(--fm-primary)] text-[var(--fm-text-inverse)] not-disabled:hover:bg-[var(--fm-primary-hover)] not-disabled:active:bg-[var(--fm-primary-pressed)]',
+  secondary: 'bg-[var(--fm-surface-subtle)] text-[var(--fm-text)] not-disabled:hover:bg-[var(--fm-surface-hover)] not-disabled:active:bg-[var(--fm-surface-pressed)]',
+  outline: 'border border-[var(--fm-border-strong)] bg-transparent text-[var(--fm-text)] not-disabled:hover:bg-[var(--fm-surface-hover)] not-disabled:active:bg-[var(--fm-surface-pressed)]',
+  ghost: 'bg-transparent text-[var(--fm-text-secondary)] not-disabled:hover:bg-[var(--fm-surface-hover)] not-disabled:active:bg-[var(--fm-surface-pressed)] not-disabled:hover:text-[var(--fm-text)]',
+  danger: 'bg-[var(--fm-danger)] text-[var(--fm-text-inverse)] not-disabled:hover:bg-[var(--fm-danger-hover)] not-disabled:active:bg-[var(--fm-danger-pressed)]',
+  link: 'bg-transparent text-[var(--fm-primary)] underline-offset-4 not-disabled:hover:underline not-disabled:active:text-[var(--fm-primary-pressed)]'
 };
 
 export const buttonSizes: Record<ControlSize, string> = {
-  sm: 'min-h-8 min-w-0 px-2.5 text-xs',
+  sm: 'min-h-8 min-w-0 px-2.5 text-sm',
   md: 'min-h-9 min-w-0 px-3.5 text-sm',
   lg: 'min-h-10 min-w-0 px-4 text-sm'
 };
 
 export const controlBase =
-  'rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] text-[var(--fm-text)] outline-none transition-colors placeholder:text-[var(--fm-text-muted)] focus-visible:border-[var(--fm-focus)] focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)]/25 disabled:cursor-not-allowed disabled:opacity-50';
+  'fm-control rounded-[var(--radius-md)] border border-[var(--fm-border-strong)] bg-[var(--fm-surface)] text-[var(--fm-text)] transition-colors placeholder:text-[var(--fm-text-muted)] not-disabled:hover:border-[var(--fm-text-muted)] focus-visible:border-[var(--fm-focus)] disabled:cursor-not-allowed disabled:opacity-60';
 
-export const focusRing =
-  'outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)]/35 focus-visible:ring-offset-1';
+export const focusRing = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fm-focus)]';
 
 export function buttonClass(variant: ButtonVariant = 'primary', size: ControlSize = 'md', className = '') {
   return cn(
     'fm-button fm-touch-target items-center justify-center gap-2 rounded-[var(--radius-md)] font-medium transition-colors',
-    'outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)]/40 focus-visible:ring-offset-1',
-    'disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50',
+    'disabled:cursor-not-allowed disabled:opacity-60',
     buttonVariants[variant],
     buttonSizes[size],
     className

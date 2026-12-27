@@ -1047,10 +1047,10 @@
     .compose-from > p, .compose-row > p { grid-column: 1 / -1; }
     .recipient-field { min-width: 0; min-height: 36px; border: 0; padding: 4px 0; }
     .compose-ccbcc { justify-content: flex-end; min-height: 28px; }
-    .compose-subject :global(label) { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; min-height: 40px; border-bottom: 1px solid var(--fm-border); }
+    .compose-subject :global(.fm-text-field) { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; min-height: 40px; border-bottom: 1px solid var(--fm-border); }
     .compose-subject :global(input) { min-width: 0; border: 0; border-radius: 0; padding-inline: 4px; }
-    .compose-subject :global(label > span:first-child) { color: var(--fm-text-secondary); font-size: 13px; font-weight: 400; }
-    .compose-subject :global(label > span:last-child:not(:first-child)) { grid-column: 2; }
+    .compose-subject :global(label) { color: var(--fm-text-secondary); font-size: 13px; font-weight: 400; }
+    .compose-subject :global(.fm-text-field > span) { grid-column: 2; }
     .compose-body { flex: 1; min-height: 160px; }
     .compose-body :global(label) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .compose-body :global(textarea) { min-height: 180px; border: 0; padding: 8px 0; resize: vertical; font-size: 14px; line-height: 1.6; }
@@ -1096,16 +1096,16 @@
     .compose-from > p:global(.sr-only) { padding: 0; }
     .compose-row > p { grid-column: 2; }
     .recipient-field { min-width: 0; border: 0; padding: var(--space-1) 0; }
-    .recipient-field:focus-within { border-radius: var(--radius-sm); outline: 2px solid var(--fm-focus); outline-offset: -2px; }
+    .recipient-field input:focus-visible { border-radius: var(--radius-sm); outline-offset: -2px; }
     .recipient-field :global(.recipient-chip) { max-width: calc(100% - 48px); }
     .compose-form :global(.recipient-chip) { min-height: 44px; border: 1px solid var(--fm-border); border-radius: var(--radius-md); background: var(--fm-surface-subtle); color: var(--fm-text); }
     .compose-form :global(.recipient-chip button) { color: var(--fm-text-secondary); }
     .compose-ccbcc { min-height: 52px; padding: 0 var(--space-3); border-bottom: 1px solid var(--fm-border); }
     .compose-subject { padding: 0 var(--space-3); border-bottom: 1px solid var(--fm-border); }
-    .compose-subject :global(label) { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr); align-items: center; gap: 0; min-height: 56px; }
-    .compose-subject :global(label > span:first-child) { color: var(--fm-text-secondary); font-size: 0.875rem; font-weight: 400; }
+    .compose-subject :global(.fm-text-field) { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr); align-items: center; gap: 0; min-height: 56px; }
+    .compose-subject :global(label) { color: var(--fm-text-secondary); font-size: 0.875rem; font-weight: 400; }
     .compose-subject :global(input) { min-width: 0; border: 0; padding: 0 var(--space-1); background: transparent; }
-    .compose-subject :global(label > span:last-child:not(:first-child)) { grid-column: 2; }
+    .compose-subject :global(.fm-text-field > span) { grid-column: 2; }
     .compose-body { flex: 1; min-height: max(18rem, calc(100dvh - 26rem)); padding: var(--space-3); }
     .compose-body :global(textarea) { min-height: max(15rem, calc(100dvh - 30rem)); border: 0; padding: var(--space-2); resize: none; }
     .compose-body :global(textarea:not([aria-invalid="true"]):focus-visible) { box-shadow: inset 2px 0 var(--fm-focus); }
@@ -1120,6 +1120,10 @@
     .compose-footer-meta > span[role="status"] { flex: 1; text-align: right; }
     .compose-footer-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
     .compose-footer-actions > :global(button), .compose-footer-actions > div, .compose-footer-actions > div :global(button) { width: 100%; min-width: 0; min-height: 44px; padding-right: var(--space-1); padding-left: var(--space-1); }
+  }
+
+  @media (any-pointer: coarse) {
+    .compose-from > select, .recipient-field input { min-height: 44px; font-size: max(1rem, 16px); }
   }
 
   @media (max-width: 359px) {

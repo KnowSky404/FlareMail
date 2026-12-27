@@ -250,7 +250,11 @@
 
   .compose:hover:not(:disabled) {
     background: var(--fm-compose-hover);
-    box-shadow: 0 2px 5px rgb(60 64 67 / 0.2);
+  }
+
+  .compose:active:not(:disabled) {
+    transition: none;
+    background: var(--fm-primary-pressed);
   }
 
   .compose:disabled {
@@ -332,5 +336,16 @@
     .sidebar {
       display: none;
     }
+  }
+  nav button:focus-visible, .label-item:focus-visible { outline-offset: -3px; }
+
+  @media (any-pointer: coarse) {
+    nav button, .sidebar-collapse, .label-item { min-height: 44px; }
+    nav { gap: 4px; }
+  }
+
+  @media (max-height: 480px) {
+    .sidebar { overflow-y: auto; }
+    .sidebar-navigation, .label-navigation { flex: none; max-height: none; overflow: visible; }
   }
 </style>

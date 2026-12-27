@@ -10,7 +10,7 @@
     id,
     side = 'top',
     floating = false,
-    hoverable = false,
+    hoverable = true,
     disabled = false,
     containEscape = false,
     class: className = ''
@@ -76,7 +76,7 @@
       visible = true;
       addTooltipListeners();
       void keepWithinViewport();
-    }, 250);
+    }, focused ? 0 : 400);
   }
 
   function addTooltipListeners() {
@@ -210,7 +210,7 @@
   {:else if children}
     <span>{@render children()}</span>
   {/if}
-  <span bind:this={tooltipElement} id={stableId} role="tooltip" hidden={!visible} style:top={floating ? `${floatingTop}px` : undefined} style:left={floating ? `${floatingLeft}px` : undefined} style:max-height={floating && floatingMaxHeight !== undefined ? `${floatingMaxHeight}px` : undefined} style:margin-left={horizontalShift ? `${horizontalShift}px` : undefined} class={cn('z-50 w-max max-w-[min(20rem,calc(100vw-1rem))] break-words rounded-[var(--radius-sm)] bg-[var(--fm-text)] px-2 py-1 text-[11px] leading-4 text-[var(--fm-text-inverse)] shadow-lg', hoverable ? 'pointer-events-auto overflow-y-auto border-transparent bg-clip-padding' : 'pointer-events-none', hoverable && hoverBorders[floating && floatingSide ? floatingSide : side], floating ? 'fixed' : `absolute ${positions[side]}`, !floating && !hoverable && margins[side])}>
+  <span bind:this={tooltipElement} id={stableId} role="tooltip" hidden={!visible} style:top={floating ? `${floatingTop}px` : undefined} style:left={floating ? `${floatingLeft}px` : undefined} style:max-height={floating && floatingMaxHeight !== undefined ? `${floatingMaxHeight}px` : undefined} style:margin-left={horizontalShift ? `${horizontalShift}px` : undefined} class={cn('z-50 w-max max-w-[min(20rem,calc(100vw-1rem))] break-words rounded-[var(--radius-sm)] bg-[var(--fm-text)] px-2 py-1 text-xs leading-4 text-[var(--fm-text-inverse)] shadow-lg', hoverable ? 'pointer-events-auto overflow-y-auto border-transparent bg-clip-padding' : 'pointer-events-none', hoverable && hoverBorders[floating && floatingSide ? floatingSide : side], floating ? 'fixed' : `absolute ${positions[side]}`, !floating && !hoverable && margins[side])}>
     {content}
   </span>
 </span>

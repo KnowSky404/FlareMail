@@ -129,7 +129,7 @@
         <label class="sr-only" for="mail-identity-filter">{t('mail.identityFilter')}</label>
         <select
           id="mail-identity-filter"
-          class="min-h-11 min-w-0 w-full rounded-full border border-[var(--fm-border)] bg-[var(--fm-surface)] px-3 text-xs text-[var(--fm-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)]/40"
+          class="min-h-11 min-w-0 w-full rounded-full border border-[var(--fm-border-strong)] bg-[var(--fm-surface)] px-3 text-xs text-[var(--fm-text)]"
           value={identityValue}
           onchange={(event) => changeIdentity(event.currentTarget.value)}
         >
@@ -164,5 +164,9 @@
     .wide-layout > div:first-child { flex: 1 1 220px; }
     .wide-layout .folder-search { display: flex; align-items: center; margin-top: 0; }
     .wide-layout select { width: 260px; }
+  }
+  @media (any-pointer: coarse) {
+    .folder-search select, .folder-search :global(button) { min-width: 44px; min-height: 44px; }
+    .wide-layout .folder-search { flex-wrap: wrap; }
   }
 </style>

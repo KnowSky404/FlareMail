@@ -51,9 +51,17 @@
     if (!isTopOverlay(overlayToken)) return;
     if (event.key === 'Escape' && dismissible) { event.preventDefault(); onClose?.(); return; }
     if (event.key !== 'Tab') return;
-    const elements = focusables(); if (!elements.length) return;
+    const elements = focusables();
+    if (!elements.length) {
+      event.preventDefault();
+      drawerElement?.focus();
+      return;
+    }
     const first = elements[0]; const last = elements[elements.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    if (document.activeElement === drawerElement || !drawerElement?.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    } else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   }
 
@@ -62,17 +70,26 @@
     restoreElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let focusTimer: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
-      focusTimer = setTimeout(() => focusables()[0]?.focus({ preventScroll: true }), 0);
+      focusTimer = setTimeout(() => {
+        if (isTopOverlay(overlayToken)) (focusables()[0] ?? drawerElement)?.focus({ preventScroll: true });
+      }, 0);
     });
-    const releaseOverlay = registerOverlay(overlayToken);
+    const releaseOverlay = registerOverlay(overlayToken, drawerElement);
     document.addEventListener('keydown', handleKeydown);
-    return () => { cancelAnimationFrame(frame); if (focusTimer !== undefined) clearTimeout(focusTimer); releaseOverlay(); document.removeEventListener('keydown', handleKeydown); restoreElement?.focus(); restoreElement = null; };
+    return () => {
+      cancelAnimationFrame(frame);
+      if (focusTimer !== undefined) clearTimeout(focusTimer);
+      releaseOverlay();
+      document.removeEventListener('keydown', handleKeydown);
+      restoreElement?.focus();
+      restoreElement = null;
+    };
   });
 </script>
 
 {#if open}
-  <div class="fixed inset-0 z-50 bg-[var(--fm-overlay)]" role="presentation" onclick={(event) => { if (closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
-    <div bind:this={drawerElement} class={cn('absolute inset-y-0 flex max-h-full flex-col border-[var(--fm-border)] bg-[var(--fm-surface)] shadow-[var(--fm-shadow-overlay)]', positions[side], widths[width], side === 'left' ? 'border-r' : 'border-l', className)} role="dialog" aria-modal="true" aria-labelledby={`${drawerId}-title`} aria-describedby={description ? `${drawerId}-description` : undefined}>
+  <div class="fixed inset-0 z-50 bg-[var(--fm-overlay)]" role="presentation" onclick={(event) => { if (isTopOverlay(overlayToken) && closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
+    <div bind:this={drawerElement} tabindex="-1" class={cn('fm-modal-panel absolute inset-y-0 flex max-h-full flex-col border-[var(--fm-border)] bg-[var(--fm-surface)] shadow-[var(--fm-shadow-overlay)]', positions[side], widths[width], side === 'left' ? 'border-r' : 'border-l', className)} role="dialog" aria-modal="true" aria-labelledby={`${drawerId}-title`} aria-describedby={description ? `${drawerId}-description` : undefined}>
       <header class="flex items-start justify-between gap-4 border-b border-[var(--fm-border)] px-5 py-4"><div><h2 id={`${drawerId}-title`} class="text-base font-semibold">{title}</h2>{#if description}<p id={`${drawerId}-description`} class="mt-1 text-sm text-[var(--fm-text-muted)]">{description}</p>{/if}</div>{#if dismissible}<button class={cn('fm-touch-target grid size-8 place-items-center rounded text-[var(--fm-text-muted)] hover:bg-[var(--fm-surface-hover)]', focusRing)} type="button" aria-label={t('common.close')} onclick={() => onClose?.()}><X class="size-4" aria-hidden="true" /></button>{/if}</header>
       {#if children}<div class="min-h-0 flex-1 overflow-y-auto p-5">{@render children()}</div>{/if}
       {#if footer}<footer class="flex items-center justify-end gap-2 border-t border-[var(--fm-border)] px-5 py-3">{@render footer()}</footer>{/if}

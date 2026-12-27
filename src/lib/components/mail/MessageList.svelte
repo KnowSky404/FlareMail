@@ -87,15 +87,19 @@
   let listElement = $state<HTMLElement | null>(null);
   const scrollPositions = new Map<string, number>();
   let previousViewKey: string | null = null;
+  function scrollport(element: HTMLElement) {
+    return getComputedStyle(element).overflowY === 'visible' ? element.parentElement ?? element : element;
+  }
+
   $effect.pre(() => {
     const key = viewKey;
     const element = listElement;
     untrack(() => {
       if (!element || key === previousViewKey) return;
-      if (previousViewKey !== null) scrollPositions.set(previousViewKey, element.scrollTop);
+      if (previousViewKey !== null) scrollPositions.set(previousViewKey, scrollport(element).scrollTop);
       previousViewKey = key;
       while (scrollPositions.size > 16) scrollPositions.delete(scrollPositions.keys().next().value!);
-      void tick().then(() => { if (previousViewKey === key && listElement) listElement.scrollTop = scrollPositions.get(key) ?? 0; });
+      void tick().then(() => { if (previousViewKey === key && listElement) scrollport(listElement).scrollTop = scrollPositions.get(key) ?? 0; });
     });
   });
 

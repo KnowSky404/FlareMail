@@ -4287,6 +4287,19 @@
     background: var(--fm-surface);
   }
 
+  /* Short windows need a single scrollport. The list must not shrink to zero
+     beneath the folder header, selection controls and categories. */
+  @media (max-height: 480px) {
+    .mail-list-panel {
+      overflow-y: auto;
+      scroll-padding-block: 4px;
+    }
+
+    .mail-list-panel > :global(*) { flex: none; }
+    .mail-list-panel > :global(.fm-list-scroll) { overflow: visible; }
+    .mail-list-panel:has(> :global(.fm-list-loading)) { overflow-anchor: none; }
+  }
+
   .bulk-toolbar {
     display: flex;
     min-width: 0;
@@ -4393,6 +4406,19 @@
     :global(.fm-app-shell[data-density='compact']) .list-layout :global(.mail-list-item-button) { min-height: 40px; }
   }
 
+  @media (max-width: 900px), (any-pointer: coarse) {
+    .bulk-select-control,
+    :global(.bulk-action-menu > button) {
+      width: 44px;
+      height: 44px;
+    }
+
+    .bulk-toolbar {
+      min-height: 50px;
+      padding-block: 0.25rem;
+    }
+  }
+
   @media (max-width: 900px) {
     .settings-main {
       height: 100%;
@@ -4404,17 +4430,6 @@
 
     .mail-splitter {
       display: none;
-    }
-
-    .bulk-select-control,
-    :global(.bulk-action-menu > button) {
-      width: 44px;
-      height: 44px;
-    }
-
-    .bulk-toolbar {
-      min-height: 50px;
-      padding-block: 0.25rem;
     }
 
     .mail-detail-panel,
