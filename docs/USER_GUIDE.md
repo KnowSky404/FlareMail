@@ -136,7 +136,11 @@ In clients supporting the optional simulation, check the exact sender, Reply-To,
 ## Delivery issues
 
 Use **Notifications** in the top bar to view delivery issues across all of your
-mail identities. View the affected message and acknowledge the issue when you
+mail identities. The panel opens with focus on **Close**. Once the list loads,
+choose **Refresh** to check for issues and update system status. Press Escape
+to close the panel and return focus to **Notifications**.
+
+View the affected message and acknowledge the issue when you
 have reviewed it. The message and its delivery status stay in Sent. The
 **History** view includes acknowledged and recovered issues. Use **Reopen
 issue** to bring back an acknowledged issue that still applies. In Sent, choose
