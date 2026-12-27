@@ -13,19 +13,18 @@
   import BrandMark from './BrandMark.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import LanguageSwitcher from './LanguageSwitcher.svelte';
-  import MailSearchBar from '$lib/components/mail/MailSearchBar.svelte';
+  import MailSearchBar, { type MailSearch } from '$lib/components/mail/MailSearchBar.svelte';
   import { useLocale } from '$lib/i18n/runtime.svelte';
 
   let {
     profile,
     notificationMenu,
     onCloseNotifications,
-    searchQuery = '',
+    mailSearch,
     density = 'comfortable',
     pending = false,
     onOpenAbout,
     onLogout,
-    onSearchQueryChange,
     onToggleDensity,
     splitWidth,
     maxWidth,
@@ -34,12 +33,11 @@
     profile: UserProfile;
     notificationMenu?: Snippet<[onOpenChange: (open: boolean) => void]>;
     onCloseNotifications: () => void;
-    searchQuery?: string;
+    mailSearch: MailSearch | null;
     density?: 'comfortable' | 'compact';
     pending?: boolean;
     onOpenAbout: (trigger: HTMLElement | null) => void;
     onLogout: () => void | Promise<void>;
-    onSearchQueryChange?: (query: string) => void;
     onToggleDensity?: () => void;
     splitWidth?: number;
     maxWidth: number;
@@ -116,11 +114,8 @@
   </div>
 
   <div class="topbar-search relative flex w-full min-w-0 items-center justify-center">
-    {#if showDesktopSearch}
-      <MailSearchBar id="mail-search-desktop" query={searchQuery} disabled={pending} onQueryChange={onSearchQueryChange} />
-      {#if !searchQuery}
-        <kbd aria-hidden="true">/</kbd>
-      {/if}
+    {#if showDesktopSearch && mailSearch}
+      {#key mailSearch.scope}<MailSearchBar id="mail-search-desktop" {mailSearch} disabled={pending} />{/key}
     {/if}
   </div>
 
@@ -234,35 +229,6 @@
     --brand-wordmark-size: 18px;
   }
 
-  .topbar-search :global(.mail-search-root) {
-    width: 100%;
-  }
-
-  .topbar-search kbd {
-    position: absolute;
-    right: 0.5rem;
-    display: inline-flex;
-    width: 22px;
-    height: 22px;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid var(--fm-border);
-    border-radius: var(--radius-sm);
-    color: var(--fm-text-muted);
-    background: transparent;
-    font: 12px/1 var(--font-sans);
-    pointer-events: none;
-  }
-
-  .topbar-search :global(input) {
-    height: 36px;
-    padding-right: 2.75rem;
-    border: 1px solid transparent;
-    border-radius: var(--radius-lg);
-    background: var(--fm-search-surface);
-  }
-
-  .topbar-search :global(input:focus) { background: var(--fm-surface); }
   .topbar :global(.fm-menu-trigger[aria-expanded="true"]) { background: var(--fm-primary-soft); color: var(--fm-primary); }
 
   :global(.topbar-icon-trigger) {

@@ -3,7 +3,7 @@
   import { ChevronDown, RefreshCw, PanelRight, Rows3 } from '@lucide/svelte';
   import { IconButton } from '$lib/components/ui';
   import MailFilterBar, { type MailFilter } from './MailFilterBar.svelte';
-  import MailSearchBar from './MailSearchBar.svelte';
+  import MailSearchBar, { type MailSearch } from './MailSearchBar.svelte';
   import type { MailboxIdentityFilter, MailboxSection, WorkspaceSnapshot } from '$lib/domain/mail';
   import { translateCount } from '$lib/i18n';
   import { useLocale } from '$lib/i18n/runtime.svelte';
@@ -19,7 +19,7 @@
     identityFilter = null,
     identityOptions = { domains: [], addresses: [] },
     loading = false,
-    onQueryChange,
+    mailSearch,
     onFilterChange,
     onIdentityFilterChange,
     onRefresh,
@@ -35,7 +35,7 @@
     identityFilter?: MailboxIdentityFilter | null;
     identityOptions?: WorkspaceSnapshot['mailIdentityOptions'];
     loading?: boolean;
-    onQueryChange?: (query: string) => void;
+    mailSearch: MailSearch | null;
     onFilterChange?: (filter: MailFilter) => void;
     onIdentityFilterChange?: (filter: MailboxIdentityFilter | null) => void;
     onRefresh?: () => void | Promise<void>;
@@ -124,9 +124,9 @@
 
   {#if activeSection !== 'profile'}
     <div class="folder-search flex flex-wrap items-center gap-x-2 gap-y-1">
-      {#if showMobileSearch}
+      {#if showMobileSearch && mailSearch}
         <div class="min-w-0 basis-full">
-          <MailSearchBar {query} onQueryChange={onQueryChange} />
+          {#key mailSearch.scope}<MailSearchBar {mailSearch} />{/key}
         </div>
       {/if}
       {#if activeSection !== 'trash' && identityOptions.domains.length > 0}

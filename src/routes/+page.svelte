@@ -605,6 +605,15 @@
   const listLoading = $derived(activeSection === 'trash'
     ? trashLoading && (!trashLoaded || !trashItems.length)
     : mailboxLoading || (pagingDisabled && !mailboxError));
+  // Trash and Settings do not accept q. Retire an unfinished native edit
+  // when the search scope changes, without remounting on each keystroke.
+  const mailSearch = $derived(activeSection === 'trash' || activeSection === 'profile' ? null : {
+    scope: JSON.stringify([activeSection, identityKey(mailIdentityFilter), activeLabelId, inboxCategory, mailFilter]),
+    query: searchQuery,
+    busy: Boolean(searchQuery.trim()) && (listLoading || listRefreshing),
+    onQueryChange: handleSearchQueryChange,
+    onCompositionChange: handleSearchComposition
+  });
   const listCountKnown = $derived(activeSection === 'trash'
     ? trashLoaded && (!trashError || trashItems.length > 0)
     : !pagingDisabled && sameIdentityScope(metricsIdentity, mailIdentityFilter));
@@ -638,7 +647,7 @@
       const navigate = () => { void mailboxController.navigate(section, query, filter, identity, label, category); };
       if (mailboxPages?.[section]?.query !== query && query.trim()) {
         mailboxController.cancel();
-        mailboxRefreshTimer = setTimeout(navigate, 250);
+        debounceSearch(navigate);
       } else navigate();
     });
   });
@@ -1653,7 +1662,29 @@
     navigate();
   }
 
+  let searchComposing = false;
+  let pausedSearch: (() => void) | undefined;
+
+  // A committed prefix can still be waiting when the IME opens. Defer only
+  // that navigation. A new query or scope discards it through the usual cleanup.
+  function debounceSearch(navigate: () => void) {
+    mailboxRefreshTimer = setTimeout(() => {
+      mailboxRefreshTimer = undefined;
+      if (searchComposing) pausedSearch = navigate;
+      else navigate();
+    }, 250);
+  }
+
+  function handleSearchComposition(active: boolean) {
+    searchComposing = active;
+    if (!active && pausedSearch) {
+      debounceSearch(pausedSearch);
+      pausedSearch = undefined;
+    }
+  }
+
   function clearMailboxRefreshTimer() {
+    pausedSearch = undefined;
     if (mailboxRefreshTimer !== undefined) {
       clearTimeout(mailboxRefreshTimer);
       mailboxRefreshTimer = undefined;
@@ -3739,11 +3770,10 @@
         {pending}
         notificationMenu={mobileTopbar ? undefined : notificationMenu}
         onCloseNotifications={() => notifications.setOpen(false)}
-        searchQuery={searchQuery}
+        {mailSearch}
         {density}
         onOpenAbout={openAbout}
         onLogout={handleLogout}
-        onSearchQueryChange={handleSearchQueryChange}
         onToggleDensity={toggleDensity}
       />
 
@@ -3933,7 +3963,7 @@
                     identityFilter={mailIdentityFilter}
                     identityOptions={mailIdentityOptions}
                     loading={activeSection === 'trash' ? trashLoading || trashRefreshing : mailboxLoading || mailboxRefreshing || mailboxLoadingMore}
-                    onQueryChange={handleSearchQueryChange}
+                    {mailSearch}
                     onFilterChange={handleFilterChange}
                     onIdentityFilterChange={handleIdentityFilterChange}
                     onRefresh={refreshWorkspace}

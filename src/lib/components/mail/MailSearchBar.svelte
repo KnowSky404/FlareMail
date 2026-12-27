@@ -1,34 +1,58 @@
+<script module lang="ts">
+  export type MailSearch = {
+    scope: string;
+    query: string;
+    busy: boolean;
+    onQueryChange: (query: string) => void;
+    onCompositionChange: (active: boolean) => void;
+  };
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Search, X } from '@lucide/svelte';
-  import { IconButton } from '$lib/components/ui';
+  import { CircleHelp, LoaderCircle, Search, X } from '@lucide/svelte';
+  import { Dialog, IconButton } from '$lib/components/ui';
+  import { buttonClass } from '$lib/components/ui/styles';
   import { useLocale } from '$lib/i18n/runtime.svelte';
   import { limitWorkspaceSearchQuery } from '$lib/client/workspace-url-controller';
 
-  let {
-    query = '',
-    placeholder,
-    disabled = false,
-    onQueryChange,
-    id = 'mail-search'
-  }: {
-    query?: string;
-    placeholder?: string;
+  let { mailSearch, disabled = false, id = 'mail-search' }: {
+    mailSearch: MailSearch;
     disabled?: boolean;
     id?: string;
-    onQueryChange?: (query: string) => void;
   } = $props();
 
-  let searchInput = $state<HTMLInputElement>();
   const { t } = useLocale();
+  const query = $derived(mailSearch.query);
+  let searchInput = $state<HTMLInputElement>();
+  let helpButton = $state<HTMLButtonElement>();
+  let helpOpen = $state(false);
+  let composing = $state(false);
+
+  // A parent update for the committed prefix can arrive in the same turn as
+  // compositionstart. The native editor owns both text and caret until commit.
+  $effect(() => {
+    if (!composing && searchInput && searchInput.value !== query) searchInput.value = query;
+  });
+
+  function setComposing(active: boolean) {
+    if (composing === active) return;
+    composing = active;
+    mailSearch.onCompositionChange(active);
+  }
 
   onMount(() => {
+    const { onCompositionChange } = mailSearch;
     const focusSearch = () => searchInput?.focus();
     window.addEventListener('flaremail:focus-search', focusSearch);
-    return () => window.removeEventListener('flaremail:focus-search', focusSearch);
+    return () => {
+      window.removeEventListener('flaremail:focus-search', focusSearch);
+      if (composing) onCompositionChange(false);
+    };
   });
 
   function changeSearch(input: HTMLInputElement) {
+    if (disabled || !input.isConnected) return;
     const raw = input.value;
     const normalized = limitWorkspaceSearchQuery(raw);
     if (normalized !== raw) {
@@ -40,46 +64,122 @@
         input.setSelectionRange(Math.max(0, start - leadingWhitespace), Math.max(0, end - leadingWhitespace));
       }
     }
-    onQueryChange?.(normalized);
+    mailSearch.onQueryChange(normalized);
   }
 
   function clearSearch() {
-    if (!disabled) searchInput?.focus({ preventScroll: true });
-    onQueryChange?.('');
+    if (disabled || composing) return;
+    searchInput?.focus({ preventScroll: true });
+    mailSearch.onQueryChange('');
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (composing || event.isComposing || event.keyCode === 229) {
+      event.stopPropagation();
+      return;
+    }
+    if (!query || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    clearSearch();
   }
 </script>
 
-<div class="mail-search-root relative min-w-0 flex-1">
-  <label class="sr-only" for={id}>{t('mail.search')}</label>
-  <Search class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[var(--fm-text-muted)]" aria-hidden="true" />
-  <input
-    bind:this={searchInput}
-    {id}
-    type="text"
-    role="searchbox"
-    inputmode="search"
-    value={query}
-    placeholder={placeholder ?? t('mail.searchPlaceholder')}
-    {disabled}
-    autocomplete="off"
-    enterkeyhint="search"
-    class="fm-field h-9 min-h-11 w-full pl-9 pr-10 text-sm min-[901px]:min-h-0"
-    aria-label={t('mail.search')}
-    aria-describedby={`${id}-hint`}
-    oninput={(event) => { if (!(event instanceof InputEvent && event.isComposing)) changeSearch(event.currentTarget); }}
-    oncompositionend={(event) => changeSearch(event.currentTarget)}
-  />
-  {#if query}
-    <IconButton
-      ariaLabel={t('mail.clearSearch')}
-      title={t('mail.clearSearch')}
-      size="sm"
-      containerClass="!absolute right-1 top-1/2 -translate-y-1/2"
-      class="fm-search-clear size-11 sm:size-7"
-      onclick={clearSearch}
-    >
-      <X class="size-4" aria-hidden="true" />
-    </IconButton>
-  {/if}
-  <span class="sr-only" id={`${id}-hint`}>{t('mail.searchSyntaxHint')}</span>
+<div class="mail-search-root flex min-w-0 flex-1 items-center gap-1">
+  <div class="relative min-w-0 flex-1">
+    <label class="sr-only" for={id}>{t('mail.search')}</label>
+    <span class="leading-icon pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fm-text-muted)]" aria-hidden="true">
+      {#if mailSearch.busy}
+        <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
+      {:else}
+        <Search class="size-4" />
+      {/if}
+    </span>
+    <input
+      bind:this={searchInput}
+      {id}
+      type="text"
+      role="searchbox"
+      inputmode="search"
+      placeholder={t('mail.search')}
+      {disabled}
+      autocomplete="off"
+      enterkeyhint="search"
+      spellcheck="false"
+      class="fm-field w-full pl-9 text-sm"
+      aria-describedby={`${id}-hint`}
+      aria-busy={mailSearch.busy}
+      onkeydown={handleKeydown}
+      oncompositionstart={() => setComposing(true)}
+      oninput={(event) => {
+        // Some IMEs emit an unflagged input before compositionend.
+        if (!composing && !(event instanceof InputEvent && event.isComposing)) changeSearch(event.currentTarget);
+      }}
+      oncompositionend={(event) => {
+        setComposing(false);
+        changeSearch(event.currentTarget);
+      }}
+    />
+    {#if query}
+      <IconButton
+        ariaLabel={t('mail.clearSearch')}
+        {disabled}
+        size="sm"
+        containerClass="!absolute right-0 top-1/2 -translate-y-1/2"
+        class="fm-search-clear size-8"
+        onclick={clearSearch}
+      >
+        <X class="size-4" aria-hidden="true" />
+      </IconButton>
+    {:else if id === 'mail-search-desktop'}
+      <kbd aria-hidden="true" class="pointer-events-none absolute right-2 top-1/2 inline-grid size-5 -translate-y-1/2 place-items-center rounded border border-[var(--fm-border-strong)] text-xs text-[var(--fm-text-muted)]">/</kbd>
+    {/if}
+    <span class="sr-only" id={`${id}-hint`}>{t('mail.searchHint')}</span>
+  </div>
+  <button
+    bind:this={helpButton}
+    type="button"
+    class={buttonClass('ghost', 'sm', 'search-help size-8 shrink-0 !px-0')}
+    aria-label={t('mail.searchHelp')}
+    aria-haspopup="dialog"
+    title={t('mail.searchHelp')}
+    onclick={() => helpOpen = true}
+  >
+    <CircleHelp class="size-4" aria-hidden="true" />
+  </button>
 </div>
+
+<Dialog class="!overflow-y-auto [&>div]:!flex-none [&>div]:!overflow-visible" open={helpOpen} title={t('mail.searchHelp')} size="sm" restoreFocusElement={helpButton} onClose={() => helpOpen = false}>
+  <div class="text-sm">
+    <p class="mb-3 text-[var(--fm-text-secondary)]">{t('mail.searchExamples')}</p>
+    <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 [overflow-wrap:anywhere]">
+      {#each [
+        [t('mail.from'), 'from:alex'],
+        [t('mail.to'), 'to:team'],
+        [t('mail.subject'), 'subject:"Q2 plan"'],
+        [t('shell.labels'), 'label:work'],
+        [t('mail.date'), 'date:2026-05-01'],
+        [t('mail.unread'), 'is:unread'],
+        [t('mail.attachments'), 'attachment:yes']
+      ] as [label, example]}
+        <dt>{label}</dt>
+        <dd><code>{example}</code></dd>
+      {/each}
+    </dl>
+  </div>
+</Dialog>
+
+<style>
+  input.fm-field {
+    height: 36px;
+    padding-right: 36px;
+    border-radius: var(--radius-lg);
+    background: var(--fm-search-surface);
+  }
+  input.fm-field:focus { border-color: var(--fm-focus); background: var(--fm-surface); }
+  .leading-icon:has(+ input:focus) { color: var(--fm-primary); }
+  input:focus ~ kbd { visibility: hidden; }
+  @media (max-width: 900px), (any-pointer: coarse) {
+    input.fm-field { min-height: 44px; padding-right: 48px; }
+  }
+</style>
