@@ -339,7 +339,9 @@ select {
 
 @media (max-height: 480px) {
   .fm-modal-panel { overflow-y: auto; }
-  .fm-modal-panel > * { flex: none; overflow: visible; }
+  /* The whole panel scrolls here. A capped child with visible overflow
+     would paint its recovery controls underneath the next form. */
+  .fm-modal-panel > * { flex: none; max-height: none; overflow: visible; }
 }
 
 body.fm-is-resizing,

@@ -165,7 +165,7 @@
     const target = event.target instanceof Element ? event.target : null;
     const dialog = target?.closest('[role="dialog"][aria-modal="true"]');
     hide();
-    if (target?.closest('[role="menu"]') || (dialog && !dialog.contains(triggerElement ?? null))) return;
+    if (triggerElement?.closest('[inert]') || target?.closest('[role="menu"]') || (dialog && !dialog.contains(triggerElement ?? null))) return;
     event.preventDefault();
     if (containEscape) event.stopPropagation();
   }

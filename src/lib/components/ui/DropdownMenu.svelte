@@ -44,6 +44,7 @@
   let menuElement = $state<HTMLDivElement>();
   let triggerElement = $state<HTMLButtonElement>();
   let internalOpen = $state(false);
+  let restoringFocus = $state(false);
   const isOpen = $derived(onOpenChange ? open : internalOpen);
   const contentId = $derived(`${id}-content`);
 
@@ -67,6 +68,9 @@
     const triggerModal = triggerElement?.closest<HTMLElement>(modalSelector) ?? null;
     setOpen(false);
     if (!restoreFocusOnClose) return;
+    // Returning from a menu is not a new request for icon guidance.
+    // Keep its tooltip dormant until the focus event has finished.
+    restoringFocus = true;
     requestAnimationFrame(() => {
       const activeModal = document.activeElement instanceof HTMLElement
         ? document.activeElement.closest<HTMLElement>(modalSelector)
@@ -75,8 +79,10 @@
         .some((modal) => !existingModals.has(modal));
       // A newly opened or currently focused different modal owns focus. An
       // existing dialog containing this menu is the valid restoration target.
-      if (openedModal || (activeModal && activeModal !== triggerModal)) return;
-      triggerElement?.focus({ preventScroll: true });
+      if (!openedModal && (!activeModal || activeModal === triggerModal)) {
+        triggerElement?.focus({ preventScroll: true });
+      }
+      restoringFocus = false;
     });
   }
 
@@ -209,7 +215,7 @@
 </script>
 
 <div bind:this={rootElement} class={cn('relative inline-block', className)}>
-  <Tooltip content={triggerTitle ?? triggerAriaLabel ?? ''} side="bottom" disabled={isOpen}>
+  <Tooltip content={triggerTitle ?? triggerAriaLabel ?? ''} side="bottom" disabled={isOpen || restoringFocus}>
     {#snippet trigger(tooltipId)}
       <button
         bind:this={triggerElement}
