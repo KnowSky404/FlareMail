@@ -1326,6 +1326,102 @@ objects. `GET /api/workspace/messages/:id/body` includes sent attachment
 summaries, and the owned attachment route forces safe download headers after a
 fresh integrity check.
 
+## Authenticated inline images v1
+
+This optional read-only interface is available on schema 52 with the
+[server-side proof key](../DEPLOY.md#deployment-variables). It accepts only
+a current authenticated Owner session. A successful document with
+`version:1` and a validated manifest advertises support for this message.
+Do not infer support from the Web HTML endpoint, any export version or a
+successful plain-text read. Keep plain text available on any failure.
+
+### Document
+
+After the user chooses the offline view, issue the following GET with the
+current cookie. Percent-encode the public message ID as one path component.
+
+```http
+GET /api/workspace/messages/email%3Amail-1/inline/v1?ownerUserId=owner&entityKind=inbound&folder=inbox&addressId=addr&domainId=domain&mode=document
+X-Inline-Recipient: owner@example.test
+```
+
+Use exactly the six query fields above and the exact envelope recipient of
+the selected managed identity. The public ID is `email:` plus 1–128 ASCII
+letters, digits, underscores or hyphens. The folder is `inbox` or `archive`
+for the corresponding current inbound state. Deleted, quarantined, unmapped
+and disabled records are unavailable. No signed Web URLs, raw MIME,
+display-header addresses, attachment ID, key, range, validators, alternate
+proofs or arbitrary parameters are accepted as selectors.
+
+Read the normal success envelope's `data`. The following is a shape example
+with non-working placeholders.
+
+```json
+{
+  "version":1, "ownerUserId":"owner", "entityKind":"inbound", "id":"email:mail-1",
+  "folder":"inbox", "status":"active", "archivedAt":null, "sentAt":"2026-08-20T00:00:00Z",
+  "addressId":"addr", "domainId":"domain", "envelopeRecipient":"owner@example.test",
+  "revision":"<64 lowercase hex>", "expiresAt":1800000000,
+  "html":"<p>Logo</p><span data-fm-slot=\"0\"></span>",
+  "slots":[{"index":0, "slotId":"<opaque>", "attachmentId":"attachment-1",
+    "contentType":"image/png", "size":68, "sha256":"<64 lowercase hex>"}]
+}
+```
+
+Verify all scope echoes, the current selection and the document revision
+before retaining anything in memory. Archive has a non-null archive timestamp.
+The sanitized HTML fragment contains no active hyperlinks, styles, image
+URLs or image bytes. Only the sanitizer can emit the empty
+`span[data-fm-slot]` markers. Match each once by its decimal ordinal in
+the same result, contiguous from zero. Reject duplicate or missing markers,
+IDs or unexpected attributes. Never use text, links or attributes as URLs.
+Ignore this result on any change of message, session, identity or folder.
+
+The server matches 1–8 distinct CID references in encounter order. It
+accepts ASCII letters, digits, dots, underscores, plus, @ and hyphen,
+case-insensitively, optionally in angle brackets. It checks at most 50
+candidate rows per message. Missing, ambiguous or unsupported mappings
+fail the document. Each selected row must be ready, private, inline, and
+have a matching R2 version, ETag, metadata, size and checksum. Only metadata
+is read from selected image objects at this step. A canonical body object
+may require a separate verified read. In-place HTML requires matching
+ingest markers and at most 65,532 bytes to exclude truncated projections.
+Canonical JSON is capped at 2 MiB. Sanitizer limits are 256 KiB input and
+output, 2,048 tags and depth 48.
+
+### One selected image
+
+Only after a user chooses a specific marker, repeat the same GET with
+`mode=image`, identical scope and `X-Inline-Recipient`, and add
+`X-Inline-Slot` containing exactly that slot's opaque `slotId`. Never
+place it in a URL, log or persistent cache. It requires the same live
+session, expires at `expiresAt` (Unix seconds, at most 300 seconds and
+never beyond the session) and binds the current managed identity, message,
+body, sanitized fragment, ordered mapping, object versions and index.
+The server rebuilds the current document and verifies the selected image
+before responding. Its final D1 and R2 observations cannot lock the two
+stores together. Even unrelated mail or identity changes may invalidate a slot.
+
+Require HTTP 200 with the exact media type, `Content-Length`, RFC 9530
+`Content-Digest: sha-256=:<base64>:`, strong `ETag` (quoted lowercase
+hex SHA-256), `X-Inline-Revision`, `X-Inline-Index`, `X-Inline-Width` and
+`X-Inline-Height`. Require the original revision, index, byte length and
+digest independently. Enforce a nonempty response of at most 2 MiB per
+image and 8 MiB for the whole manifest. The server checks a restricted
+static 8-bit noninterlaced PNG or baseline single-scan JPEG structure.
+This is not a full decoder. Independently inspect type, frame count, dimensions
+and decode with a memory bound. Reject more than 4,096 pixels on either side,
+more than 4,194,304 pixels, animation or decoding errors. Disable remote
+loads, redirects, scripting, navigation, persistence and automatic downloads.
+Drop bytes and decoded images on dismissal or any scope or expiry change.
+
+Both modes use private no-store responses. A 400 means invalid input,
+401 requires login, 409 means stale or unverifiable state, 415/422 indicates
+unsupported media or document, and 503 means unavailable. Older servers
+may return 404. Never automatically retry, reuse a stale slot or fall back
+to Web CID capabilities, raw HTML, generic attachments or remote URLs.
+See [acceptance scope](specs/native-inline.md).
+
 ## Single-file binary export v4
 
 Use this opt-in read only on schemas 47–52 with the current authenticated

@@ -40,6 +40,8 @@ export interface SafeHtmlSanitizerOptions {
   maxNodes?: number;
   maxDepth?: number;
   resolveCidImage?: CidImageResolver;
+  /** Inert reader only. Replace CID references with ordinal markers and strip links. */
+  inlineSlot?: (cid: string) => number;
   allowRemoteImages?: boolean;
   /** Display-only risk annotations are disabled for outbound provider HTML. */
   decorateLinks?: boolean;
@@ -310,6 +312,9 @@ function presentationAttributes(attributes: Attribute[], tag: string): string {
 
 export function sanitizeHtml(input: string, options: SafeHtmlSanitizerOptions = {}): SafeHtmlResult {
   const limits = { ...SAFE_HTML_DEFAULT_LIMITS, ...options };
+  if (options.inlineSlot) {
+    options = { ...options, preserveStyles: false, allowRemoteImages: false, resolveCidImage: undefined };
+  }
   const inputBytes = byteLength(input);
   if (inputBytes > limits.maxInputBytes) {
     throw new SafeHtmlError('HTML_INPUT_TOO_LARGE', 'HTML 正文超过大小限制。', { limit: limits.maxInputBytes, actual: inputBytes });
@@ -323,6 +328,10 @@ export function sanitizeHtml(input: string, options: SafeHtmlSanitizerOptions = 
   let hasBodyRoot = false;
   let rootHints = '';
   let linkNotices = '';
+  // Inert readers repeat sanitization for each explicit image request. Count
+  // only each appended segment there, avoiding a full prefix encode per tag.
+  let fragmentBytes = 0;
+  let plainBytes = 0;
   let stylesBytes = 0;
   let linkNoticeBytes = 0;
   let text = '';
@@ -348,7 +357,8 @@ export function sanitizeHtml(input: string, options: SafeHtmlSanitizerOptions = 
   };
   const append = (value: string) => {
     const next = html + value;
-    const actual = byteLength(next) + stylesBytes + linkNoticeBytes;
+    fragmentBytes = options.inlineSlot ? fragmentBytes + byteLength(value) : byteLength(next);
+    const actual = fragmentBytes + stylesBytes + linkNoticeBytes;
     if (actual > limits.maxOutputBytes) {
       throw new SafeHtmlError('HTML_OUTPUT_TOO_LARGE', '清洗后的 HTML 正文超过大小限制。', { limit: limits.maxOutputBytes, actual });
     }
@@ -358,7 +368,8 @@ export function sanitizeHtml(input: string, options: SafeHtmlSanitizerOptions = 
     if (!value) return '';
     const decoded = decodeEntities(value);
     const nextText = text + decoded;
-    const actual = byteLength(nextText);
+    plainBytes = options.inlineSlot ? plainBytes + byteLength(decoded) : byteLength(nextText);
+    const actual = plainBytes;
     if (actual > limits.maxOutputBytes) {
       throw new SafeHtmlError('HTML_TEXT_TOO_LARGE', 'HTML 纯文本回退内容超过大小限制。', { limit: limits.maxOutputBytes, actual });
     }
@@ -499,6 +510,15 @@ export function sanitizeHtml(input: string, options: SafeHtmlSanitizerOptions = 
       const source = firstAttribute(parsed.attributes, 'src');
       const alt = firstAttribute(parsed.attributes, 'alt') ?? '';
       const cid = source?.match(/^cid:(.+)$/iu)?.[1]?.trim();
+      if (cid && options.inlineSlot) {
+        const slot = options.inlineSlot(cid);
+        if (!Number.isSafeInteger(slot) || slot !== allowedCidImages) {
+          throw new SafeHtmlError('HTML_COMPLEXITY_LIMIT', '图片索引无效。');
+        }
+        append(`<span data-fm-slot="${slot}"></span>`);
+        allowedCidImages++;
+        continue;
+      }
       if (cid && options.resolveCidImage) {
         const mapped = safeMappedCidUrl(options.resolveCidImage(cid));
         if (mapped) {
@@ -529,6 +549,7 @@ export function sanitizeHtml(input: string, options: SafeHtmlSanitizerOptions = 
     }
 
     if (parsed.name === 'a') {
+      if (options.inlineSlot) continue;
       const href = firstAttribute(parsed.attributes, 'href');
       const safeHref = href ? safeExternalUrl(href) : null;
       if (!safeHref) {

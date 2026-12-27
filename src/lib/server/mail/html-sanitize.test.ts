@@ -114,3 +114,15 @@ describe('safe HTML sanitizer', () => {
     expect(SAFE_HTML_DEFAULT_LIMITS.maxInputBytes).toBe(256 * 1024);
   });
 });
+
+test('inert slots cannot be injected by sender markup or re-enable Web resources',()=>{
+  const input='<style>.x{color:red}</style><a href="https://a.test/">文字</a><span data-fm-slot="6"></span>'+
+    '<img src="/api/url"><img src="cid:logo"><img src="https://a.test/x"><script><img src="cid:evil"></script>';
+  const ids:string[]=[];
+  const {html}=sanitizeHtml(input,{ preserveStyles:true,allowRemoteImages:true,resolveCidImage:()=>'/api/url',
+    inlineSlot:cid=>ids.push(cid)-1 });
+  expect(ids).toEqual(['logo']);
+  expect(html).toBe('文字<span></span><span data-fm-slot="0"></span>');
+  expect(()=>sanitizeHtml('中<br>文',{inlineSlot:()=>0,maxOutputBytes:9})).toThrow(SafeHtmlError);
+  expect(sanitizeHtml('中<br>文',{inlineSlot:()=>0,maxOutputBytes:10}).html).toBe('中<br>文');
+});

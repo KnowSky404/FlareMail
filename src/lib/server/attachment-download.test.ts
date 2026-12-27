@@ -1,9 +1,11 @@
+import { GET as INLINE } from '../../routes/api/workspace/messages/[id]/inline/v1/+server';
+import { prepareBodyObject } from './body';
 import { GET as V4 } from '../../routes/api/workspace/messages/[id]/attachments/[attachmentId]/export/v4/+server';
 import { hashSessionToken } from './auth/token';
 import { GET as V3 } from '../../routes/api/workspace/messages/[id]/attachments/[attachmentId]/export/v3/+server';
 import { GET as DETAIL } from '../../routes/api/workspace/messages/[id]/detail/+server';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { sha256Hex } from '$lib/server/attachment-integrity';
 import { GET as EXPORT } from '../../routes/api/workspace/messages/[id]/attachments/[attachmentId]/export/+server';
@@ -91,7 +93,7 @@ const fixture = async () => {
     request: new Request(`https://mail.example.test/api/workspace/messages/${encodeURIComponent(id)}/${attachmentId ? 'attachments/' + attachmentId : 'raw'}?${query}`, { headers: { 'X-Request-ID': 'attachment-test' } }),
     url: new URL(`https://mail.example.test/api/workspace/messages/${encodeURIComponent(id)}/${attachmentId ? 'attachments/' + attachmentId : 'raw'}?${query}`)
   }) as never;
-  return { database, bucket, event };
+  return { database, bucket, event, env };
 };
 
 describe('inbound attachment download integrity', () => {
@@ -1077,6 +1079,281 @@ describe('single binary export v4', () => {
       const output = await download({ 'x-attachment-revision': file.exportRevision,'x-attachment-sha256': await sha256Hex(data) });
       expect(output.status).toBe(200);
       expect(new Uint8Array(await output.arrayBuffer())).toEqual(data);
+    }
+  });
+});
+
+describe('native inline v1',()=>{
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  const jpeg=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==','base64');
+  const html='<p data-fm-slot="1">中文😀 <a href="https://tracker.invalid/">link</a></p>'+
+    '<img src="CID:logo@test" onload="alert()"><img src="https://tracker.invalid/a"><img src="data:image/png,never">'+
+    '<img src="/api/workspace/?cid_signature=never"><script>secret</script><style>private</style>';
+  const query='ownerUserId=owner&entityKind=inbound&folder=inbox&addressId=addr&domainId=domain';
+  const token='local-fixture-session';
+  async function setup(bytes:Uint8Array=png,mime='image/png') {
+    const { database,env,event }=await fixture();
+    const key='inbound/2026-08-20/mail-1/attachments/attachment-1/pixel';
+    const digest=await sha256Hex(bytes);
+    database.exec(`INSERT INTO workspace_owner VALUES(1,'owner');
+      INSERT INTO workspace_schema_metadata VALUES('flaremail',52,'now');
+      INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+        VALUES ('domain','owner','example.test','zone','test'),('other','owner','other.test','other','test');
+      INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,receive_enabled,send_enabled,routing_state)
+        VALUES ('addr','owner','domain','owner@example.test','owner',1,1,'active'),
+          ('alias','owner','domain','alt@example.test','alt',1,1,'active'),
+          ('second','owner','other','owner@other.test','owner',1,1,'active');
+      INSERT INTO workspace_email_states(id,user_id,email_message_id) VALUES ('state','owner','mail-1')`);
+    database.query(`UPDATE email_messages SET dedupe_key='synthetic',idempotency_key='synthetic',html_body=?,
+      mail_domain_id='domain',mail_address_id='addr',recipient_status='managed'`).run(html);
+    database.query(`INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at)
+      VALUES('session','owner',?,'2999-01-01T00:00:00Z'),('next','owner',?,'2999-01-01T00:00:00Z')`)
+      .run(await hashSessionToken(token),await hashSessionToken('next'));
+    database.query(`UPDATE workspace_attachments SET filename='pixel',content_type=?,r2_key=?,size=?,sha256=?,
+      inline=1,content_id='<Logo@test>',disposition='inline',updated_at=created_at WHERE id='attachment-1'`)
+      .run(mime,key,bytes.length,digest);
+    const file=new Bucket();
+    file.objects.set(key,bytes);
+    file.checksums.set(key,Uint8Array.from(Buffer.from(digest,'hex')).buffer);
+    file.httpMetadata={contentType:mime};
+    file.customMetadata={attachmentId:'attachment-1',messageId:'mail-1',sha256:digest};
+    const objects=new Map([[key,file]]);
+    const reads:string[]=[],heads:string[]=[];
+    const runtime=Object.assign(env,{ SEARCH_PROOF_SIGNING_KEY:'12ab'.repeat(16),BUCKET:{
+      async head(k:string) {
+        heads.push(k);
+        const object=await objects.get(k)?.head(k);
+        return object ? {...object,etag:'synthetic-etag'} : null;
+      },
+      async get(k:string) {
+        reads.push(k);
+        const object=await objects.get(k)?.get(k);
+        return object ? {...object,etag:'synthetic-etag'} : null;
+      }
+    }});
+    function request(slot?:string,q=query,options:{user?:string|null;recipient?:string;headers?:Record<string,string>;next?:boolean}={}) {
+      const e=event(options.user===undefined?'owner':options.user,'',q+'&mode='+(slot?'image':'document'));
+      const {locals,request}=e as {locals:App.Locals;request:Request};
+      if (locals.workspaceSession) {
+        locals.workspaceSession.id=options.next?'next':'session';
+        locals.workspaceSessionToken=options.next?'next':token;
+      }
+      request.headers.set('x-inline-recipient',options.recipient??'owner@example.test');
+      if (slot) request.headers.set('x-inline-slot',slot);
+      for (const [k,v] of Object.entries(options.headers??{})) request.headers.set(k,v);
+      return INLINE(e);
+    }
+    const manifest=async (q=query) => {
+      const r=await request(undefined,q);
+      expect(r.status,await r.clone().text()).toBe(200);
+      return (await r.json() as {data:{html:string;revision:string;slots:{slotId:string;sha256:string}[]}}).data;
+    };
+    const slot=async () => (await manifest()).slots[0].slotId;
+    return {database,runtime,request,file,objects,key,reads,heads,manifest,digest,slot};
+  }
+
+  test('binds inert markers to one verified image with no navigation, writes or provider access',async()=>{
+    const { database,request,key,reads,heads,manifest,digest }=await setup();
+    const changed=()=>database.query('SELECT total_changes() AS n').get();
+    const before=changed();
+    const remote=spyOn(globalThis,'fetch').mockRejectedValue(new Error('unexpected network'));
+    try {
+      const doc=await manifest();
+      expect(doc.html).toBe('<p>中文😀 link</p><span data-fm-slot="0"></span>');
+      expect(JSON.stringify(doc)).not.toMatch(/tracker|cid_signature|Logo@test|inbound\/|synthetic|r2_key|token_hash|secret|data:image/iu);
+      expect(doc.slots).toMatchObject([{index:0,attachmentId:'attachment-1',contentType:'image/png',size:png.length,sha256:digest}]);
+      expect(heads).toEqual([key]);
+      expect(reads).toHaveLength(0);
+      const image=await request(doc.slots[0].slotId);
+      expect(image.status).toBe(200);
+      expect(image.headers.get('x-inline-revision')).toBe(doc.revision);
+      expect(image.headers.get('cache-control')).toBe('private, no-store');
+      expect(image.headers.has('access-control-allow-origin')).toBe(false);
+      expect(image.headers.get('content-digest')).toBe('sha-256=:'+Buffer.from(digest,'hex').toString('base64')+':');
+      expect(Buffer.from(await image.arrayBuffer())).toEqual(png);
+      expect(reads).toEqual([key]);
+      expect(changed()).toEqual(before);
+      expect(remote).not.toHaveBeenCalled();
+    } finally { remote.mockRestore(); }
+  });
+
+  test('requires fresh exact scope, active session, version and purpose-bound slot before touching storage',async()=>{
+    const { database,request,runtime,heads,reads,slot }=await setup();
+    const pin=await slot();
+    heads.length=0;
+    expect((await request(pin,query,{user:null})).status).toBe(401);
+    for (const wrong of ['&folder=inbox','&attachmentId=attachment-1','&cid_session=legacy','&url=https://example.test',
+      '&mode=image','&key=inbound','&raw=1']) expect((await request(pin,query+wrong)).status).toBe(400);
+    for (const header of ['range','if-range','if-none-match','origin','x-attachment-revision','x-inbox-revision']) {
+      expect((await request(pin,query,{headers:{[header]:'other'}})).status).toBe(400);
+    }
+    for (const scope of [query.replace('owner&','other&'),query.replace('=addr','=alias'),query.replace('=domain','=other'),
+      query.replace('inbox','archive'),query.replace('inbox','trash'),query.replace('inbound','message')]) {
+      expect((await request(pin,scope)).ok).toBe(false);
+    }
+    expect((await request(pin,query,{recipient:'alt@example.test'})).status).toBe(409);
+    expect((await request(pin,query,{next:true})).status).toBe(409);
+    for (const bad of ['cid_signature',pin.replace('.0.','.1.'),pin.slice(0,-2)+'!!',
+      pin.replace(/^(ci1\.)\d{10}/,'$1'+'1000000000'),pin.replace(/\.[0-9a-f]{64}\./,'.'+'0'.repeat(64)+'.')]) {
+      expect((await request(bad)).ok).toBe(false);
+    }
+    const clock=spyOn(Date,'now').mockReturnValue((Number(pin.split('.')[1])+1)*1000);
+    try { expect((await request(pin)).status).toBe(409); } finally { clock.mockRestore(); }
+    runtime.SEARCH_PROOF_SIGNING_KEY='34cd'.repeat(16);
+    expect((await request(pin)).status).toBe(409);
+    runtime.SEARCH_PROOF_SIGNING_KEY='';
+    expect((await request()).status).toBe(503);
+    runtime.SEARCH_PROOF_SIGNING_KEY='12ab'.repeat(16);
+    database.exec('UPDATE workspace_schema_metadata SET schema_version=51');
+    expect((await request()).ok).toBe(false);
+    expect([heads,reads]).toEqual([[],[]]);
+  });
+
+  test('rejects stale recipients, same-time changes, invalid ownership and ineligible ancestors before R2',async()=>{
+    for (const sql of [
+      "UPDATE workspace_owner SET user_id='other'","UPDATE workspace_sessions SET revoked_at='now'",
+      "UPDATE workspace_sessions SET expires_at='2020-01-01T00:00:00Z'",
+      "UPDATE mail_domains SET enabled=0;UPDATE mail_domains SET enabled=1",
+      "UPDATE mail_addresses SET receive_enabled=0","UPDATE mail_addresses SET lifecycle_status='disabled'",
+      "UPDATE email_messages SET owner_user_id='other'","UPDATE email_messages SET recipient_status='legacy-unmapped'",
+      "UPDATE email_messages SET mail_address_id='alias',\"to\"='alt@example.test'",
+      "UPDATE email_messages SET mail_address_id='second',mail_domain_id='other',\"to\"='owner@other.test'",
+      "UPDATE email_messages SET html_body='other'","UPDATE email_messages SET idempotency_key=NULL",
+      "UPDATE workspace_email_states SET archived_at='now';UPDATE workspace_email_states SET archived_at=NULL",
+      "UPDATE workspace_email_states SET deleted_at='now'","UPDATE workspace_email_states SET quarantined_at='now'",
+      "UPDATE workspace_attachments SET filename='other' WHERE id='attachment-1'",
+      "UPDATE workspace_attachments SET content_id='other@test' WHERE id='attachment-1'",
+      "UPDATE workspace_attachments SET user_id='other' WHERE id='attachment-1'",
+      "UPDATE workspace_attachments SET relation_type='message' WHERE id='attachment-1'",
+      "DELETE FROM workspace_search_documents WHERE entity_kind='inbound'"
+    ]) {
+      const {database,slot,request,heads,reads}=await setup();
+      const pin=await slot();
+      heads.length=0;
+      database.exec(sql);
+      expect((await request(pin)).status,sql).toBe(409);
+      expect([heads,reads]).toEqual([[],[]]);
+    }
+  });
+
+  test('never reads missing, ambiguous, foreign, non-inline, shared, unsupported or over-budget assets',async()=>{
+    for (const sql of [
+      "UPDATE workspace_attachments SET content_id='logo@TEST' WHERE id='attachment-2'",
+      "UPDATE email_messages SET html_body=html_body||'<img src=\"cid:logo@test\">'",
+      "UPDATE email_messages SET html_body='<img src=\"cid:unknown\">'",
+      "UPDATE workspace_attachments SET content_id=NULL",
+      "UPDATE workspace_attachments SET state='delete_pending'",
+      "UPDATE workspace_attachments SET inline=0,disposition='attachment'",
+      "UPDATE workspace_attachments SET delete_after='tomorrow'",
+      "UPDATE workspace_attachments SET user_id='other'",
+      "UPDATE workspace_attachments SET size=2097153","UPDATE workspace_attachments SET sha256=NULL",
+      "UPDATE workspace_attachments SET content_type='image/svg+xml'",
+      "UPDATE workspace_attachments SET r2_key='inbound/2026-08-20/foreign/attachments/attachment-1/pixel' WHERE id='attachment-1'",
+      `INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key)
+        SELECT 'foreign','other','elsewhere','else',r2_key FROM workspace_attachments WHERE id='attachment-1'`
+    ]) {
+      const {database,request,heads,reads}=await setup();
+      database.exec(sql);
+      expect((await request()).ok,sql).toBe(false);
+      expect([heads,reads]).toEqual([[],[]]);
+    }
+  });
+
+  test('checks slot and byte limits before HEAD, maps by occurrence, and reads only the selected object',async()=>{
+    const {database,objects,heads,reads,request,manifest,digest}=await setup();
+    let source=html;
+    for(let i=2;i<=9;i++){
+      const id='f-'+i,key='inbound/2026-08-20/mail-1/attachments/'+id+'/p';
+      const f=new Bucket();
+      f.objects.set(key,png);
+      f.httpMetadata={contentType:'image/png'};
+      f.customMetadata={messageId:'mail-1',attachmentId:id,sha256:digest};
+      f.checksums.set(key,Uint8Array.from(Buffer.from(digest,'hex')).buffer);
+      objects.set(key,f);
+      database.query(`INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,inline,
+        content_id,r2_key,sha256,disposition,updated_at) VALUES(?,'owner','mail-1','p','image/png',?,1,?,?,?,'inline','now')`)
+        .run(id,png.length,id,key,digest);
+      source='<img src="cid:'+id+'">'+source;
+      database.query('UPDATE email_messages SET html_body=?').run(source);
+      if (i===8) {
+        const result=await manifest();
+        expect(result.slots).toHaveLength(8);
+        expect(result.slots[0]).toMatchObject({attachmentId:'f-8'});
+        expect((await request(result.slots[0].slotId)).status).toBe(200);
+        expect(reads).toEqual([key]);
+        heads.length=reads.length=0;
+      }
+    }
+    expect((await request()).status).toBe(422);
+    database.query('UPDATE email_messages SET html_body=?').run(source.replace('<img src="cid:f-9">',''));
+    database.exec('UPDATE workspace_attachments SET size=2097152');
+    expect((await request()).status).toBe(422);
+    expect([heads,reads]).toEqual([[],[]]);
+  });
+
+  test('revalidates D1 and R2 before and after image bytes, with no partial success',async()=>{
+    for(const phase of ['head','stream','version','owner','length','hash','checksum','type','missing','abort']){
+      const {database,file,key,request,slot,reads}=await setup();
+      const pin=await slot();
+      const archive=()=>database.exec("UPDATE workspace_email_states SET archived_at='2026-08-20T00:00:00Z'");
+      if(phase==='head') file.duringHead=archive;
+      if(phase==='stream') file.duringStream=archive;
+      if(phase==='version') file.duringStream=()=>{file.version='v2';};
+      if(phase==='owner') file.customMetadata!.messageId='foreign';
+      if(phase==='length') file.reportedSizes.set(key,png.length-1);
+      if(phase==='hash') file.objects.set(key,new Uint8Array(png.length));
+      if(phase==='checksum') file.checksums.clear();
+      if(phase==='type') file.httpMetadata!.contentType='image/jpeg';
+      if(phase==='missing') file.objects.delete(key);
+      if(phase==='abort') file.overrideStream=()=>new ReadableStream({start(c){c.error(new Error('synthetic'));}});
+      const result=await request(pin);
+      expect(result.ok,phase).toBe(false);
+      expect(result.headers.get('content-type')).toContain('application/json');
+      expect(result.headers.has('content-digest')).toBe(false);
+      if(!['stream','version','hash','abort'].includes(phase)) expect(reads).toHaveLength(0);
+    }
+  });
+
+  test('reads the bounded canonical body, pins its version and never falls back to projected HTML',async()=>{
+    const {database,objects,request,reads,key,slot}=await setup();
+    const o=(await prepareBodyObject('email_message','mail-1','body',html,{force:true}))!;
+    database.query(`INSERT INTO mail_body_objects(id,owner_user_id,entity_type,entity_id,r2_key,size_bytes,sha256,
+      text_bytes,html_bytes,created_at,updated_at) VALUES(?,'owner','email_message','mail-1',?,?,?,?,?,'now','now')`)
+      .run(o.id,o.key,o.sizeBytes,o.sha256,o.textBytes,o.htmlBytes);
+    database.query("UPDATE email_messages SET body_object_id=?,html_body='<p>wrong</p>'").run(o.id);
+    const body=new Bucket();
+    body.objects.set(o.key,o.bytes);
+    body.customMetadata={bodyId:o.id,bodyVersion:'1',sizeBytes:String(o.sizeBytes),sha256:o.sha256};
+    body.httpMetadata={contentType:'application/json; charset=utf-8'};
+    objects.set(o.key,body);
+    const pin=await slot();
+    expect(reads).toEqual([o.key]);
+    expect((await request(pin)).status).toBe(200);
+    expect(reads).toEqual([o.key,o.key,key]);
+    reads.length=0;
+    body.version='replacement';
+    expect((await request(pin)).status).toBe(409);
+    expect(reads).toEqual([o.key]);
+    body.duringStream=()=>database.exec('UPDATE email_messages SET body_object_id=NULL');
+    expect((await request()).status).toBe(409);
+    expect(reads).not.toContain(key);
+    database.query("UPDATE email_messages SET body_object_id=?").run(o.id);
+    body.objects.set(o.key,new Uint8Array(o.sizeBytes));
+    expect((await request()).status).toBe(409);
+  });
+
+  test('validates a static JPEG and rejects mismatched, truncated, excessive and trailing raster content',async()=>{
+    const valid=await setup(jpeg,'image/jpeg');
+    expect((await valid.request(await valid.slot())).status).toBe(200);
+    const huge=Buffer.from(jpeg);
+    huge.writeUInt16BE(8192,huge.indexOf(Buffer.from([255,192]))+5);
+    for(const bytes of [huge,jpeg.subarray(0,-1),Buffer.concat([jpeg,png]),png]) {
+      const {request,slot}=await setup(bytes,'image/jpeg');
+      expect((await request(await slot())).status).toBe(415);
+    }
+    for(const bytes of [jpeg,png.subarray(0,-1),Buffer.concat([png,jpeg]),Buffer.from('<svg/>')]) {
+      const {request,slot}=await setup(bytes);
+      expect((await request(await slot())).status).toBe(415);
     }
   });
 });
