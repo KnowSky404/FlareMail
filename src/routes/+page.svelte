@@ -24,7 +24,7 @@
   import Dialog from '$lib/components/ui/Dialog.svelte';
   import ReaderDialog from '$lib/components/ui/ReaderDialog.svelte';
   import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
-  import { activeOverlay, dismissOverlayError, setOverlayFeedback, showOverlayError } from '$lib/components/ui/overlay';
+  import { activeOverlay, dismissOverlayError, overlays, setOverlayFeedback, showOverlayError } from '$lib/components/ui/overlay';
   import ToastRegion from '$lib/components/ui/ToastRegion.svelte';
   import AuthExpiredNotice from '$lib/components/mail/AuthExpiredNotice.svelte';
   import { Banner, Button, Checkbox, DropdownMenu, IconButton, Select, Skeleton, TextField } from '$lib/components/ui';
@@ -3507,12 +3507,25 @@
     if (isClientAuthExpired()) enterAuthExpired('worker-session');
     else if (authenticated) authSessionSync.publish({ type: 'authenticated' });
 
+    // A prefix belongs to its current keyboard context, even if the next
+    // layer opens and closes entirely by pointer.
+    let shortcutPanel: HTMLElement | undefined;
+    const stopShortcutPanel = activeOverlay.subscribe((overlay) => {
+      if (shortcutPanel !== overlay?.panel) shortcuts.reset();
+      shortcutPanel = overlay?.panel;
+    });
+
     const handleShortcut = (event: KeyboardEvent) => {
       if (!authenticated || composeOpen || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       const dialog = target?.closest('[role="dialog"][aria-modal="true"]');
+      // During initial focus or a disabled submit, key events can target BODY.
+      // Only a focused foreground reader may use workspace actions.
+      const readerFocused = shortcutPanel?.hasAttribute('data-reader-dialog') &&
+        dialog === shortcutPanel && shortcutPanel.contains(document.activeElement);
       if (aboutOpen || target?.closest('#delivery-notifications-content') ||
-          (dialog && (!dialog.hasAttribute('data-reader-dialog') || event.key === 'Escape'))) {
+          ((shortcutPanel || dialog) && (!readerFocused || event.key === 'Escape'))) {
+        shortcuts.reset();
         // Firefox's unmodified "/" quick-find would take focus from the dialog.
         if (event.key === '/' && !isEditableShortcutTarget(event.target) && !event.ctrlKey && !event.metaKey && !event.altKey) event.preventDefault();
         return;
@@ -3578,6 +3591,7 @@
       draftOpenRequest.cancel();
       labelRequest.cancel();
       cancelLabelActions();
+      stopShortcutPanel();
       shortcuts.dispose();
       toastController.reset();
     };
@@ -3596,16 +3610,23 @@
 {/snippet}
 
 {#snippet overlayFeedback(token: object)}
-  {#if $activeOverlay?.token === token}
-    {#if authExpired}
+  {@const overlay = $overlays.find((entry) => entry.token === token)}
+  {#if authExpired}
+    {#if $activeOverlay?.token === token}
       <div use:revealFeedback class="max-h-[45dvh] shrink-0 overflow-y-auto pb-3">{@render sessionNotice()}</div>
-    {:else if $activeOverlay.error}
-      {#key $activeOverlay.error}
-        <div use:revealFeedback class="max-h-[40dvh] shrink-0 overflow-y-auto p-3 [overflow-wrap:anywhere]">
-          <Banner variant="danger" dismissible onDismiss={() => dismissOverlayError(token)}>{$activeOverlay.error.message}</Banner>
-        </div>
-      {/key}
     {/if}
+  {:else if overlay?.errors.length}
+    <!-- Keep parent alerts mounted in the inert panel through nested dialogs. -->
+    <div class="grid max-h-[40dvh] shrink-0 grid-cols-1 gap-2 overflow-y-auto p-3 [overflow-wrap:anywhere]">
+      {#if overlay.omitted}
+        <p class="text-xs text-[var(--fm-text-secondary)]" role="status">{t('common.earlierErrors', { count: overlay.omitted })}</p>
+      {/if}
+      {#each overlay.errors as error (error)}
+        <div use:revealFeedback>
+          <Banner variant="danger" dismissible dismissLabel={t('common.closeNotification')} onDismiss={() => dismissOverlayError(token, error)}>{error.message}</Banner>
+        </div>
+      {/each}
+    </div>
   {/if}
 {/snippet}
 
