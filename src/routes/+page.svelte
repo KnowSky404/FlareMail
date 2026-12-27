@@ -69,7 +69,7 @@
     type WorkspaceSection
   } from '$lib/client/mailbox-controller';
   import { LatestRequest } from '$lib/client/latest-request';
-  import { MessageFlagsController, ReadActivationController } from '$lib/client/message-flags-controller';
+  import { MessageFlagsController, ReadActivationController, takeReaderReturn } from '$lib/client/message-flags-controller';
   import { projectMailboxSelection } from '$lib/client/mailbox-selection';
   import {
     createSession,
@@ -212,6 +212,8 @@
     workspaceSync?.publish(change);
   });
   const readActivation = new ReadActivationController();
+  let readActivationRevision = $state(0);
+  let readDocumentVisible = $state(false);
   let mailboxPages = $state.raw<Partial<Record<MailboxSection, MailboxPage>> | null>(null);
   let mailboxPageNumber = $state(1);
   let trashPageNumber = $state(1);
@@ -576,6 +578,12 @@
     recordWorkspaceHistory?.();
     const visibleUrl = new URL(window.location.href);
     const visibleState = readWorkspaceUrl(visibleUrl);
+    // Only a user-followed full link is another explicit opening. Shallow
+    // system URL reconciliation and browser history restoration are not.
+    if (navigation.type === 'link' && authenticated && !authExpired) {
+      const resuming = navigation.from?.route.id === '/messages/[id]' && navigation.from.params?.id === visibleState.messageId;
+      armLinkedRead(visibleState, resuming);
+    }
     if (visibleState.section === 'profile' && visibleState.managementView === 'settings' && (visibleUrl.hash.startsWith('#settings-') || visibleUrl.searchParams.has('tab') && visibleUrl.searchParams.get('tab') !== visibleState.settingsTab)) {
       queueMicrotask(() => {
         if (window.location.href !== visibleUrl.href) return;
@@ -608,6 +616,24 @@
   const urlLabelId = $derived(urlState.labelId);
   const mailboxViewScope = $derived(JSON.stringify([activeSection, inboxCategory, urlQuery.trim(),
     mailFilter, identityKey(mailIdentityFilter), activeLabelId]));
+  const readUrlScope = (state: WorkspaceUrlState) => JSON.stringify([state.section, state.category,
+    state.query.trim(), state.filter, identityKey(state.identityFilter), state.labelId]);
+  const readScope = (state: WorkspaceUrlState, number: number) => JSON.stringify([readUrlScope(state), number]);
+
+  function armLinkedRead(state: WorkspaceUrlState, resume = false) {
+    if (!state.messageId || state.section === 'profile' || state.section === 'trash' ||
+        parseMailSearchQuery(state.query).filters.is.includes('trash')) return;
+    readActivation.open({ id: state.messageId, generation: workspaceAuthGeneration, scope: readScope(state, 1), link: true });
+    if (resume) readActivation.suppress(state.messageId);
+    readActivationRevision++;
+  }
+
+  function armMessageRead(message: MailMessage) {
+    if (!authenticated || authExpired || readingTrash || pagingDisabled || isTurningCurrentPage() || activeSection === 'profile') return;
+    readActivation.open({ id: message.id, source: message.source, folder: message.folder,
+      generation: workspaceAuthGeneration, scope: readScope(urlState, mailboxPageNumber) });
+    readActivationRevision++;
+  }
   const isTurningCurrentPage = () => turningPageScope === mailboxViewScope;
   const displayedMailboxPage = $derived(activeSection === 'profile' || activeSection === 'trash' ? undefined : mailboxPages?.[activeSection]);
   // Only the validated query on the displayed page determines the state of
@@ -1263,10 +1289,10 @@
     mailboxPageNumber = 1;
     mailboxController.reset();
     flagController.reset();
-    readActivation.reset();
     metricsRequest.cancel();
     metricsCache.clear();
     if (options?.resetUserScoped) {
+      readActivation.reset();
       notifications.reset();
       cancelManualDeliveryRefresh();
       if (authenticated && !authExpired) notifications.start();
@@ -1467,6 +1493,9 @@
     replaceHistory = false
   ) {
     const next = buildWorkspaceUrl(currentWorkspaceUrl, updates);
+    const nextState = readWorkspaceUrl(next);
+    if (readUrlScope(nextState) !== readUrlScope(urlState) ||
+        (urlMessageId && urlMessageId !== nextState.messageId)) readActivation.reset();
     browserWorkspaceUrl = next.href;
     await goto(next, { state: page.state, shallow: true, replace: replaceHistory });
     recordWorkspaceHistory?.();
@@ -1899,6 +1928,7 @@
 
   async function handleRowArchive(message: MailMessage) {
     if (pending || message.folder !== 'inbox') return;
+    readActivation.suppress(message.id);
     const authGeneration = workspaceAuthGeneration;
     pending = true;
     try {
@@ -2148,6 +2178,9 @@
     }
 
     if (!authenticated || authExpired) return;
+    // A cross-tab message mutation invalidates a pending automatic read of
+    // that record, including while its tab is still hidden.
+    if (event.id) readActivation.suppress(event.id);
     if (event.type === 'delivery-attention-changed') {
       notifications.invalidate();
       refreshAttentionReader(event.id);
@@ -2226,6 +2259,7 @@
       const retained = deepLinkedMessage;
       if (retained && selectable(retained.id)) clearRetainedMessage(retained.id);
       if (openMessage && deepLinkedMessage?.id !== openMessage.id && !selectable(openMessage.id)) {
+        if (previousInbox?.messages.some(message => message.id === openMessage.id)) readActivation.suppress(openMessage.id);
         selectedMessageId = openMessage.id;
         deepLinkedMessage = openMessage;
         void refreshDeepLinkedMessage(openMessage);
@@ -2281,6 +2315,9 @@
         selectedMessageIds = [];
         bulkThreadScope = 'selected';
         return;
+      }
+      if (action === 'archive' || action === 'unarchive' || action === 'trash' || action === 'unread') {
+        if (selectedMessageId && validSelectedIds.includes(selectedMessageId)) readActivation.suppress(selectedMessageId);
       }
       const selectedThreadKeys = selected.map((message) => message.threadKey).filter((key): key is string => Boolean(key));
       const mixedView = activeSection === 'starred' || activeSection === 'label';
@@ -3021,20 +3058,49 @@
     }
   });
 
-  async function patchMessage(message: MailMessage, patch: MessagePatch, nextBanner?: string) {
+  async function patchMessage(message: MailMessage, patch: MessagePatch, nextBanner?: string, canSend?: () => boolean) {
     const identity = mailIdentityFilter;
-    const updated = await flagController.update(message, patch, () => updateMessageFlags(message.id, patch, identity));
+    const updated = await flagController.update(message, patch, () => updateMessageFlags(message.id, patch, identity), canSend);
     if (updated && nextBanner) notify(nextBanner, 'success');
   }
 
+  function currentReadContext() {
+    const message = selectedMessage;
+    const linked = Boolean(message && deepLinkedMessage?.id === message.id && urlMessageId === message.id);
+    return {
+      generation: workspaceAuthGeneration,
+      scope: readScope(urlState, mailboxPageNumber),
+      selectedId: selectedMessageId,
+      urlId: urlMessageId,
+      message,
+      eligible: Boolean(authenticated && !authExpired && !readingTrash && activeSection !== 'profile' &&
+        !parseMailSearchQuery(urlQuery).filters.is.includes('trash') && mailboxViewScope === readUrlScope(urlState) &&
+        !isTurningCurrentPage() && (!pagingDisabled || linked) && message && messageMatchesIdentity(message) &&
+        deepLinkedRefreshError !== message.id),
+      foreground: readDocumentVisible && messageReaderVisible && !composeOpen && !navigationOpen && !aboutOpen &&
+        !notifications.open && (!$activeOverlay || readerOpen && $activeOverlay.panel.hasAttribute('data-reader-dialog'))
+    };
+  }
+
+  async function sendAutomaticRead(claim: NonNullable<ReturnType<typeof readActivation.observe>>) {
+    // Do not optimistically mark a message while an unrelated flag write is
+    // pending: the opening or its effective scope may change before it settles.
+    while (flagController.busy) {
+      await flagController.flush();
+      if (!readActivation.isCurrent(claim, currentReadContext())) return;
+    }
+    const context = currentReadContext();
+    if (!readActivation.isCurrent(claim, context) || !context.message || context.message.read) return;
+    await patchMessage(context.message, { read: true }, undefined,
+      () => readActivation.isCurrent(claim, currentReadContext()));
+  }
+
   $effect(() => {
-    const visible = authenticated && !authExpired && activeSection !== 'trash' && activeSection !== 'profile' && messageReaderVisible;
-    const message = visible ? selectedMessage : null;
+    void readActivationRevision;
+    const context = currentReadContext();
     untrack(() => {
-      if (readActivation.activate(message) && message) {
-        if (!selectedMessageId) selectedMessageId = message.id;
-        void patchMessage(message, { read: true });
-      }
+      const claim = readActivation.observe(context);
+      if (claim) void sendAutomaticRead(claim);
     });
   });
 
@@ -3072,6 +3138,7 @@
     selectedMessageId = message.id;
     mobileDetailOpen = true;
     updateWorkspaceUrl({ messageId: message.id });
+    armMessageRead(message);
 
     if (message.source === 'inbound') {
       await loadInboundDetail(message);
@@ -3083,6 +3150,7 @@
   }
 
   async function closeMobileDetail() {
+    readActivation.reset();
     readerOpen = false;
     mobileDetailOpen = false;
     selectedMessageId = null;
@@ -3187,8 +3255,11 @@
 
   function openReader() {
     if (!selectedMessage) return;
+    const message = selectedMessage;
+    selectedMessageId = message.id;
     toastController.dismissPassive();
     readerOpen = true;
+    armMessageRead(message);
   }
 
   async function closeReader() {
@@ -3210,6 +3281,7 @@
       return;
     }
 
+    readActivation.suppress(message.id);
     await patchMessage(
       message,
       { read: !message.read },
@@ -3218,6 +3290,7 @@
   }
 
   async function handleDeleteMessage(message: MailMessage) {
+    readActivation.suppress(message.id);
     pending = true;
 
     try {
@@ -3751,7 +3824,22 @@
     };
     window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
     if (isClientAuthExpired()) enterAuthExpired('worker-session');
-    else if (authenticated) authSessionSync.publish({ type: 'authenticated' });
+    else {
+      // An authenticated initial document load with an explicit message URL
+      // is an opening, even when its detail is not on the current list page.
+      if (serverWorkspace) {
+        const visible = new URL(window.location.href);
+        const state = readWorkspaceUrl(visible);
+        const returning = takeReaderReturn(visible.href, serverWorkspace.profile.email, state.messageId);
+        const visit = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+        const resume = returning !== 'none' || visit?.type === 'reload' || visit?.type === 'back_forward';
+        if (resume || !visit || visit.name === visible.href) armLinkedRead(state, resume);
+      }
+      if (authenticated) authSessionSync.publish({ type: 'authenticated' });
+    }
+    const syncReadVisibility = () => { readDocumentVisible = document.visibilityState === 'visible'; };
+    syncReadVisibility();
+    document.addEventListener('visibilitychange', syncReadVisibility);
 
     // A prefix belongs to its current keyboard context, even if the next
     // layer opens and closes entirely by pointer.
@@ -3844,6 +3932,8 @@
     window.addEventListener(LOCALE_CHANGE_EVENT, handleLocaleChange);
     return () => {
       recordWorkspaceHistory = null;
+      readActivation.reset();
+      document.removeEventListener('visibilitychange', syncReadVisibility);
       window.removeEventListener('focus', refreshOnFocus);
       notifications.reset();
       cancelManualDeliveryRefresh();

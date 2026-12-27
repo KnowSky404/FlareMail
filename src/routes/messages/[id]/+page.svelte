@@ -2,9 +2,11 @@
   import { formatApiError } from '$lib/client/api-error';
   import { LatestRequest } from '$lib/client/latest-request';
   import { onMount, untrack } from 'svelte';
-  import { MessageFlagsController, ReadActivationController } from '$lib/client/message-flags-controller';
+  import { goto } from '$app/navigation';
+  import { activeOverlay } from '$lib/components/ui/overlay';
+  import { MessageFlagsController, ReadActivationController, beginReaderReturn } from '$lib/client/message-flags-controller';
   import type { PageData } from './$types';
-  import type { DeliveryAttentionAction, DeliveryDetail, InboundMessageDetail, MailAttachmentSummary, MailMessage } from '$lib/domain/mail';
+  import { parseMailSearchQuery, type DeliveryAttentionAction, type DeliveryDetail, type InboundMessageDetail, type MailAttachmentSummary, type MailMessage } from '$lib/domain/mail';
   import MessageDetail from '$lib/components/mail/MessageDetail.svelte';
   import AuthExpiredNotice from '$lib/components/mail/AuthExpiredNotice.svelte';
   import LanguageSwitcher from '$lib/components/shell/LanguageSwitcher.svelte';
@@ -67,6 +69,9 @@
   let refreshRevision = 0;
   let refreshPending = false;
   const readActivation = new ReadActivationController();
+  let readActivationRevision = $state(0);
+  let readDocumentVisible = $state(false);
+  let readGeneration = 0;
   let authRecoveryPromise: Promise<boolean> | null = null;
   let pending = $derived(authExpired || inboundDetailPending || workspaceBodyPending || deliveryDetailPending || deliveryReplayPending || mutationPending);
 
@@ -74,7 +79,7 @@
     formatApiError(value, t, fallback);
 
   const flagController = new MessageFlagsController({
-    onPatch: (_id, patch) => { flagRevision++; messageOverride = { ...message, ...patch }; },
+    onPatch: (id, patch) => { if (id === message.id && id === data.message.id) { flagRevision++; messageOverride = { ...message, ...patch }; } },
     onConfirmed: (result) => sync?.publish({ type: 'message-updated', id: result.message.id }),
     onError: (error) => { mutationError = errorMessage(error, t('mail.flagUpdateError')); },
     onSettled: () => {
@@ -86,15 +91,45 @@
     }
   });
 
-  async function updateFlags(patch: { read?: boolean; starred?: boolean }) {
+  async function updateFlags(patch: { read?: boolean; starred?: boolean }, canSend?: () => boolean) {
+    const current = message;
+    if (!canSend && patch.read !== undefined) readActivation.suppress(current.id);
     mutationPending = true;
     mutationError = '';
-    await flagController.update(message, patch, () => updateMessageFlags(message.id, patch));
+    await flagController.update(current, patch, () => updateMessageFlags(current.id, patch), canSend);
+  }
+
+  const readerScope = () => JSON.stringify([data.profile.email, data.message.id, data.message.source, data.message.folder, data.backHref]);
+  function currentReadContext() {
+    const scope = readWorkspaceUrl(new URL(data.backHref, 'http://localhost'));
+    return {
+      generation: readGeneration,
+      scope: readerScope(),
+      selectedId: data.message.id,
+      message: message.id === data.message.id ? message : null,
+      eligible: mounted && !authExpired && scope.section !== 'trash' &&
+        !parseMailSearchQuery(scope.query).filters.is.includes('trash'),
+      foreground: readDocumentVisible && !$activeOverlay
+    };
+  }
+
+  async function sendAutomaticRead(claim: NonNullable<ReturnType<typeof readActivation.observe>>) {
+    while (flagController.busy) {
+      await flagController.flush();
+      if (!readActivation.isCurrent(claim, currentReadContext())) return;
+    }
+    const context = currentReadContext();
+    if (!readActivation.isCurrent(claim, context) || !context.message || context.message.read) return;
+    await updateFlags({ read: true }, () => readActivation.isCurrent(claim, currentReadContext()));
   }
 
   $effect(() => {
-    const visibleMessage = mounted && !authExpired ? message : null;
-    untrack(() => { if (readActivation.activate(visibleMessage)) void updateFlags({ read: true }); });
+    void readActivationRevision;
+    const context = currentReadContext();
+    untrack(() => {
+      const claim = readActivation.observe(context);
+      if (claim) void sendAutomaticRead(claim);
+    });
   });
 
   let sync: ReturnType<typeof createWorkspaceSync> | null = null;
@@ -133,6 +168,7 @@
   function enterAuthExpired(source: AuthExpirySource) {
     if (authExpired) return;
     authExpired = true;
+    readGeneration++;
     refreshRevision++;
     refreshPending = false;
     statusRefreshError = false;
@@ -288,7 +324,7 @@
     if (!changed.summaries.some((item) => item.id === current.id && item.inboxCategoryOverride === category)) throw new Error('Category changed');
   }
 
-  function returnToWorkspace(action?: 'reply' | 'forward') {
+  async function returnToWorkspace(action?: 'reply' | 'forward') {
     const target = new URL(data.backHref, window.location.origin);
     if (action) {
       if (target.searchParams.get('folder') === 'settings' && target.searchParams.get('tab') === 'blocked') {
@@ -300,7 +336,8 @@
       }
       target.searchParams.set('compose', action);
     }
-    window.location.assign(`${target.pathname}${target.search}`);
+    const finish = beginReaderReturn({ href: target.href, account: data.profile.email, id: data.message.id });
+    try { await goto(target); } finally { finish(); }
   }
 
   onMount(() => {
@@ -321,7 +358,18 @@
     };
     window.addEventListener('focus', refreshDeliveryOnFocus);
     if (isClientAuthExpired()) enterAuthExpired('worker-session');
-    else authSessionSync.publish({ type: 'authenticated' });
+    else {
+      authSessionSync.publish({ type: 'authenticated' });
+      // This server-validated standalone document is an explicit opening.
+      readActivation.open({ id: data.message.id, source: data.message.source, folder: data.message.folder,
+        generation: readGeneration, scope: readerScope() });
+      const visit = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      if (visit?.type === 'reload' || visit?.type === 'back_forward') readActivation.suppress(data.message.id);
+      readActivationRevision++;
+    }
+    const syncReadVisibility = () => { readDocumentVisible = document.visibilityState === 'visible'; };
+    syncReadVisibility();
+    document.addEventListener('visibilitychange', syncReadVisibility);
 
     sync = createWorkspaceSync((event) => {
       if (event.type === 'session-ended') {
@@ -335,6 +383,7 @@
       if (event.type === 'mail-identity-options-changed' || event.type === 'blocked-senders-changed') return;
       const unscopedDeliveryRefresh = event.type === 'mailbox-refresh' && event.delivery && !event.id && message.folder === 'sent';
       if ((event.id === message.id || unscopedDeliveryRefresh) && !authExpired) {
+        if (event.id) readActivation.suppress(event.id);
         void refreshMessageFromWorkspace();
         if (event.delivery) void reloadDeliveryDetail();
       }
@@ -384,6 +433,7 @@
       activeController = null;
       window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
       window.removeEventListener('focus', refreshDeliveryOnFocus);
+      document.removeEventListener('visibilitychange', syncReadVisibility);
       sync?.close();
       sync = null;
       authSessionSync?.close();
@@ -399,7 +449,11 @@
 <div class="min-h-screen bg-[var(--fm-canvas)] text-[var(--fm-text)]">
   <div class="mx-auto flex min-h-screen w-full max-w-[96rem] flex-col px-3 py-3 sm:px-6 sm:py-6">
     <header class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--fm-border)] pb-3">
-      <a class="inline-flex min-h-11 items-center rounded-[var(--radius-md)] px-3 text-sm font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" href={data.backHref}>
+      <a class="inline-flex min-h-11 items-center rounded-[var(--radius-md)] px-3 text-sm font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" href={data.backHref} onclick={(event) => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          void returnToWorkspace();
+        }}>
         {t('reader.returnWorkspace')}
       </a>
       <span class="sr-only">{t('reader.currentAccount', { email: data.profile.email })}</span>
