@@ -447,8 +447,8 @@
 </svelte:head>
 
 <div class="min-h-screen bg-[var(--fm-canvas)] text-[var(--fm-text)]">
-  <div class="mx-auto flex min-h-screen w-full max-w-[96rem] flex-col px-3 py-3 sm:px-6 sm:py-6">
-    <header class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--fm-border)] pb-3">
+  <div class="standalone mx-auto flex min-h-screen w-full max-w-[96rem] flex-col sm:px-6">
+    <header class="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--fm-border)] px-2">
       <a class="inline-flex min-h-11 items-center rounded-[var(--radius-md)] px-3 text-sm font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" href={data.backHref} onclick={(event) => {
           if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
@@ -457,10 +457,7 @@
         {t('reader.returnWorkspace')}
       </a>
       <span class="sr-only">{t('reader.currentAccount', { email: data.profile.email })}</span>
-      <div class="flex items-center gap-2">
-        <LanguageSwitcher />
-        <span class="text-xs text-[var(--fm-text-muted)]">{t('reader.standalone')}</span>
-      </div>
+      <LanguageSwitcher />
     </header>
 
     {#if authExpired}
@@ -472,7 +469,7 @@
       />
     {/if}
 
-    <main class="fm-reader-body min-h-0 flex-1 overflow-hidden pt-3 sm:pt-6">
+    <main class="fm-reader-body min-h-0 flex-1">
       {#if mutationError}
         <p class="mb-3 rounded-[var(--radius-md)] border border-[var(--fm-danger)]/35 bg-[var(--fm-danger-soft)] px-3 py-2 text-xs text-[var(--fm-danger)]" role="alert">{mutationError}</p>
       {/if}
@@ -480,6 +477,7 @@
         <p class="mb-3 rounded-[var(--radius-md)] border border-[var(--fm-danger)]/35 bg-[var(--fm-danger-soft)] px-3 py-2 text-xs text-[var(--fm-danger)]" role="alert">{t('notify.deliveryReplayFailed')}</p>
       {/if}
       <MessageDetail
+        sectionTitle={t('reader.standalone')}
         onApplyAiCategory={applyAiCategory}
         {message}
         {inboundDetail}
@@ -507,3 +505,12 @@
     </main>
   </div>
 </div>
+
+<style>
+  .standalone > header { --control-default: 44px; }
+  .standalone > header a { min-width: 0; flex: 0 1 auto; }
+  .standalone > header :global(select) { max-width: 44vw; }
+  @media (min-height: 481px) {
+    .standalone { height: 100dvh; min-height: 0; }
+  }
+</style>

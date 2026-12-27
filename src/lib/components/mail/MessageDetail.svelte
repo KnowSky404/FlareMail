@@ -2,8 +2,8 @@
   import { getDeliveryRetryEligibility } from '$lib/domain/mail';
   import type { DeliveryAttentionAction, DeliveryDetail, InboundMessageDetail, MailAttachmentSummary, MailMessage, MessageBodyView } from '$lib/domain/mail';
   import { activeOverlay } from '$lib/components/ui/overlay';
-  import { Avatar, Button, EmptyState } from '$lib/components/ui';
-  import { Forward, Reply, ReplyAll } from '@lucide/svelte';
+  import { Avatar, Button, EmptyState, IconButton } from '$lib/components/ui';
+  import { Forward, Mail, Reply, ReplyAll } from '@lucide/svelte';
   import AttachmentList from './AttachmentList.svelte';
   import DeliveryTimeline from './DeliveryTimeline.svelte';
   import MessageBody from './MessageBody.svelte';
@@ -181,9 +181,6 @@
     {sectionTitle}
     {onBack}
     {onEditDraft}
-    onForward={message?.quarantinedAt ? undefined : onForward}
-    onReply={message?.quarantinedAt ? undefined : onReply}
-    onReplyAll={message?.quarantinedAt ? undefined : onReplyAll}
     {onToggleStar}
     {onManageLabels}
     {onToggleRead}
@@ -218,7 +215,7 @@
 
   {#if message}
     <div hidden={readerBlocked} inert={readerBlocked} class="fm-detail-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-      <article class="message-content mx-auto min-w-0 w-full max-w-none px-4 py-4 sm:px-6 sm:py-5 lg:px-8" aria-label={t('mail.bodyDetail')}>
+      <article class="message-content mx-auto min-w-0 w-full" aria-label={t('mail.bodyDetail')}>
         {#if inboundDetailError || deliveryDetailError || workspaceBodyError}
           <div class="mb-5 grid gap-2" aria-live="polite">
             {#if inboundDetailError}<p class="rounded-[var(--radius-md)] border border-[var(--fm-danger)]/35 bg-[var(--fm-danger-soft)] px-3 py-2 text-xs text-[var(--fm-danger)]" role="alert">{t('mail.bodyLoadError', { error: inboundDetailError })}</p>{/if}
@@ -275,15 +272,20 @@
             </ol>
           </section>
         {/if}
-        {#if !trashMode && !message.quarantinedAt && message.folder !== 'drafts' && (onReply || onReplyAll || onForward)}
-          <nav class="message-reply-actions" aria-label={t('mail.actions')}>
-            {#if onReply}<Button variant="outline" class="rounded-full px-5" disabled={pending} onclick={() => message && onReply?.(message)}><Reply class="size-4" aria-hidden="true" />{t('mail.reply')}</Button>{/if}
-            {#if onReplyAll}<Button variant="outline" class="rounded-full px-5" disabled={pending} onclick={() => message && onReplyAll?.(message)}><ReplyAll class="size-4" aria-hidden="true" />{t('mail.replyAll')}</Button>{/if}
-            {#if onForward}<Button variant="outline" class="rounded-full px-5" disabled={pending} onclick={() => message && onForward?.(message)}><Forward class="size-4" aria-hidden="true" />{t('mail.forward')}</Button>{/if}
-          </nav>
-        {/if}
         {/if}
       </article>
+      {#if !readerBlocked && !trashMode && !message.quarantinedAt && message.folder !== 'drafts' && (onReply || onReplyAll || onForward)}
+        <nav class="message-reply-actions" aria-label={t('mail.actions')}>
+          {#if onReply}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReply?.(message)}><Reply class="size-4" aria-hidden="true" />{t('mail.reply')}</Button>{/if}
+          {#if onReplyAll}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReplyAll?.(message)}><ReplyAll class="size-4" aria-hidden="true" />{t('mail.replyAll')}</Button>{/if}
+          {#if onForward}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onForward?.(message)}><Forward class="size-4" aria-hidden="true" />{t('mail.forward')}</Button>{/if}
+          {#if onToggleRead}
+            <IconButton ariaLabel={message.read ? t('mail.markUnread') : t('mail.markRead')} size="sm" containerClass="sm:!hidden" onclick={() => message && onToggleRead?.(message)} disabled={pending}>
+              <Mail class="size-4" aria-hidden="true" />
+            </IconButton>
+          {/if}
+        </nav>
+      {/if}
     </div>
   {:else}
     <div class="min-h-0 flex-1 overflow-y-auto">
@@ -293,12 +295,54 @@
 </div>
 
 <style>
-  .message-reply-actions { display: none; }
-  @media (min-width: 640px) {
-    .message-reply-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 32px; }
+  .fm-detail-shell {
+    container: reader / inline-size;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
-  @media (min-width: 901px) {
-    .message-content { padding: 24px 24px 32px; }
+  .fm-detail-shell > :global(*) { --reader-gutter: 32px; }
+  @container reader (max-width: 767px) {
+    .fm-detail-shell > :global(*) { --reader-gutter: 24px; }
+  }
+  @container reader (max-width: 640px) {
+    .fm-detail-shell > :global(*) { --reader-gutter: 16px; }
+  }
+
+  .message-content { padding: 12px var(--reader-gutter) 24px; }
+  .message-content:has(> :global(.ai-panel.compact:first-child)) { padding-top: 4px; }
+
+  .message-reply-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 0 var(--reader-gutter) 24px;
+  }
+  .message-reply-actions :global(.reply-command) { padding-inline: 16px; }
+  @container reader (max-width: 639px) {
+    .fm-detail-scroll:not([hidden]) { display: flex; flex-direction: column; scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+    .message-content { flex: none; }
+    .message-reply-actions {
+      position: sticky;
+      bottom: 0;
+      margin-top: auto;
+      gap: 4px;
+      padding: 8px var(--reader-gutter) calc(8px + env(safe-area-inset-bottom));
+      background: var(--fm-surface);
+      border-top: 1px solid var(--fm-border);
+    }
+    .message-reply-actions :global(.reply-command) {
+      min-height: 44px;
+      flex: 1 1 auto;
+      gap: 4px;
+      padding-inline: 4px;
+      background: transparent;
+      color: var(--fm-primary);
+      border: none;
+    }
+    .message-reply-actions :global(.reply-command:hover:not(:disabled)) { background: var(--fm-primary-soft); }
+  }
+  @container reader (max-width: 359px) {
+    .message-reply-actions :global(.reply-command) { flex-direction: column; gap: 0; font-size: 0.8125rem; }
   }
   .fm-reader-body :global(.message-html-frame) {
     min-height: clamp(22rem, 72dvh, 64rem);
@@ -306,21 +350,14 @@
 
   .fm-detail-scroll {
     min-width: 0;
+    min-height: 9rem;
     overflow-x: clip;
   }
 
   /* Let the header and actions scroll away when they fill the reading pane. */
   @media (max-height: 480px) {
-    .fm-detail-shell {
-      overflow-y: auto;
-      overscroll-behavior: contain;
-    }
-
     .fm-detail-shell > :global(*) { flex: none; }
-    .fm-detail-scroll { overflow-y: visible; }
-  }
-
-  .fm-reader-body :global(.message-plain-body) {
-    font-size: 1rem;
+    .fm-detail-scroll { overflow-y: visible; min-height: 0; }
+    .message-reply-actions { position: static; }
   }
 </style>

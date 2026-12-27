@@ -32,7 +32,7 @@
       loading="lazy"
     ></iframe>
   {:else if body}
-    <div class="message-plain-body whitespace-pre-wrap break-words text-[15px] leading-[1.8] text-[var(--fm-text)]">{body}</div>
+    <div class="message-plain-body whitespace-pre-wrap break-words text-[var(--fm-text)]">{body}</div>
   {:else}
     <p class="py-8 text-sm text-[var(--fm-text-muted)]">{emptyLabel ?? t('mail.noBody')}</p>
   {/if}
@@ -40,5 +40,10 @@
 
 <style>
   .message-html-frame { display: block; height: clamp(22rem, 72dvh, 64rem); }
-  .message-plain-body { max-width: 86ch; overflow-wrap: anywhere; }
+  .message-plain-body {
+    max-width: min(72ch, 38em);
+    font-size: 1rem;
+    line-height: 1.625;
+    overflow-wrap: anywhere;
+  }
 </style>
