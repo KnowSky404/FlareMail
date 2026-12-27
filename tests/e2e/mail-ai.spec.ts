@@ -1203,3 +1203,129 @@ test('reader translation waits for consent and keeps the original readable @ci-c
   await expect(translated).toBeHidden();
   expect(targets).toEqual(['ja', 'en']);
 });
+
+test('AI cache invalidation removes the previous suggestion until an explicit status check succeeds', async ({ page }) => {
+  const calls: string[] = [];
+  const release = Promise.withResolvers<void>();
+  await login(page);
+  await page.route('**/api/workspace/mailbox/categories', (route) => {
+    calls.push(route.request().method() + ' categories');
+    return route.abort();
+  });
+  await page.route(`**${path}*`, async (route) => {
+    calls.push(route.request().method());
+    if (calls.length === 2) {
+      await release.promise;
+      await route.fulfill({ status: 409, json: { ok: false, error: { code: 'AI_CACHE_INVALID', message: 'private-cache-detail' } } });
+      return;
+    }
+    const first = calls.length === 1;
+    await route.fulfill({ json: { ok: true, data: { status: 'ready', refreshing: first, analysis: {
+      summary: first ? '旧版内容摘要' : '重新核实的摘要', keyPoints: [], actionItems: [], dates: [], language: 'zh-CN',
+      suggestion: { category: 'updates', confidence: 0.92, reason: first ? '旧版建议理由' : '新建议理由' }
+    } } } });
+  });
+  await page.goto('/?folder=inbox&message=e2e-inbox-message', { waitUntil: 'domcontentloaded' });
+  const panel = page.getByRole('region', { name: title });
+  const toggle = panel.getByRole('button', { name: title, exact: true });
+  const category = panel.getByRole('tab', { name: '分类建议' });
+  const refresh = panel.getByRole('button', { name: '刷新分析状态' });
+  const regenerate = panel.getByRole('button', { name: '同意重新生成' });
+  const apply = panel.getByRole('button', { name: '确认应用此分类' });
+  await expect(panel.getByText('旧版内容摘要')).toBeVisible();
+  await panel.getByRole('tab', { name: '摘要' }).press('ArrowRight');
+  await expect(apply).toBeEnabled();
+  await expect(regenerate).toBeDisabled();
+  await refresh.press('Enter');
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(category).toBeFocused();
+  release.resolve();
+  await expect(panel.getByRole('alert')).toContainText('AI_CACHE_INVALID');
+  await expect(panel).not.toContainText(/旧版内容摘要|旧版建议理由|private-cache-detail|确认应用此分类/u);
+  await expect(category).toHaveCount(0);
+  await expect(toggle).toBeFocused();
+  await expect(regenerate).toBeDisabled();
+  await expect(panel.getByRole('tab', { name: '翻译' })).toBeVisible();
+  await toggle.press('Enter');
+  await toggle.press('Enter');
+  expect(calls).toEqual(['GET', 'GET']);
+  await refresh.press('Enter');
+  await expect(panel.getByText('重新核实的摘要')).toBeVisible();
+  await expect(regenerate).toBeEnabled();
+  await category.click();
+  await expect(panel.getByText('新建议理由')).toBeVisible();
+  await expect(apply).toBeEnabled();
+  expect(calls).toEqual(['GET', 'GET', 'GET']);
+  await assertNoHorizontalOverflow(page);
+});
+
+test('AI cache invalidation on first read allows cancellation without generation', async ({ page }) => {
+  const calls: string[] = [];
+  await login(page);
+  await page.route(`**${path}*`, async (route) => {
+    calls.push(route.request().method());
+    await route.fulfill({ status: 409, json: { ok: false, error: { code: 'AI_CACHE_INVALID', message: 'private-cache-detail' } } });
+  });
+  await page.goto('/messages/e2e-inbox-message?folder=inbox', { waitUntil: 'domcontentloaded' });
+  const panel = page.getByRole('region', { name: title });
+  await expect(panel.getByRole('alert')).toContainText('上次分析已失效');
+  const action = panel.getByRole('button', { name: '同意重新生成' });
+  await action.press('Enter');
+  const consent = page.getByRole('dialog', { name: '关于 AI 分析' });
+  await expect(consent).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(consent).toBeHidden();
+  await expect(action).toBeFocused();
+  expect(calls).toEqual(['GET']);
+});
+
+test('AI cache status errors label the previous result and preserve focus outside the panel', async ({ page }) => {
+  await login(page);
+  await page.evaluate(() => {
+    localStorage.setItem('flaremail-locale', 'en');
+    localStorage.setItem('flaremail-theme', 'dark');
+    document.cookie = 'flaremail-locale=en; Path=/';
+  });
+  const calls: string[] = [];
+  const release = Promise.withResolvers<void>();
+  await page.route(`**${path}*`, async (route) => {
+    calls.push(route.request().method());
+    if (calls.length === 1) {
+      await route.fulfill({ json: { ok: true, data: { status: 'ready', refreshing: true, analysis: {
+        summary: 'Previous summary', keyPoints: [], actionItems: [], dates: [], language: 'en', suggestion: null
+      } } } });
+      return;
+    }
+    const [status, code] = [[429, 'AI_RATE_LIMITED'], [503, 'AI_PROVIDER_UNAVAILABLE'],
+      [409, 'AI_AUTHORIZATION_CHANGED'], [409, 'AI_CACHE_INVALID']][calls.length - 2];
+    if (code === 'AI_CACHE_INVALID') await release.promise;
+    await route.fulfill({ status: Number(status), json: { ok: false, error: { code, message: 'private-provider-detail' } } });
+  });
+  await page.goto('/?folder=inbox&message=e2e-inbox-message', { waitUntil: 'domcontentloaded' });
+  const panel = page.getByRole('region', { name: 'Mail AI' });
+  const refresh = panel.getByRole('button', { name: 'Refresh analysis status' });
+  const regenerate = panel.getByRole('button', { name: 'Agree and regenerate' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  for (const code of ['AI_RATE_LIMITED', 'AI_PROVIDER_UNAVAILABLE', 'AI_AUTHORIZATION_CHANGED']) {
+    await refresh.press('Enter');
+    await expect(panel.getByRole('alert')).toContainText(code);
+    await expect(panel.getByRole('alert')).toContainText('Showing the previous analysis');
+    await expect(panel.getByText('Previous summary')).toBeVisible();
+    await expect(panel).not.toContainText('private-provider-detail');
+    await expect(regenerate).toBeDisabled();
+  }
+  await panel.getByRole('tab', { name: 'Category suggestion' }).click();
+  await refresh.press('Enter');
+  await expect(panel.getByRole('button', { name: 'Mail AI', exact: true })).toBeFocused();
+  const reply = page.locator('.message-reply-actions').getByRole('button', { name: 'Reply', exact: true });
+  await reply.focus();
+  release.resolve();
+  await expect(panel.getByRole('alert')).toContainText('AI_CACHE_INVALID');
+  await expect(reply).toBeFocused();
+  await expect(panel).not.toContainText(/Previous summary|private-provider-detail/u);
+  await expect(regenerate).toBeDisabled();
+  expect(calls).toEqual(['GET', 'GET', 'GET', 'GET', 'GET']);
+  await assertNoHorizontalOverflow(page);
+});
