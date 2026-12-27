@@ -812,6 +812,23 @@
   $effect(() => {
     if (bulkSelectInput) bulkSelectInput.indeterminate = bulkSomeSelected;
   });
+  function revealBulkMenuItem(event: FocusEvent) {
+    // A short window can fit only part of the keyboard-navigable menu.
+    if (event.target instanceof HTMLElement && event.target.matches('[role="menuitem"]')) {
+      event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+
+  const bulkExpanded = $derived(bulkSelectedVisibleCount > 0);
+  $effect(() => {
+    // The newly expanded tools can displace a focused checkbox below the list.
+    if (!bulkExpanded) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLInputElement && focused.matches('.row-select input:checked')) {
+      focused.closest('.row-select')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+
   const selectedThread = $derived.by(() => {
     if (activeSection === 'drafts' || activeSection === 'trash' || activeSection === 'profile' || activeSection === 'starred' || activeSection === 'label') {
       return null;
@@ -3907,42 +3924,30 @@
                     </div>
                   {/if}
                   {#if activeSection !== 'drafts' && activeSection !== 'trash'}
-                    <div class="bulk-toolbar" role="group" aria-label={t('mail.bulkActions')}>
-                      <label class="bulk-select-control fm-touch-target" title={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}>
-                        <input
-                          bind:this={bulkSelectInput}
-                          type="checkbox"
-                          checked={bulkAllSelected}
-                          aria-label={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}
-                          aria-checked={bulkSomeSelected ? 'mixed' : bulkAllSelected ? 'true' : 'false'}
-                          disabled={bulkSelectableIds.length === 0 || mailboxLoading || Boolean(mailboxError)}
-                          onchange={selectAllVisible}
-                        />
-                      </label>
-                      <span class="bulk-context">
-                        {bulkSelectedVisibleCount > 0
-                          ? translateCount(i18n.locale, 'mail.selectedCount', bulkSelectedVisibleCount)
-                          : t('mail.selectPage')}
-                      </span>
-                      {#if bulkSelectedVisibleCount > 0}
-                        <div class="bulk-actions">
-                          {#if activeSection === 'inbox'}
-                            <DropdownMenu id="inbox-category-actions" align="end" showChevron={false} triggerAriaLabel={t('mail.category.move')} triggerTitle={t('mail.category.move')} class="bulk-action-menu">
-                              {#snippet trigger()}<Inbox class="size-4" aria-hidden="true" />{/snippet}
-                              {#snippet children()}
-                                {#each inboxCategories as category}
-                                  <button class="menu-action" role="menuitem" type="button" disabled={categoryPending || pending} onclick={() => void changeSelectedCategory(category)}>{t(`mail.category.${category}`)}</button>
-                                {/each}
-                                <button class="menu-action" role="menuitem" type="button" disabled={categoryPending || pending} onclick={() => void changeSelectedCategory(null)}>{t('mail.category.automatic')}</button>
-                              {/snippet}
-                            </DropdownMenu>
-                          {/if}
-                          <IconButton ariaLabel={t('label.bulkManage')} title={t('label.bulkManage')} size="sm" disabled={pending || bulkLabelPending} onclick={openBulkLabelDialog}><Tag class="size-4" aria-hidden="true" /></IconButton>
+                    <div class="list-tools" class:combined={activeSection === 'inbox' && !bulkExpanded}>
+                      <div class="bulk-toolbar" role="group" aria-label={t('mail.bulkActions')}>
+                        <label class="bulk-select-control fm-touch-target" title={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}>
+                          <input
+                            bind:this={bulkSelectInput}
+                            type="checkbox"
+                            checked={bulkAllSelected}
+                            aria-label={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}
+                            aria-checked={bulkSomeSelected ? 'mixed' : bulkAllSelected ? 'true' : 'false'}
+                            disabled={bulkSelectableIds.length === 0 || mailboxLoading || Boolean(mailboxError)}
+                            onchange={selectAllVisible}
+                          />
+                        </label>
+                        <span class="bulk-context">
+                          {bulkSelectedVisibleCount > 0
+                            ? translateCount(i18n.locale, 'mail.selectedCount', bulkSelectedVisibleCount)
+                            : t('mail.selectPage')}
+                        </span>
+                        {#if bulkSelectedVisibleCount > 0}
                           {#if bulkSelectedThreadCount > 0 && activeSection !== 'starred' && activeSection !== 'label'}
-                            <label class="inline-flex min-h-8 items-center gap-1.5 text-xs text-[var(--fm-text-muted)]" title={t('mail.threadScopeDescription')}>
+                            <label class="thread-scope inline-flex min-w-0" title={t('mail.threadScopeDescription')}>
                               <span class="sr-only">{t('mail.threadScope')}</span>
                               <select
-                                class="min-h-8 max-w-48 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-2 text-xs text-[var(--fm-text)]"
+                                class="min-h-8 w-full min-w-0 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-1 text-xs text-[var(--fm-text)]"
                                 aria-label={t('mail.threadScope')}
                                 value={bulkThreadScope}
                                 onchange={(event) => (bulkThreadScope = event.currentTarget.value as 'selected' | 'filtered' | 'owner')}
@@ -3954,35 +3959,49 @@
                               <span class="sr-only">{t('mail.threadScopeDescription')}</span>
                             </label>
                           {/if}
-                          {#if activeSection === 'archive' || ((activeSection === 'starred' || activeSection === 'label') && bulkHasArchivedInbox)}
-                            <IconButton ariaLabel={t('mail.moveToInbox')} title={t('mail.moveToInbox')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('unarchive')}><Inbox class="size-4" aria-hidden="true" /></IconButton>
-                          {/if}
-                          {#if activeSection === 'inbox' || ((activeSection === 'starred' || activeSection === 'label') && bulkHasUnarchivedInbox)}
-                            <IconButton ariaLabel={t('shell.archive')} title={t('shell.archive')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('archive')}><Archive class="size-4" aria-hidden="true" /></IconButton>
-                          {/if}
-                          {#if bulkCanMutateMessages}
-                            <IconButton ariaLabel={t('mail.markRead')} title={t('mail.markRead')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('read')}><MailOpen class="size-4" aria-hidden="true" /></IconButton>
-                            <IconButton ariaLabel={t('mail.moveTrash')} title={t('mail.moveTrash')} variant="ghost" size="sm" class="text-[var(--fm-danger)]" disabled={pending} onclick={() => void handleBulkMutation('trash')}><Trash2 class="size-4" aria-hidden="true" /></IconButton>
-                            <DropdownMenu id="bulk-more-actions" align="end" showChevron={false} triggerAriaLabel={t('mail.moreActions')} triggerTitle={t('mail.moreActions')} class="bulk-action-menu">
-                              {#snippet trigger()}
-                                <MoreHorizontal class="size-4" aria-hidden="true" />
-                              {/snippet}
-                              {#snippet children()}
-                                <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('unread')}><Mail class="size-4" aria-hidden="true" />{t('mail.markUnread')}</button>
-                                <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('star')}><Star class="size-4" aria-hidden="true" />{t('mail.star')}</button>
-                                <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('unstar')}><Star class="size-4" aria-hidden="true" />{t('mail.unstar')}</button>
-                              {/snippet}
-                            </DropdownMenu>
-                          {/if}
-                        </div>
+                          <div class="bulk-actions" onfocusin={revealBulkMenuItem}>
+                            {#if activeSection === 'inbox'}
+                              <DropdownMenu id="inbox-category-actions" viewportAware showChevron={false} triggerAriaLabel={t('mail.category.move')} triggerTitle={t('mail.category.move')} class="bulk-action-menu">
+                                {#snippet trigger()}<Inbox class="size-4" aria-hidden="true" />{/snippet}
+                                {#snippet children()}
+                                  {#each inboxCategories as category}
+                                    <button class="menu-action" role="menuitem" type="button" disabled={categoryPending || pending} onclick={() => void changeSelectedCategory(category)}>{t(`mail.category.${category}`)}</button>
+                                  {/each}
+                                  <button class="menu-action" role="menuitem" type="button" disabled={categoryPending || pending} onclick={() => void changeSelectedCategory(null)}>{t('mail.category.automatic')}</button>
+                                {/snippet}
+                              </DropdownMenu>
+                            {/if}
+                            <IconButton ariaLabel={t('label.bulkManage')} title={t('label.bulkManage')} size="sm" disabled={pending || bulkLabelPending} onclick={openBulkLabelDialog}><Tag class="size-4" aria-hidden="true" /></IconButton>
+                            {#if activeSection === 'archive' || ((activeSection === 'starred' || activeSection === 'label') && bulkHasArchivedInbox)}
+                              <IconButton ariaLabel={t('mail.moveToInbox')} title={t('mail.moveToInbox')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('unarchive')}><Inbox class="size-4" aria-hidden="true" /></IconButton>
+                            {/if}
+                            {#if activeSection === 'inbox' || ((activeSection === 'starred' || activeSection === 'label') && bulkHasUnarchivedInbox)}
+                              <IconButton ariaLabel={t('shell.archive')} title={t('shell.archive')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('archive')}><Archive class="size-4" aria-hidden="true" /></IconButton>
+                            {/if}
+                            {#if bulkCanMutateMessages}
+                              <IconButton ariaLabel={t('mail.markRead')} title={t('mail.markRead')} size="sm" disabled={pending} onclick={() => void handleBulkMutation('read')}><MailOpen class="size-4" aria-hidden="true" /></IconButton>
+                              <IconButton ariaLabel={t('mail.moveTrash')} title={t('mail.moveTrash')} variant="ghost" size="sm" class="text-[var(--fm-danger)]" disabled={pending} onclick={() => void handleBulkMutation('trash')}><Trash2 class="size-4" aria-hidden="true" /></IconButton>
+                              <DropdownMenu id="bulk-more-actions" viewportAware align="end" showChevron={false} triggerAriaLabel={t('mail.moreActions')} triggerTitle={t('mail.moreActions')} class="bulk-action-menu">
+                                {#snippet trigger()}
+                                  <MoreHorizontal class="size-4" aria-hidden="true" />
+                                {/snippet}
+                                {#snippet children()}
+                                  <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('unread')}><Mail class="size-4" aria-hidden="true" />{t('mail.markUnread')}</button>
+                                  <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('star')}><Star class="size-4" aria-hidden="true" />{t('mail.star')}</button>
+                                  <button class="menu-action" role="menuitem" type="button" onclick={() => void handleBulkMutation('unstar')}><Star class="size-4" aria-hidden="true" />{t('mail.unstar')}</button>
+                                {/snippet}
+                              </DropdownMenu>
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                      {#if bulkHasDraftSelection}
+                        <p class="border-b border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-1 text-xs text-[var(--fm-text-muted)]" role="status">{t('mail.bulkDraftRestriction')}</p>
+                      {/if}
+                      {#if activeSection === 'inbox'}
+                        <InboxCategoryTabs bind:compact={compactCategories} category={inboxCategory} onChange={handleCategoryChange} />
                       {/if}
                     </div>
-                    {#if bulkHasDraftSelection}
-                      <p class="border-b border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-1 text-xs text-[var(--fm-text-muted)]" role="status">{t('mail.bulkDraftRestriction')}</p>
-                    {/if}
-                  {/if}
-                  {#if activeSection === 'inbox'}
-                    <InboxCategoryTabs bind:compact={compactCategories} category={inboxCategory} onChange={handleCategoryChange} />
                   {/if}
                   <MessageList
                     {compactCategories}
@@ -4402,21 +4421,43 @@
     .mail-list-panel:has(> :global(.fm-list-loading)) { overflow-anchor: none; }
   }
 
+  .list-tools {
+    container-type: inline-size;
+    flex: none;
+  }
+
+  /* Only the idle toolbar shares a row with categories. Selection expands in
+     place so scope always precedes the operations it affects in Tab order. */
+  .combined {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .combined .bulk-toolbar {
+    padding: 0 4px 0 12px;
+    flex-wrap: nowrap;
+  }
+
+  .combined .bulk-context {
+    max-width: clamp(4rem, 100cqi - 16.25rem, 9rem);
+  }
+
   .bulk-toolbar {
     display: flex;
+    flex-wrap: wrap;
     min-width: 0;
     min-height: 42px;
     align-items: center;
-    gap: 0.5rem;
+    gap: 4px;
     border-bottom: 1px solid var(--fm-border);
     background: var(--fm-surface);
-    padding: 0.25rem 0.75rem;
+    padding: 4px 12px;
   }
 
   .bulk-select-control {
     display: grid;
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     flex: 0 0 auto;
     place-items: center;
     border-radius: var(--radius-md);
@@ -4435,19 +4476,32 @@
 
   .bulk-context {
     min-width: 0;
-    overflow: hidden;
     color: var(--fm-text-muted);
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-size: 0.75rem;
+    line-height: 1.3334;
+    overflow-wrap: anywhere;
+  }
+
+  .thread-scope {
+    flex: 1 1 max-content;
+    max-width: min(20rem, 100%);
+    margin-left: auto;
   }
 
   .bulk-actions {
     display: flex;
+    flex-wrap: wrap;
     min-width: 0;
     align-items: center;
-    gap: 0.125rem;
+    gap: 2px;
     margin-left: auto;
+  }
+
+  @container (width < 720px) {
+    .bulk-actions {
+      flex-basis: 100%;
+      justify-content: space-between;
+    }
   }
 
   :global(.bulk-action-menu > button) {
@@ -4506,10 +4560,8 @@
       height: 44px;
     }
 
-    .bulk-toolbar {
-      min-height: 50px;
-      padding-block: 0.25rem;
-    }
+    .thread-scope select,
+    .bulk-actions .menu-action { min-height: 44px; }
   }
 
   @media (max-width: 900px) {

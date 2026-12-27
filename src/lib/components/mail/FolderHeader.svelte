@@ -96,7 +96,7 @@
   });
 </script>
 
-<header class:wide-layout={readingLayout === 'list'} class="folder-header border-b border-[var(--fm-border)] bg-[var(--fm-surface)] px-4 py-2 sm:px-5">
+<header class:wide-layout={readingLayout === 'list'} class="folder-header border-b border-[var(--fm-border)] bg-[var(--fm-surface)] px-4 py-1 sm:px-5">
   <div class="flex min-h-8 items-center justify-between gap-3">
     <div class="flex min-w-0 items-baseline gap-2">
       <h1 class="truncate text-lg font-semibold tracking-tight text-[var(--fm-text)]">{heading}</h1>

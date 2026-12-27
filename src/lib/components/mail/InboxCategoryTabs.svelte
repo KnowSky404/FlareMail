@@ -53,7 +53,7 @@
   }
 </script>
 
-<div bind:this={container} class="relative min-w-0 flex-none overflow-clip border-b border-[var(--fm-border)] bg-[var(--fm-surface)]">
+<div bind:this={container} class="categories relative min-w-0 flex-none overflow-clip border-b border-[var(--fm-border)] bg-[var(--fm-surface)]">
   <div bind:this={strip} class="inbox-category-tabs flex min-w-max" class:invisible={compact} class:absolute={compact}
     inert={compact} role="tablist" aria-label={t('mail.categories')} title={t('mail.category.hint')}>
     {#each categories as item, index (item.id)}
@@ -66,7 +66,7 @@
   </div>
   {#if compact}
     <label class="flex min-h-12 flex-wrap items-center gap-x-3 px-4 py-0.5 text-sm text-[var(--fm-text-secondary)]">
-      {t('mail.categories')}
+      <span>{t('mail.categories')}</span>
       <select class="min-h-11 min-w-0 flex-auto rounded-md bg-[var(--fm-surface)] px-2 font-semibold text-[var(--fm-primary)]"
         aria-controls="inbox-category-panel" title={t('mail.category.hint')} value={category}
         onchange={(event) => onChange(event.currentTarget.value as InboxCategoryFilter)}>
@@ -79,6 +79,20 @@
 </div>
 
 <style>
+  .categories { container-type: inline-size; }
+  /* Keep the label and value within a single native target on narrow lists. */
+  @container (width < 360px) {
+    label { position: relative; padding: 0 4px 0 0; }
+    label > span {
+      position: absolute;
+      inset: 4px auto auto 5px;
+      pointer-events: none;
+      font-size: 0.75rem;
+      line-height: 1.3334;
+    }
+    select { min-height: max(48px, 3rem); padding: 1rem 0 0 4px; }
+  }
+
   button { position: relative; display: inline-flex; flex: auto; min-height: 48px; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; color: var(--fm-text-secondary); font: 500 13px/1.4 var(--font-sans); cursor: pointer; white-space: nowrap; }
   button:hover, select:hover { background: var(--fm-surface-hover); }
   button:active, select:active { background: var(--fm-surface-selected); }
