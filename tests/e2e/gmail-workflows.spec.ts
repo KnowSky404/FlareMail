@@ -2793,21 +2793,16 @@ test('explicit reader intent never auto-reads a default preview or system replac
   test.skip(!testInfo.project.name.includes('desktop'), 'Uses the desktop split preview.');
   await login(page);
   const inbox = await readMessages(page);
-  const rows = page.locator('.mail-list-item-button');
-  await expect(rows.nth(1)).toBeVisible();
-  // The displayed thread ordering is authoritative, not a raw mailbox API's
-  // message ordering after earlier archive/release fixtures changed membership.
-  const firstText = await rows.first().innerText();
-  const secondText = await rows.nth(1).innerText();
-  const first = inbox.find(message => firstText.includes(message.subject))!;
-  const second = inbox.find(message => secondText.includes(message.subject))!;
-  expect(first?.id).toBeTruthy();
-  expect(second?.id).toBeTruthy();
-  expect(first.id).not.toBe(second.id);
+  // A tied server ordering can change after a reload or flag update. Seed
+  // the small leading fixture set, then bind the assertion to the actual
+  // rendered preview rather than assuming a raw API order or subject.
+  const seeds = inbox.slice(0, 8);
   const flags = (id: string) => '/api/workspace/messages/' + encodeURIComponent(id) + '/flags';
   const setRead = (id: string, read: boolean | undefined) => mutateLocal(page, flags(id), 'PATCH', { read });
-  await setRead(first.id, false);
-  await setRead(second.id, false);
+  await mutateLocal(page, '/api/workspace/mailbox/mutate', 'POST', {
+    action: 'unread', ids: seeds.map(message => message.id), threadKeys: [],
+    scope: { section: 'inbox', identityFilter: null, threadScope: 'selected' }
+  });
   const writes: { path: string; read: boolean }[] = [];
   page.on('request', request => {
     if (request.method() !== 'PATCH' || !request.url().endsWith('/flags')) return;
@@ -2815,44 +2810,52 @@ test('explicit reader intent never auto-reads a default preview or system replac
     if (typeof read === 'boolean') writes.push({ path: new URL(request.url()).pathname, read });
   });
   const detail = page.getByRole('region', { name: '邮件详情' });
-  const target = row(page, first.subject);
+  let first: Message | undefined;
   try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: '显示分栏预览', exact: true }).click();
-    await expect(detail.getByRole('heading', { name: first.subject, exact: true })).toBeVisible();
+    const heading = detail.getByRole('heading', { level: 1 });
+    await expect(heading).toBeVisible();
+    const subject = (await heading.innerText()).trim();
+    const selected = seeds.find(message => message.subject === subject);
+    expect(selected, 'Default preview must be one of the seeded unread fixtures').toBeTruthy();
+    const chosen = selected!;
+    first = chosen;
+    const target = row(page, chosen.subject);
     await target.getByRole('checkbox').check();
     await page.getByRole('button', { name: '取消选择', exact: true }).click();
-    await target.getByRole('button', { name: new RegExp(first.subject, 'u') }).first().focus();
+    await target.getByRole('button', { name: new RegExp(chosen.subject, 'u') }).first().focus();
     await page.getByRole('button', { name: '刷新邮件列表', exact: true }).click();
     await expect(page.getByRole('status').filter({ hasText: '邮件列表已刷新。' })).toBeVisible();
     await page.waitForLoadState('networkidle');
     expect(writes).toEqual([]);
-    expect((await readMessages(page)).find(message => message.id === first.id)?.read).toBe(false);
-    const opened = page.waitForResponse(response => new URL(response.url()).pathname === flags(first.id) && response.ok());
-    await target.getByRole('button', { name: new RegExp(first.subject, 'u') }).first().click();
+    expect((await readMessages(page)).find(message => message.id === chosen.id)?.read).toBe(false);
+    const opened = page.waitForResponse(response => new URL(response.url()).pathname === flags(chosen.id) && response.ok());
+    await target.getByRole('button', { name: new RegExp(chosen.subject, 'u') }).first().click();
     await opened;
     await detail.getByRole('button', { name: '标为未读', exact: true }).click();
     await expect(detail.getByRole('button', { name: '标为已读', exact: true })).toBeVisible();
-    await target.getByRole('button', { name: new RegExp(first.subject, 'u') }).first().click();
+    await target.getByRole('button', { name: new RegExp(chosen.subject, 'u') }).first().click();
     await page.waitForLoadState('networkidle');
-    expect(writes).toEqual([{ path: flags(first.id), read: true }, { path: flags(first.id), read: false }]);
+    expect(writes).toEqual([{ path: flags(chosen.id), read: true }, { path: flags(chosen.id), read: false }]);
     await openFolder(page, '已发送');
     await openFolder(page, '收件箱');
-    await expect(detail.getByRole('heading', { name: first.subject, exact: true })).toBeVisible();
+    await expect(detail.getByRole('heading', { level: 1 })).toBeVisible();
     await page.waitForLoadState('networkidle');
     expect(writes).toHaveLength(2);
-    const reopened = page.waitForResponse(response => new URL(response.url()).pathname === flags(first.id) && response.ok());
-    await target.getByRole('button', { name: new RegExp(first.subject, 'u') }).first().click();
+    const reopened = page.waitForResponse(response => new URL(response.url()).pathname === flags(chosen.id) && response.ok());
+    await target.getByRole('button', { name: new RegExp(chosen.subject, 'u') }).first().click();
     await reopened;
     await detail.getByRole('button', { name: '归档', exact: true }).click();
-    await expect(row(page, first.subject)).toHaveCount(0);
+    await expect(row(page, chosen.subject)).toHaveCount(0);
     await page.waitForLoadState('networkidle');
-    expect(writes).toEqual([{ path: flags(first.id), read: true }, { path: flags(first.id), read: false }, { path: flags(first.id), read: true }]);
-    expect((await readMessages(page)).find(message => message.id === second.id)?.read).toBe(false);
+    expect(writes).toEqual([{ path: flags(chosen.id), read: true }, { path: flags(chosen.id), read: false }, { path: flags(chosen.id), read: true }]);
+    for (const seed of seeds.filter(message => message.id !== chosen.id)) {
+      expect((await readMessages(page)).find(message => message.id === seed.id)?.read).toBe(false);
+    }
   } finally {
-    await restoreArchivedFixture(page, first.id);
-    await setRead(first.id, first.read);
-    await setRead(second.id, second.read);
+    if (first) await restoreArchivedFixture(page, first.id);
+    for (const seed of seeds) await setRead(seed.id, seed.read);
   }
 });
 
