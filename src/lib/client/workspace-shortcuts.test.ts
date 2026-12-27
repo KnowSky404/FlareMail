@@ -45,4 +45,36 @@ describe('WorkspaceShortcutController', () => {
     expect(controller.handle(key('d').event, context)).toBe('folder-drafts');
     controller.dispose();
   });
+
+  test('leaves unavailable and disabled actions to the browser, including help and prefixes', () => {
+    const controller = new WorkspaceShortcutController();
+    for (const value of ['/', '?', 'g', 'i', 'j', 'k', 'a', 'r', 'f', 'c']) {
+      const input = key(value);
+      expect(controller.handle(input.event, { ...context, enabled: false })).toBeNull();
+      expect(input.prevented()).toBe(false);
+    }
+    expect(controller.handle(key('Escape').event, { ...context, enabled: false, mobileDetailOpen: true })).toBe('close-mobile-detail');
+    for (const value of ['/', 'j', 'k']) {
+      const input = key(value);
+      expect(controller.handle(input.event, { ...context, canMove: false, canSearch: false })).toBeNull();
+      expect(input.prevented()).toBe(false);
+    }
+    const reader = { ...context, readerOnly: true };
+    for (const value of ['/', '?', 'c', 'g', 's']) expect(controller.handle(key(value).event, reader)).toBeNull();
+    expect(controller.handle(key('r').event, reader)).toBe('reply');
+    expect(controller.handle(key('j').event, reader)).toBe('next-message');
+  });
+
+  test('interrupts a prefix on unrelated, consumed, modified, repeated and IME keys', () => {
+    const controller = new WorkspaceShortcutController();
+    for (const props of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { shiftKey: true },
+      { repeat: true }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }, { key: 'x' }]) {
+      controller.handle(key('g').event, context);
+      const input = key('s', props);
+      expect(controller.handle(input.event, context)).toBeNull();
+      expect(input.prevented()).toBe(false);
+      expect(controller.handle(key('i').event, context)).toBeNull();
+    }
+    expect(controller.handle(key('?', { shiftKey: true }).event, context)).toBe('open-help');
+  });
 });

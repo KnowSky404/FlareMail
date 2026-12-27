@@ -42,6 +42,7 @@
     onCreateLabel,
     onSelectSection,
     onSelectManagementView,
+    onOpenShortcuts,
     onOpenAbout,
     onLogout
   }: {
@@ -61,6 +62,7 @@
     onCreateLabel?: () => void;
     onSelectSection: (section: AppSection) => void;
     onSelectManagementView?: (view: 'domains' | 'addresses') => void;
+    onOpenShortcuts: (trigger: HTMLElement | null) => void;
     onOpenAbout: (trigger: HTMLElement | null) => void;
     onLogout: () => void | Promise<void>;
   } = $props();
@@ -198,6 +200,10 @@
         <Settings size={19} aria-hidden="true" /><span>{t('common.settings')}</span>
       </button>
       <div class="mt-3 grid gap-3 border-t border-[var(--fm-border)] px-3 pt-3">
+        <button type="button" class="flex min-h-11 items-center justify-between rounded-md px-2 text-sm text-[var(--fm-primary)]" aria-haspopup="dialog" onclick={() => {
+          open = false;
+          onOpenShortcuts(document.getElementById(rail ? 'fm-nav-toggle' : 'fm-mobile-toggle'));
+        }}>{t('shortcut.title')}<span aria-hidden="true">…</span></button>
         <LanguageSwitcher />
         <Select
           id="mobile-theme"

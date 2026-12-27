@@ -14,6 +14,10 @@ export type WorkspaceShortcutAction =
   | 'open-help';
 
 export type WorkspaceShortcutContext = {
+  enabled?: boolean;
+  canSearch?: boolean;
+  canMove?: boolean;
+  readerOnly?: boolean;
   helpOpen: boolean;
   mobileDetailOpen: boolean;
   canReply: boolean;
@@ -26,6 +30,9 @@ export function isEditableShortcutTarget(target: EventTarget | null) {
     (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement) ||
     (typeof HTMLTextAreaElement !== 'undefined' && target instanceof HTMLTextAreaElement) ||
     (typeof HTMLSelectElement !== 'undefined' && target instanceof HTMLSelectElement) ||
+    (typeof Element !== 'undefined' && Boolean(target instanceof Element && target.closest(
+      '[role="textbox"], [role="searchbox"], [role="combobox"], [role="listbox"], [role="menu"], [role="spinbutton"]'
+    ))) ||
     (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable)
   );
 }
@@ -35,21 +42,28 @@ export class WorkspaceShortcutController {
   private prefixTimer: ReturnType<typeof setTimeout> | null = null;
 
   handle(event: KeyboardEvent, context: WorkspaceShortcutContext): WorkspaceShortcutAction | null {
+    const prefix = this.prefix;
+    this.clearPrefix();
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && event.key !== '?') ||
+        isEditableShortcutTarget(event.target)) return null;
+
     let action: WorkspaceShortcutAction | null = null;
     if (event.key === 'Escape') {
       action = context.helpOpen ? 'close-help' : context.mobileDetailOpen ? 'close-mobile-detail' : null;
-    } else if (!isEditableShortcutTarget(event.target) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    } else if (context.enabled !== false) {
       const key = event.key.toLocaleLowerCase('en-US');
-      if (this.prefix === 'g' && (key === 'i' || key === 's' || key === 'd')) {
+      if (context.readerOnly && !['j', 'k', 'r', 'a', 'f'].includes(key)) return null;
+      if (prefix === 'g' && (key === 'i' || key === 's' || key === 'd')) {
         this.clearPrefix();
         action = key === 'i' ? 'folder-inbox' : key === 's' ? 'folder-sent' : 'folder-drafts';
       } else if (key === 'g') {
         this.setPrefix();
         event.preventDefault();
-      } else if (key === '/') action = 'focus-search';
+      } else if (key === '/' && context.canSearch !== false) action = 'focus-search';
       else if (key === 'c') action = 'compose';
-      else if (key === 'j') action = 'next-message';
-      else if (key === 'k') action = 'previous-message';
+      else if (key === 'j' && context.canMove !== false) action = 'next-message';
+      else if (key === 'k' && context.canMove !== false) action = 'previous-message';
       else if (key === 'r' && context.canReply) action = 'reply';
       else if (key === 'a' && context.canReplyAll) action = 'reply-all';
       else if (key === 'f' && context.canForward) action = 'forward';

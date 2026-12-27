@@ -3,6 +3,7 @@
     scope: string;
     query: string;
     busy: boolean;
+    shortcutsEnabled: boolean;
     onQueryChange: (query: string) => void;
     onCompositionChange: (active: boolean) => void;
   };
@@ -108,6 +109,7 @@
       spellcheck="false"
       class="fm-field w-full pl-9 text-sm"
       aria-describedby={`${id}-hint`}
+      aria-keyshortcuts={mailSearch.shortcutsEnabled && !disabled ? '/' : undefined}
       aria-busy={mailSearch.busy}
       onkeydown={handleKeydown}
       oncompositionstart={() => setComposing(true)}
@@ -131,7 +133,7 @@
       >
         <X class="size-4" aria-hidden="true" />
       </IconButton>
-    {:else if id === 'mail-search-desktop'}
+    {:else if mailSearch.shortcutsEnabled && id === 'mail-search-desktop'}
       <kbd aria-hidden="true" class="pointer-events-none absolute right-2 top-1/2 inline-grid size-5 -translate-y-1/2 place-items-center rounded border border-[var(--fm-border-strong)] text-xs text-[var(--fm-text-muted)]">/</kbd>
     {/if}
     <span class="sr-only" id={`${id}-hint`}>{t('mail.searchHint')}</span>

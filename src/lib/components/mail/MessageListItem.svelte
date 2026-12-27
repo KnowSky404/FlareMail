@@ -199,6 +199,9 @@
       type="button"
       class="mail-list-item-button flex min-w-0 flex-1 items-center gap-2 self-stretch px-2 text-left active:bg-[var(--fm-surface-pressed)]"
       aria-current={selected ? 'true' : undefined}
+      onkeydown={(event) => {
+        if (event.key === 'Enter' && (event.repeat || event.isComposing || event.keyCode === 229)) event.preventDefault();
+      }}
       onclick={handleSelect}
     >
       {#if accessibleState}<span class="sr-only">{accessibleState}, </span>{/if}

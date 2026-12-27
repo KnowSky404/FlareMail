@@ -8,3 +8,7 @@ export function claimTooltip(hide: () => void) {
 export function releaseTooltip(hide: () => void) {
   if (activeTooltip === hide) activeTooltip = null;
 }
+
+export function dismissTooltip() {
+  activeTooltip?.();
+}

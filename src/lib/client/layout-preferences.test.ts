@@ -26,6 +26,16 @@ describe('layout preferences', () => {
     expect(readLayoutPreferences(memoryStorage())).toEqual(DEFAULT_LAYOUT_PREFERENCES);
   });
 
+  test('persists only an explicit single-key opt-out alongside the existing display choices', () => {
+    const storage = memoryStorage();
+    const prefs = { ...DEFAULT_LAYOUT_PREFERENCES, listWidth: 284, singleKeyShortcuts: false };
+    writeLayoutPreferences(prefs, storage);
+    expect(readLayoutPreferences(storage)).toEqual(prefs);
+    writeLayoutPreferences({ ...prefs, singleKeyShortcuts: true }, storage);
+    expect(readLayoutPreferences(storage)).toEqual({ ...DEFAULT_LAYOUT_PREFERENCES, listWidth: 284 });
+    expect(normalizeLayoutPreferences({ singleKeyShortcuts: 'false' })).toEqual(DEFAULT_LAYOUT_PREFERENCES);
+  });
+
   test('clamps list width against the available content width', () => {
     expect(DEFAULT_LAYOUT_PREFERENCES.listWidth).toBe(384);
     expect(clampListWidth(200)).toBe(320);

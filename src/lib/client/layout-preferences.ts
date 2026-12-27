@@ -8,6 +8,7 @@ export type LayoutPreferences = {
   listWidth: number;
   density: DisplayDensity;
   readingLayout?: ReadingLayout;
+  singleKeyShortcuts?: boolean;
 };
 
 export const LAYOUT_PREFERENCES_KEY = 'flaremail-layout-v1';
@@ -58,6 +59,7 @@ export function normalizeLayoutPreferences(value: unknown): LayoutPreferences {
     listWidth: clampListWidth(input.listWidth ?? DEFAULT_LAYOUT_PREFERENCES.listWidth, {
       min: LEGACY_MIN_WIDTH, max: MAX_LIST_WIDTH
     }),
+    ...(input.singleKeyShortcuts === false ? { singleKeyShortcuts: false } : {}),
     density: input.density === 'compact' ? 'compact' : 'comfortable',
     readingLayout: input.readingLayout === 'split' ? 'split' : 'list'
   };

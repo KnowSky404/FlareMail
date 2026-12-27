@@ -2779,3 +2779,178 @@ test('clears only the search text within an identity and rejects late search res
     release();
   }
 });
+
+test('restores the filtered message row and heading through keyboard and history navigation', async ({ page, consoleErrors }) => {
+  await login(page);
+  const search = page.getByRole('searchbox');
+  await expect(search).toHaveAttribute('aria-keyshortcuts', '/');
+  const query = 'subject:"E2E Inbox Welcome"';
+  await search.fill(query);
+  const row = page.locator('.mail-list-item-button');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('E2E Inbox Welcome');
+  const heading = page.locator('#fm-mail-reader h1[tabindex]');
+  const writes: string[] = [];
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET' && path.startsWith('/api/workspace/messages/')) writes.push(path);
+  });
+  await row.press('Enter');
+  await expect(heading).toBeFocused();
+  await page.goBack({ waitUntil: 'commit' });
+  await expect(row).toBeFocused();
+  await page.goForward({ waitUntil: 'commit' });
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(row).toBeFocused();
+  await expect(search).toHaveValue(query);
+  expect(writes.filter(path => !path.endsWith('/flags'))).toEqual([]);
+  expect(writes.length).toBeLessThanOrEqual(1);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('offers a persistent shortcut opt-out and keyboard access to re-enable it', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.locator('.mail-list-item-button').first().press('?');
+  const dialog = page.locator('#shortcut-dialog');
+  const checkbox = dialog.getByRole('checkbox', { name: '启用单键快捷键' });
+  await expect(dialog.getByRole('button', { name: '关闭' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(checkbox).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(checkbox).not.toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.mail-list-item-button').first().focus();
+  const search = page.getByRole('searchbox');
+  await expect(search).not.toHaveAttribute('aria-keyshortcuts', '/');
+  const start = page.url();
+  for (const key of ['g', 's', 'c', 'j', 'k', '?']) await page.keyboard.press(key);
+  await expect(page).toHaveURL(start);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const mobile = page.locator('#fm-mobile-toggle');
+  const trigger = await mobile.isVisible() ? mobile : page.getByRole('button', { name: '显示偏好' });
+  await trigger.press('Enter');
+  await page.getByRole('button', { name: '键盘快捷键', exact: true }).press('Enter');
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.press('Space');
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(search).toHaveAttribute('aria-keyshortcuts', '/');
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('leaves slash unclaimed without a search field and cancels interrupted folder sequences', async ({ page }) => {
+  await login(page);
+  await page.locator('.mail-list-item-button').first().press('g');
+  const search = page.getByRole('searchbox');
+  await search.focus();
+  await blurToBody(page);
+  await page.keyboard.press('s');
+  await expect(page).not.toHaveURL(/folder=sent/u);
+  for (const folder of ['trash', 'settings']) {
+    await page.goto('/?folder=' + folder, { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('main', { name: '邮件工作区' })).toBeVisible();
+    await expect(search).toHaveCount(0);
+    // Inspect cancellation directly so Firefox's own quick-find stays closed.
+    const handled = await page.evaluate(() => {
+      const event = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(handled).toBe(false);
+  }
+});
+
+test('retires a same-folder preedit on accepted browser history without applying a late commit', async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.includes('desktop'), 'Uses the search field above the open message.');
+  await login(page);
+  const search = page.getByRole('searchbox');
+  const query = 'subject:"E2E Inbox Welcome"';
+  await search.fill(query);
+  const row = page.locator('.mail-list-item-button');
+  await expect(row).toHaveCount(1);
+  await row.press('Enter');
+  await expect(page.locator('#fm-mail-reader h1[tabindex]')).toBeFocused();
+  // Replace the detail entry with another search under the same identity.
+  await search.fill('no-match-before-back');
+  await expect(page.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
+  const queries: (string | null)[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/workspace/mailbox') queries.push(url.searchParams.get('q'));
+  });
+  const old = await search.elementHandle();
+  await old.evaluate((field: HTMLInputElement) => {
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    field.value = 'late';
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+  });
+  await page.goBack({ waitUntil: 'commit' });
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === query);
+  await old.evaluate(field => field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'late' })));
+  await expect(search).toHaveValue(query);
+  await expect(row).toHaveCount(1);
+  // A fresh 30-second page is restored from cache. Only the restored
+  // query is eligible for revalidation if the page has already aged out.
+  await page.waitForTimeout(350);
+  await expect(search).toHaveValue(query);
+  expect(queries.length).toBeLessThanOrEqual(1);
+  expect(queries.every(value => value === query)).toBe(true);
+});
+
+test('limits keyboard movement to current rows and keeps a hovered tooltip in front', async ({ page, consoleErrors }) => {
+  await login(page);
+  const rows = page.locator('.mail-list-item-button');
+  await expect(rows.first()).toBeVisible();
+  const start = page.url();
+  const operations: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/workspace/messages/') || path.endsWith('/mailbox/mutate')) operations.push(path);
+  });
+  await rows.first().focus();
+  if (await page.getByRole('button', { name: '显示偏好' }).isVisible()) {
+    await page.getByRole('button', { name: '显示偏好' }).hover();
+    const tooltip = page.getByRole('tooltip').filter({ hasText: '显示偏好' });
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press('j');
+    await page.keyboard.press('c');
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toBeHidden();
+    await expect(rows.first()).toBeFocused();
+    await page.mouse.move(0, 0);
+  }
+  for (const props of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
+    await rows.first().dispatchEvent('keydown', { key: 'j', ...props });
+    await rows.first().dispatchEvent('keydown', { key: 'c', ...props });
+  }
+  await expect(page).toHaveURL(start);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.keyboard.press('/');
+  const search = page.getByRole('searchbox');
+  await expect(search).toBeFocused();
+  await search.fill('no-shortcut-match');
+  await blurToBody(page);
+  await page.keyboard.press('j');
+  await expect(page.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
+  await page.keyboard.press('k');
+  await expect(page).not.toHaveURL(/message=/u);
+  expect(operations).toEqual([]);
+  await search.press('Escape');
+  await expect(rows.nth(1)).toBeVisible();
+  await blurToBody(page);
+  await page.keyboard.press('j');
+  const header = page.locator('#fm-mail-reader h1[tabindex]');
+  await expect(header).toBeFocused();
+  const first = page.url();
+  await page.keyboard.press('j');
+  await expect(page).not.toHaveURL(first);
+  await page.keyboard.press('k');
+  await expect(page).toHaveURL(first);
+  await page.keyboard.press('Escape');
+  await expect(rows.first()).toBeFocused();
+  await assertNoConsoleErrors(consoleErrors);
+});
