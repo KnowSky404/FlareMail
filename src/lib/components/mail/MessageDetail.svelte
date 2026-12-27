@@ -145,12 +145,15 @@
   const isSent = $derived(message?.folder === 'sent');
   const receipt = $derived(readerReceipt(message, deliveryDetail));
   const retryDelivery = $derived.by(() => {
-    const status = deliveryDetail?.status ?? message?.deliveryStatus;
-    if (!message || !isSent || !status) return undefined;
+    // A rejected receipt must not authorize retry, even through the summary fallback.
+    if (!message || !receipt || (deliveryDetail !== null && !receipt.detail)) return undefined;
+    const detail = receipt.detail;
+    const status = detail?.status ?? message.deliveryStatus;
+    if (!status) return undefined;
     const eligibility = getDeliveryRetryEligibility({
       status,
-      lastEvent: deliveryDetail?.lastEvent ?? message.deliveryLastEvent,
-      resultKind: deliveryDetail?.resultKind ?? message.deliveryResultKind,
+      lastEvent: detail?.lastEvent ?? message.deliveryLastEvent,
+      resultKind: detail?.resultKind ?? message.deliveryResultKind,
       idempotencyKey: message.deliveryIdempotencyKey,
       attemptStartedAt: message.deliveryAttemptStartedAt
     });

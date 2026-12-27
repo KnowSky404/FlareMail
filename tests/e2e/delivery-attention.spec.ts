@@ -1358,3 +1358,80 @@ test('reader receipt keeps long evidence readable and restores keyboard focus on
   await expect(receipt.getByRole('heading')).toBeFocused();
   expect(reads).toBe(2);
 });
+
+test('rejects a foreign receipt for both retry controls without replaying delivery', async ({ page, baseURL }, info) => {
+  const origin = originOf(baseURL);
+  const delivered = 'e2e-current-delivered-' + info.project.name;
+  const failed = 'e2e-current-failed-' + info.project.name;
+  const startedAt = new Date(Date.now() - 60_000).toISOString();
+  const batch = [];
+  for (const [id, status, result, lastEvent] of [
+    [delivered, 'delivered', 'accepted', 'email.delivered'],
+    [failed, 'failed', 'temporary_failure', 'submission']
+  ]) {
+    await seed(page.request, origin, id, status, id);
+    batch.push({
+      sql: `INSERT INTO workspace_delivery_attempts
+        (id, message_id, user_id, attempt_number, idempotency_key, provider, status, started_at, completed_at)
+        VALUES (?, ?, ?, 1, ?, 'resend', ?, ?, ?)`,
+      params: [id, id, owner, id, status, startedAt, startedAt]
+    }, {
+      sql: `INSERT INTO workspace_outbound_receipts
+        (message_id, user_id, provider, result_kind, last_event, last_event_at)
+        VALUES (?, ?, 'resend', ?, ?, ?)`, params: [id, owner, result, lastEvent, startedAt]
+    });
+  }
+  const fixture = await page.request.post(origin + `/cdn-cgi/local/explorer/api/d1/database/${target.databaseId}/raw`, { data: { batch } });
+  expect(fixture.ok()).toBe(true);
+  expect((await fixture.json()).result.every((r: { success: boolean }) => r.success)).toBe(true);
+  await login(page);
+  const calls: string[] = [];
+  const returned: string[] = [];
+  let mismatch = true;
+  await page.route('**/api/workspace/messages/*/delivery', async (route) => {
+    const url = new URL(route.request().url());
+    const id = url.pathname.split('/').at(-2)!;
+    calls.push(route.request().method() + ' ' + id);
+    if (!mismatch) return route.continue();
+    // Return the other valid local receipt instead of fabricating an invalid status.
+    url.pathname = url.pathname.replace(id, id === failed ? delivered : failed);
+    const response = await route.fetch({ url: url.href });
+    returned.push(response.status() + ' ' + (await response.json()).data.detail.messageId);
+    await route.fulfill({ response });
+  });
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() !== 'GET' && path !== '/api/workspace/attention/summary') calls.push(r.method() + ' ' + path);
+  });
+  const receipt = page.getByRole('region', { name: '投递时间线' });
+  try {
+    for (const id of [delivered, failed]) {
+      for (const href of ['/?folder=sent&message=' + id, '/messages/' + id + '?folder=sent']) {
+        calls.length = 0;
+        await page.goto(href, { waitUntil: 'domcontentloaded' });
+        await expect(receipt).toContainText(id === delivered ? '已送达' : '发送失败');
+        await page.waitForLoadState('networkidle');
+        expect(returned.splice(0)).toEqual(['200 ' + (id === failed ? delivered : failed)]);
+        await expect(receipt.getByRole('list')).toHaveCount(0);
+        await expect(receipt.getByRole('button', { name: '重试发送' })).toHaveCount(0);
+        await page.getByRole('button', { name: '更多邮件操作' }).press('Enter');
+        await expect(page.getByRole('menuitem', { name: '刷新投递回执' })).toBeVisible();
+        await expect(page.getByRole('menuitem', { name: '重试发送' })).toHaveCount(0);
+        await screenshot(page, info, (href.startsWith('/?') ? 'workspace-' : 'standalone-') + (id === failed ? 'failed' : 'delivered'));
+        await page.keyboard.press('Escape');
+        expect(calls).toEqual(['GET ' + id]);
+      }
+    }
+    mismatch = false;
+    calls.length = 0;
+    await page.goto('/?folder=sent&message=' + failed, { waitUntil: 'domcontentloaded' });
+    await expect(receipt).toContainText('提交遇到临时异常');
+    await expect(receipt.getByRole('button', { name: '重试发送' })).toBeEnabled();
+    await page.getByRole('button', { name: '更多邮件操作' }).press('Enter');
+    await expect(page.getByRole('menuitem', { name: '重试发送' })).toBeEnabled();
+    await screenshot(page, info, 'matching-failure');
+    expect(calls).toEqual(['GET ' + failed]);
+  } finally {
+    for (const id of [delivered, failed]) await page.request.delete('/api/workspace/messages/' + id, { headers: { origin } });
+  }
+});
