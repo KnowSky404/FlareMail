@@ -35,11 +35,15 @@ function verifyThread(row: CompositionRow) {
   if (!row.parent && (row.refs || row.inReplyTo)) conflict();
   for (const [i,raw] of [row.parent,row.inReplyTo,row.refs].entries()) {
     if (raw === null || raw === '') continue;
+    // The preview parser ignores bare IDs whenever a bracketed ID is
+    // present. Reject mixed fields and check ASCII before case folding.
+    if (/[^\x20-\x7e]/u.test(raw)) conflict();
     const ids = raw.split(/ +/u);
     if (i===0 && ids.length!==1) conflict();
+    const bracketed = raw.startsWith('<');
     for (const token of ids) {
       const normalized = normalizeMessageId(token);
-      if (!normalized || (token.toLowerCase()!==normalized && token.toLowerCase()!=='<'+normalized+'>')
+      if (!normalized || token.toLowerCase()!==(bracketed ? '<'+normalized+'>' : normalized)
         || !/^[a-z0-9_+%!-]+(?:\.[a-z0-9_+%!-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/u.test(normalized)) conflict();
     }
   }

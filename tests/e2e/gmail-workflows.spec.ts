@@ -2345,7 +2345,9 @@ test('edits a pinned draft and previews local reply-all and forward on Worker D1
     // or body overrides travel in the confirmation request.
     const savePath = '/create/from-source';
     const roles = (items: { name: string; email: string }[]) => [String(items.length),...items.flatMap(v => [v.name,v.email])];
-    for (const mode of ['replyAll','forward']) {
+    for (const [mode,mixed] of [['replyAll',false],['forward',false],['replyAll',true]] as const) {
+      if (mixed) await sql(`UPDATE email_messages SET message_id='<p@example.test>',
+        "references"='<a@example.test> b@example.test' WHERE id='e2e-v3'`,[]);
       const selected = await select(source);
       const args = { ownerUserId,target: source,revision: selected.revision,mode,includeText: true,attachments: [] };
       const reviewed = await post('/preview',args);
@@ -2363,6 +2365,12 @@ test('edits a pinned draft and previews local reply-all and forward on Worker D1
       const reconcile = () => page.request.get(endpoint+'/create',{ headers: {
         'x-composition-operation-id': command.operationId,'x-composition-request-sha256': sum } });
       expect((await reconcile()).status()).toBe(404);
+      if (mixed) {
+        expect(approved.references).toBe('<a@example.test> <p@example.test>');
+        expect((await post(savePath,command)).status()).toBe(409);
+        expect((await reconcile()).status()).toBe(404);
+        continue;
+      }
       expect((await post(savePath,{ ...command,attachments: [pin] })).status()).toBe(400);
       expect((await post(savePath,{ ...command,candidateDigest: 'f'.repeat(64) })).status()).toBe(409);
       const responses = await Promise.all([post(savePath,command),post(savePath,command)]);
