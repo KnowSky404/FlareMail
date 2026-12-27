@@ -4,7 +4,8 @@ import { MAIL_LIMITS, serializeAddressJson, serializeAddressList } from '$lib/do
 import { utf8ByteLength } from '$lib/domain/utf8';
 import { prepareBodyObject, projectBody } from '$lib/server/body';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
-import { commitCreation, createSenders, creationReceipt, hasCreateStorage, reserveCreation, type Sender } from '$lib/server/db/draft-create';
+import { commitCreation, createSenders, creationReceipt, hasCreateStorage, reserveCreation, type Original, type Sender } from '$lib/server/db/draft-create';
+import { candidateCommand } from './draft-candidate';
 import { draftGuardFailed } from '$lib/server/db/drafts';
 import type { Actor } from '$lib/server/db/organization';
 import { ApiError } from '$lib/server/http/api';
@@ -68,40 +69,67 @@ function parse(a: Actor,bytes: Uint8Array) {
     || typeof subject !== 'string' || /[\p{Cc}\p{Cs}]/u.test(subject) || utf8ByteLength(subject)>MAIL_LIMITS.subject
     || typeof body !== 'string' || /[\0\p{Cs}]/u.test(body) || utf8ByteLength(body)>1024*1024) invalid();
   address({ name: from.name,email: from.email });
+  return { from,operationId,subject,body,recipients: recipientFields(from.name,from.email,input) };
+}
+
+function recipientFields(name: string,email: string,input: Record<string,unknown>) {
   const to = addresses(input.to),cc = addresses(input.cc),bcc = addresses(input.bcc);
   validRecipients(to,cc,bcc);
   const recipients = { toEmail: to[0]?.email ?? '',cc: serializeAddressList(cc),toJson: serializeAddressJson(to),
     ccJson: serializeAddressJson(cc),bccJson: serializeAddressJson(bcc) };
-  if (utf8ByteLength(Object.values(recipients).join('')+from.name+from.email+'[]')>16384) invalid();
-  return { from,operationId,subject,body,recipients };
+  if (utf8ByteLength(Object.values(recipients).join('')+name+email+'[]')>16384) invalid();
+  return recipients;
 }
 
 export async function createDraft(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
   const { from,operationId,subject,body,recipients } = parse(a,bytes);
+  return persistCreation(env,a,bytes,operationId,async () => {
+    const sender = (await senders(env.DB,a)).find(s => s.addressId === from.addressId);
+    if (!sender || sender.domainId !== from.domainId || sender.email !== from.email ||
+      sender.name !== from.name || choice(sender).revision !== from.revision) conflict();
+    return { sender,subject,body,recipients };
+  });
+}
+
+export async function createFromSource(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
+  const { operationId,resolve } = candidateCommand(a,bytes);
+  return persistCreation(env,a,bytes,operationId,async () => {
+    const { draft,source,checkVersion } = await resolve(env);
+    const { from,subject,body } = draft;
+    const sender = (await senders(env.DB,a)).find(s => s.addressId === from.addressId);
+    if (!sender || sender.domainId !== from.domainId || sender.email !== from.email || sender.name !== from.name) conflict();
+    const recipients = recipientFields(sender.name,sender.email,{ to: draft.to,cc: draft.cc,bcc: [] });
+    return { sender,subject,body,recipients,source,checkVersion };
+  });
+}
+
+type Prepared = { sender: Sender; subject: string; body: string; recipients: ReturnType<typeof recipientFields>;
+  source?: Original; checkVersion?: () => Promise<void> };
+
+async function persistCreation(env: CloudflareEnv,a: Actor,bytes: Uint8Array,operationId: string,prepare: () => Promise<Prepared>) {
   const expiresAt = expiry(operationId),requestSha256 = sha(bytes);
   const lookup = () => proof(env.DB,a,operationId,requestSha256);
   const prior = await lookup();
   if (prior) return prior;
   try {
-    const sender = (await senders(env.DB,a)).find(s => s.addressId === from.addressId);
-    if (!sender || sender.domainId !== from.domainId || sender.email !== from.email ||
-      sender.name !== from.name || choice(sender).revision !== from.revision) conflict();
+    const { sender,subject,body,recipients,source,checkVersion } = await prepare();
     const id = crypto.randomUUID();
     const edit = { operationId,requestSha256,expiresAt,time: new Date().toISOString(),
       cleanup: new Date(Date.now()+86400000).toISOString() };
     const staged = await prepareBodyObject('draft',id,body,'',{ canonicalBytes: 2*1024*1024 }).catch(invalid);
     if (staged) {
       if (!env.BUCKET) unknown();
-      const result = await reserveCreation(env.DB,a,sender,edit,id,staged).catch(unknown);
+      const result = await reserveCreation(env.DB,a,sender,edit,id,staged,source).catch(unknown);
       if (!result?.success || !result.meta) unknown();
       if (result.meta.changes !== 1) conflict();
       const version = await uploadCompositionBody(env,staged,body);
       await checkCompositionBody(env,staged,version);
     }
+    await checkVersion?.();
     // The losing reservation remains pending. Even after a transport error
     // only the database knows whether activation and the receipt committed.
     await commitCreation(env.DB,a,sender,edit,{ ...recipients,id,subject,
-      body: staged ? projectBody(body).textBody : body },staged);
+      body: staged ? projectBody(body).textBody : body },staged,source);
   } catch (error) {
     const winner = await lookup();
     if (winner) return winner;

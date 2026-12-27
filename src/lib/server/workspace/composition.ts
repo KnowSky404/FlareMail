@@ -39,7 +39,7 @@ export async function compositionScope(event: RequestEvent) {
   return { env, a: { ...workspace,tokenHash: await hashSessionToken(token) } };
 }
 
-function parse(a: Actor, bytes: Uint8Array, fields: string[]) {
+export function parseComposition(a: Actor, bytes: Uint8Array, fields: string[]) {
   let input;
   try { input = decode(new TextDecoder('utf-8',{ fatal: true }).decode(bytes)); }
   catch { invalid(); }
@@ -70,7 +70,7 @@ function forwardable(row: CompositionRow, f: File) {
 }
 const fileInfo = (f: File) => ({ id: f.id,filename: f.filename,contentType: f.mime,size: f.size,sha256: f.sha256 });
 
-async function head(env: CloudflareEnv,key: string,size: number,sum: string) {
+export async function compositionHead(env: CloudflareEnv,key: string,size: number,sum: string) {
   if (!env.BUCKET) conflict();
   const o = await env.BUCKET.head(key).catch(conflict);
   if (!o || o.key !== key || !o.version?.trim() || o.size !== size ||
@@ -83,13 +83,13 @@ async function versions(env: CloudflareEnv,row: CompositionRow,files: File[]) {
   if (row.bodyId) {
     if (!row.objectKey || !row.objectSize || !digest(row.objectDigest) ||
       !cleanupKeyHasEntityScope(row.objectKey,row.entityId,row.bodyId)) conflict();
-    result.push((await head(env,row.objectKey,row.objectSize,row.objectDigest)).version);
+    result.push((await compositionHead(env,row.objectKey,row.objectSize,row.objectDigest)).version);
   }
   let total = 0;
   for (const f of files) {
     if (!usable(f) || !f.key.startsWith('outbound/v1/') || !cleanupKeyHasEntityScope(f.key,row.entityId,f.id)
       || !/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/u.test(f.mime) || (total+=f.size)>12*1024*1024) conflict();
-    const o = await head(env,f.key,f.size,f.sha256);
+    const o = await compositionHead(env,f.key,f.size,f.sha256);
     if (!o.checksums?.sha256 || o.customMetadata?.attachmentId !== f.id ||
       o.customMetadata?.lifecycle !== 'draft' || o.httpMetadata?.contentType !== f.mime) conflict();
     result.push(o.version);
@@ -97,7 +97,7 @@ async function versions(env: CloudflareEnv,row: CompositionRow,files: File[]) {
   return result;
 }
 
-async function load(env: CloudflareEnv,a: Actor,t: CollectionTarget) {
+export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionTarget) {
   const row = await compositionRow(env.DB,a,t);
   if (!row) conflict();
   identities(row);
@@ -115,8 +115,8 @@ async function load(env: CloudflareEnv,a: Actor,t: CollectionTarget) {
 }
 
 export async function selectComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
-  const { t } = parse(a,bytes,[]);
-  const { row,files,revision,recheck } = await load(env,a,t);
+  const { t } = parseComposition(a,bytes,[]);
+  const { row,files,revision,recheck } = await loadComposition(env,a,t);
   const base = { version: 1,ownerUserId: a.userId,target: t,revision,subject: row.subject,archivedAt: row.archivedAt };
   if (t.entityKind !== 'draft') {
     return { ...base,from: identities(row).from,attachments: files.filter(f => forwardable(row,f)).map(fileInfo) };
@@ -128,12 +128,12 @@ export async function selectComposition(env: CloudflareEnv,a: Actor,bytes: Uint8
 }
 
 export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
-  const { input,t } = parse(a,bytes,['revision','mode','includeText','attachments']);
+  const { input,t } = parseComposition(a,bytes,['revision','mode','includeText','attachments']);
   const { revision,mode,includeText,attachments } = input;
   if (t.entityKind === 'draft' || !digest(revision) || (mode !== 'replyAll' && mode !== 'forward')
     || typeof includeText !== 'boolean' || !Array.isArray(attachments) || attachments.length>3
     || (mode === 'replyAll' && attachments.length) || (mode === 'forward' && !includeText && !attachments.length)) invalid();
-  const source = await load(env,a,t);
+  const source = await loadComposition(env,a,t);
   if (revision !== source.revision) conflict();
   const quote = includeText ? await plainText(env,source.row) : null;
   const draft = composeLocal(source.row,mode === 'replyAll',quote);
@@ -196,11 +196,11 @@ export async function uploadCompositionBody(env: CloudflareEnv,staged: PreparedB
 }
 
 export async function checkCompositionBody(env: CloudflareEnv,staged: PreparedBodyObject,version: string | undefined) {
-  if ((await head(env,staged.key,staged.sizeBytes,staged.sha256)).version !== version) conflict();
+  if ((await compositionHead(env,staged.key,staged.sizeBytes,staged.sha256)).version !== version) conflict();
 }
 
 export async function patchComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
-  const { input,t } = parse(a,bytes,['revision','operationId','expectedUpdatedAt','bodyRevision',
+  const { input,t } = parseComposition(a,bytes,['revision','operationId','expectedUpdatedAt','bodyRevision',
     'attachmentRevision','attachmentIds','patch']);
   const { revision,operationId,expectedUpdatedAt,bodyRevision,attachmentRevision,attachmentIds } = input;
   if (t.entityKind !== 'draft' || !digest(revision) || typeof operationId !== 'string' || typeof expectedUpdatedAt !== 'string'
@@ -211,7 +211,7 @@ export async function patchComposition(env: CloudflareEnv,a: Actor,bytes: Uint8A
   const prior = await lookup();
   if (prior) return prior;
   try {
-    const { row,files,revision: current,recheck } = await load(env,a,t);
+    const { row,files,revision: current,recheck } = await loadComposition(env,a,t);
     if (revision !== current || row.updatedAt !== expectedUpdatedAt || row.bodyId !== bodyRevision ||
       row.attachmentRevision !== attachmentRevision || JSON.stringify(attachmentIds) !== JSON.stringify(files.map(f => f.id))) conflict();
     const patch = input.patch as Record<string,unknown>;
