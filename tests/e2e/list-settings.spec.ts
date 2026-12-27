@@ -2593,3 +2593,91 @@ test('keeps the inbox tools and focused selection reachable without opening a me
   await assertNoHorizontalOverflow(page);
   await assertNoConsoleErrors(consoleErrors);
 });
+
+test('keeps cached rows only for the active identity and retries that scope once', async ({ page, consoleErrors }) => {
+  await login(page);
+  const list = page.locator('.fm-list-scroll');
+  const rows = list.getByRole('listitem');
+  const first = list.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' });
+  await expect(first).toBeVisible();
+  const firstHeight = (await first.boundingBox())!.height;
+  const identity = 'address:00000000-0000-4000-8000-000000000022';
+  const requests: (string | null)[] = [];
+  const activity: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/workspace/messages/') || path.endsWith('/mailbox/mutate')) activity.push(path);
+  });
+  let release = () => {};
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/workspace/mailbox?**', async (route) => {
+    const scope = new URL(route.request().url()).searchParams.get('identity');
+    requests.push(scope);
+    if (requests.length > 2) return route.continue();
+    if (scope) await hold;
+    await route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_OFFLINE', message: 'Synthetic failure' } } });
+  });
+  try {
+    await page.getByRole('button', { name: '刷新邮件列表', exact: true }).click();
+    await expect(list.getByRole('alert')).toContainText('已保留上次列表');
+    await expect(first).toBeVisible();
+    await page.getByLabel('按邮件身份筛选').selectOption(identity);
+    const loading = list.getByRole('status', { name: '正在加载邮件' });
+    await expect(loading).toBeVisible();
+    await expect(list.getByRole('alert')).toHaveCount(0);
+    await expect(rows).toHaveCount(0);
+    await expect(loading.locator('.skeleton-row').first()).toHaveCSS('height', `${firstHeight}px`);
+    expect(await list.evaluate(el => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight])).toEqual([0, 0]);
+    release();
+    await expect(list.getByRole('alert')).toHaveText(/邮件列表加载失败/u);
+    await expect(list.getByText('邮件列表加载失败', { exact: true })).toHaveCount(1);
+    await expect(rows).toHaveCount(0);
+    await expect(list.getByRole('navigation')).toHaveCount(0);
+    await expect(page.getByRole('checkbox', { name: '选择已加载邮件' })).toBeDisabled();
+    await page.locator('#fm-mail-list').focus();
+    await page.keyboard.press('j');
+    await page.keyboard.press('k');
+    const retry = list.getByRole('button', { name: '重试' });
+    await retry.press('Enter');
+    await expect(list.getByRole('heading', { name: '当前范围内暂无邮件' })).toBeVisible();
+    await expect(list).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(list.getByRole('button', { name: '刷新列表' })).toBeFocused();
+    await expect(list.getByRole('alert')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/message=/u);
+    expect(requests).toEqual([null, identity, identity]);
+    expect(activity).toEqual([]);
+  } finally {
+    release();
+  }
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors.filter((entry) => !/^Failed to load resource: the server responded with a status of 503/u.test(entry)));
+});
+
+test('distinguishes an empty category from the Inbox and keeps empty refresh failures actionable', async ({ page }) => {
+  await login(page);
+  await page.goto('/?folder=inbox&category=updates', { waitUntil: 'domcontentloaded' });
+  const list = page.locator('.fm-list-scroll');
+  await expect(list.getByRole('heading', { name: '此分类暂无邮件' })).toBeVisible();
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/workspace/mailbox?**', async route => {
+    await gate;
+    await route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_OFFLINE', message: 'Synthetic failure' } } });
+  }, { times: 1 });
+  try {
+    await page.getByRole('button', { name: '刷新邮件列表', exact: true }).click();
+    await expect(list.getByRole('status', { name: '正在加载邮件' })).toBeVisible();
+    await expect(list.getByRole('button')).toHaveCount(0);
+    release();
+    await expect(list.getByRole('alert')).toContainText('邮件列表加载失败');
+    await expect(list.getByText('此分类暂无邮件')).toHaveCount(0);
+    await list.getByRole('button', { name: '重试' }).click();
+    await expect(list.getByRole('heading', { name: '此分类暂无邮件' })).toBeVisible();
+    await list.getByRole('button', { name: '清除搜索和筛选' }).click();
+    await expect(list.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' })).toBeVisible();
+    await expect(page).not.toHaveURL(/category=|message=/u);
+  } finally {
+    release();
+  }
+});
