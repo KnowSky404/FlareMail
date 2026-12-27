@@ -241,13 +241,13 @@
 
         {#if isInbound && (inboundDetailPending || inboundDetailError || (inboundDetail?.attachments.length ?? 0) > 0)}
           <div class="mt-6">
-            <AttachmentList attachments={inboundDetail?.attachments ?? []} loading={inboundDetailPending} error={inboundDetailError} />
+            <AttachmentList {message} attachments={inboundDetail?.attachments ?? []} loading={inboundDetailPending} error={inboundDetailError} />
           </div>
         {/if}
 
         {#if isSent && workspaceAttachments.length > 0}
           <div class="mt-6">
-            <AttachmentList attachments={workspaceAttachments} loading={workspaceBodyPending} error={workspaceBodyError} />
+            <AttachmentList {message} attachments={workspaceAttachments} loading={workspaceBodyPending} error={workspaceBodyError} />
           </div>
         {/if}
 
