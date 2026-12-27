@@ -222,7 +222,8 @@
   let trashHasMore = $state(false);
   let trashLoading = $state(false);
   let trashLoaded = $state(false);
-  let trashError = $state('');
+  let trashRefreshing = $state(false);
+  let trashError = $state<'load' | 'page' | null>(null);
   let emptyTrashConfirmOpen = $state(false);
   let activeSection = $state<AppSection>('inbox');
   let userLabels = $state<MailUserLabel[]>([]);
@@ -337,7 +338,7 @@
   let profileStatus = $state('');
   let pending = $state(false);
   let mailboxLoading = $state(false);
-  let mailboxError = $state('');
+  let mailboxError = $state<'load' | 'page' | null>(null);
   let mailboxLoadingMore = $state(false);
   let mailboxRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let workspaceSync: WorkspaceSyncController | null = null;
@@ -404,16 +405,21 @@
       trashItems = result.items;
       trashHasMore = result.hasMore;
       trashLoaded = true;
-      trashError = '';
+      trashError = null;
       acceptMetrics(result.metrics, null);
       if (activeSection === 'trash' && (!selectedMessageId || !result.items.some((item) => item.id === selectedMessageId))) {
         selectedMessageId = isTurningCurrentPage() ? null : result.items[0]?.id ?? null;
       }
     },
-    onLoading: (loading) => (trashLoading = loading),
+    onLoading: (loading) => {
+      trashLoading = loading;
+      // A refresh of a cached first page is pending without a blocking load.
+      trashRefreshing = !loading && trashController.isPending;
+      if (loading || trashRefreshing) trashError = null;
+    },
     onError: () => {
       trashLoaded = true;
-      trashError = t('mail.listError');
+      trashError = isTurningCurrentPage() ? 'page' : 'load';
     }
   });
 
@@ -592,7 +598,16 @@
   // search results. The search input can already contain the next query.
   const readingTrash = $derived(activeSection === 'trash' ||
     Boolean(displayedMailboxPage?.query && parseMailSearchQuery(displayedMailboxPage.query).filters.is.includes('trash')));
+  // A cancelled or failed navigation can leave the last page in memory.
+  // Only expose it to rows, keyboard navigation and bulk controls in its own scope.
   const pagingDisabled = $derived(activeSection !== 'trash' && !matchesActiveMailboxScope(displayedMailboxPage));
+  const listRefreshing = $derived(activeSection === 'trash' ? trashRefreshing : mailboxRefreshing);
+  const listLoading = $derived(activeSection === 'trash'
+    ? trashLoading && (!trashLoaded || !trashItems.length)
+    : mailboxLoading || (pagingDisabled && !mailboxError));
+  const listCountKnown = $derived(activeSection === 'trash'
+    ? trashLoaded && (!trashError || trashItems.length > 0)
+    : !pagingDisabled && sameIdentityScope(metricsIdentity, mailIdentityFilter));
 
   $effect(() => {
     activeSection = urlSection;
@@ -617,7 +632,9 @@
     if (!authenticated || authExpired) return;
     untrack(() => {
       clearMailboxRefreshTimer();
+      dismissRefreshNotice();
       if (section === 'profile' || section === 'trash') { mailboxController.cancel(); return; }
+      mailboxError = null;
       const navigate = () => { void mailboxController.navigate(section, query, filter, identity, label, category); };
       if (mailboxPages?.[section]?.query !== query && query.trim()) {
         mailboxController.cancel();
@@ -773,7 +790,7 @@
   const activeAttentionPage = $derived(activeSection === 'sent' && mailFilter === 'attention' &&
     matchesActiveMailboxScope(mailboxPages?.sent));
   const visibleMessages = $derived.by(() =>
-    activeMessages.filter((message) => {
+    pagingDisabled ? [] : activeMessages.filter((message) => {
       const matchesFilter =
         mailFilter === 'all' || activeAttentionPage ||
         (mailFilter === 'unread' && !message.read) ||
@@ -782,7 +799,7 @@
     })
   );
   const visibleThreads = $derived.by(() =>
-    (activeSection === 'inbox' && (mailboxPages?.inbox?.category ?? 'all') !== inboxCategory ? [] : activeThreads).filter((thread) => {
+    pagingDisabled ? [] : activeThreads.filter((thread) => {
       const matchesFilter =
         mailFilter === 'all' || activeAttentionPage ||
         (mailFilter === 'unread' && thread.unreadCount > 0) ||
@@ -1199,7 +1216,7 @@
       trashItems = [];
       trashHasMore = false;
       trashLoaded = false;
-      trashError = '';
+      trashError = null;
     }
     const next = workspaceViewStateFromSnapshot(workspace, options);
     profile = next.profile;
@@ -1296,7 +1313,7 @@
     trashHasMore = false;
     trashLoading = false;
     trashLoaded = false;
-    trashError = '';
+    trashError = null;
     authExpired = false;
     authRecoveryPending = false;
     authRecoveryError = '';
@@ -1817,16 +1834,27 @@
   function clearMailFilters() {
     searchQuery = '';
     mailFilter = 'all';
-    mailIdentityFilter = null;
     selectedMessageId = null;
     selectedMessageIds = [];
     bulkThreadScope = 'selected';
     mobileDetailOpen = false;
     inboxCategory = 'all';
-    updateWorkspaceUrl({ query: '', filter: 'all', category: 'all', identityFilter: null, messageId: null }, true);
+    updateWorkspaceUrl({ query: '', filter: 'all', category: 'all', messageId: null }, true);
+  }
+
+  // A refresh can finish after navigation or after a newer refresh starts.
+  // Only retire our own success notice, never another operation's error or undo.
+  let refreshNotice: string | undefined;
+  let refreshRevision = 0;
+  function dismissRefreshNotice() {
+    refreshRevision++;
+    if (refreshNotice) toastController.dismiss(refreshNotice);
+    refreshNotice = undefined;
   }
 
   async function refreshWorkspace(announce = true, preservePage = false) {
+    dismissRefreshNotice();
+    const revision = refreshRevision;
     mailboxController.invalidate();
     metricsCache.clear();
     metricsRequest.cancel();
@@ -1838,8 +1866,8 @@
     if (activeSection === 'trash') {
       if (mailIdentityFilter) await refreshMetrics(mailIdentityFilter, true);
       const refreshed = await trashController.refresh();
-      if (refreshed) {
-        if (announce) notify(t('notify.trashRefreshed'), 'success');
+      if (refreshed && announce && revision === refreshRevision) {
+        refreshNotice = notify(t('notify.trashRefreshed'), 'success');
       }
       return;
     }
@@ -1860,7 +1888,7 @@
         if (current?.folder === 'sent' && current.id === selectedMessage?.id && deliveryDetailPendingId !== current.id) {
           void loadDeliveryDetail(current, true);
         }
-        notify(t('notify.mailboxRefreshed'), 'success');
+        if (revision === refreshRevision) refreshNotice = notify(t('notify.mailboxRefreshed'), 'success');
       }
     }
   }
@@ -2063,7 +2091,7 @@
     mailbox = merged.mailbox;
     mailboxPages = merged.mailboxPages;
     if (page.metrics) acceptMetrics(page.metrics, page.identityFilter ?? null);
-    mailboxError = '';
+    mailboxError = null;
     const currentMessages = merged.mailboxPages?.[page.folder]?.messages ?? [];
     if (activeSection === page.folder) {
       const selectable = (id: string) => page.folder === 'inbox' || page.folder === 'sent' || page.folder === 'archive'
@@ -2201,12 +2229,12 @@
       applyMailboxPage(page, append);
     },
     onLoading: (loading, append) => {
-      if (loading && !append) mailboxError = '';
+      if (loading) mailboxError = null;
       mailboxLoading = loading && !append;
       mailboxLoadingMore = loading && append;
     },
-    onError: () => { mailboxError = t('mail.listError'); },
-    onRefreshing: (refreshing) => { mailboxRefreshing = refreshing; if (refreshing) mailboxError = ''; }
+    onError: () => { mailboxError = isTurningCurrentPage() ? 'page' : 'load'; },
+    onRefreshing: (refreshing) => { mailboxRefreshing = refreshing; if (refreshing) mailboxError = null; }
   });
 
   async function loadMoreMailbox() {
@@ -3891,7 +3919,7 @@
                     title={activeSection === 'label' ? userLabels.find((label) => label.id === activeLabelId)?.name : undefined}
                     {readingLayout}
                     onToggleReadingLayout={toggleReadingLayout}
-                    count={(searchQuery.trim() || mailFilter === 'attention' || (activeSection === 'inbox' && inboxCategory !== 'all')) && activeSection !== 'trash'
+                    count={!listCountKnown ? null : (searchQuery.trim() || mailFilter === 'attention' || (activeSection === 'inbox' && inboxCategory !== 'all')) && activeSection !== 'trash'
                       ? mailboxPages?.[activeSection]?.searchTotal ?? 0
                       : activeSection === 'inbox' ? metrics.inboxCount
                         : activeSection === 'archive' ? metrics.archiveCount
@@ -3899,12 +3927,12 @@
                             : activeSection === 'label' ? mailboxPages?.label?.searchTotal ?? activeMessages.length
                           : activeSection === 'sent' ? metrics.sentCount
                             : activeSection === 'drafts' ? metrics.draftsCount : activeMessages.length}
-                    unreadCount={activeSection === 'inbox' && inboxCategory === 'all' ? unreadCount : 0}
+                    unreadCount={listCountKnown && activeSection === 'inbox' && inboxCategory === 'all' ? unreadCount : 0}
                     query={searchQuery}
                     filter={mailFilter}
                     identityFilter={mailIdentityFilter}
                     identityOptions={mailIdentityOptions}
-                    loading={activeSection === 'trash' ? trashLoading && !trashLoaded : mailboxLoading}
+                    loading={activeSection === 'trash' ? trashLoading || trashRefreshing : mailboxLoading || mailboxRefreshing || mailboxLoadingMore}
                     onQueryChange={handleSearchQueryChange}
                     onFilterChange={handleFilterChange}
                     onIdentityFilterChange={handleIdentityFilterChange}
@@ -4019,8 +4047,9 @@
                     query={searchQuery}
                     filter={mailFilter}
                     viewKey={`${mailboxViewScope}:${activeSection === 'trash' ? trashPageNumber : mailboxPageNumber}`}
-                    refreshing={mailboxRefreshing}
-                    loading={activeSection === 'trash' ? trashLoading && !trashLoaded : mailboxLoading}
+                    identityScoped={Boolean(mailIdentityFilter)}
+                    refreshing={listRefreshing}
+                    loading={listLoading}
                     loadingMore={activeSection === 'trash' ? trashLoading : mailboxLoadingMore}
                     {pagingDisabled}
                     error={activeSection === 'trash' ? trashError : mailboxError}
@@ -4028,8 +4057,6 @@
                     onSelect={handleSelectMessage}
                     onSelectThread={handleSelectThread}
                     onToggleStar={activeSection === 'trash' ? undefined : handleToggleStar}
-                    onQueryChange={handleSearchQueryChange}
-                    onFilterChange={handleFilterChange}
                     onClearFilters={clearMailFilters}
                     onRefresh={refreshWorkspace}
                     pageNumber={activeSection === 'trash' ? trashPageNumber : mailboxPageNumber}

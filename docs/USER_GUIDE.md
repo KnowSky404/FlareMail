@@ -53,6 +53,7 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 - Returning to a recently visited mailbox/category restores the cached list and
   loaded pages immediately. Older views refresh in the background; use Refresh
   to fetch changes immediately.
+- If a refresh fails, the previous list stays visible only for the same view. Choose Retry to reload it. Clear search and filters resets the query, message filter and Inbox category while keeping the selected domain or address. Choose All addresses to expand the scope.
 - Use the checkbox to select a row or the star after the date to flag a message without opening it. In the wide list, hover over a row or Tab through it to reach the other actions. Touch screens show these actions directly in the wide list.
 - In the Inbox, the checkbox beside the categories selects the loaded messages. Selecting messages expands the bulk tools. For conversations, check the scope before choosing an action. On narrow screens the action buttons appear below the selection count.
 - Star messages, mark them read/unread, archive them, or move them to Trash. A recent delete can be undone; messages in Trash can be restored. Trash spans the Owner's workspace.

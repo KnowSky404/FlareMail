@@ -28,7 +28,7 @@
     title
   }: {
     activeSection: AppSection;
-    count?: number;
+    count?: number | null;
     unreadCount?: number;
     query?: string;
     filter?: MailFilter;
@@ -59,7 +59,7 @@
   });
 
   const heading = $derived(title || sectionLabels[activeSection]);
-  const countLabel = $derived(query.trim() || filter === 'attention'
+  const countLabel = $derived(count === null ? null : query.trim() || filter === 'attention'
     ? translateCount(i18n.locale, 'mail.resultCount', count)
     : translateCount(i18n.locale, 'mail.folderCount', count));
   const identityValue = $derived(identityFilter ? `${identityFilter.kind}:${identityFilter.id}` : '');
@@ -100,7 +100,7 @@
   <div class="flex min-h-8 items-center justify-between gap-3">
     <div class="flex min-w-0 items-baseline gap-2">
       <h1 class="truncate text-lg font-semibold tracking-tight text-[var(--fm-text)]">{heading}</h1>
-      <span class="shrink-0 text-xs tabular-nums text-[var(--fm-text-muted)]">{countLabel}</span>
+      {#if countLabel}<span class="shrink-0 text-xs tabular-nums text-[var(--fm-text-muted)]">{countLabel}</span>{/if}
       {#if unreadCount > 0 && activeSection !== 'drafts'}
         <span class="shrink-0 text-xs text-[var(--fm-primary)]">{translateCount(i18n.locale, 'mail.unreadCount', unreadCount)}</span>
       {/if}

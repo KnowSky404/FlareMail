@@ -303,7 +303,6 @@
 
 <style>
   .mail-list-item {
-    --row-height: clamp(80px, 9vh, 88px);
     padding-inline: 12px 4px;
   }
   .mail-list-item-button { min-height: calc(var(--row-height) - 1px); }
@@ -322,9 +321,7 @@
     --fm-text-muted: var(--fm-text-secondary);
   }
 
-  :global([data-density='compact']) .mail-list-item { --row-height: 68px; }
-  .mail-list-item.wide-row { --row-height: 48px; padding-right: 8px; }
-  :global([data-density='compact']) .wide-row { --row-height: 40px; }
+  .mail-list-item.wide-row { padding-right: 8px; }
   .wide-row .row-avatar { display: none; }
   .wide-row .row-actions { display: inline-flex; }
   .wide-row .row-content {
@@ -341,10 +338,6 @@
       opacity: 0;
       pointer-events: none;
     }
-  }
-  @media (max-width: 900px), (any-pointer: coarse) {
-    .mail-list-item:not(.wide-row) { --row-height: 84px; }
-    .mail-list-item.wide-row { --row-height: 48px; }
   }
   @media (max-width: 767px) {
     .row-select + .mail-list-item-button { padding-inline: 0 4px; column-gap: 4px; }

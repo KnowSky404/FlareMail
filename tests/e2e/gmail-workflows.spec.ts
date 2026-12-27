@@ -294,11 +294,17 @@ test('loads categories from the server and preserves deep links, history, pagina
     await expect(page.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
     const reset = page.waitForResponse((response) => mailboxResponse(response, 'all', false)
       && !new URL(response.url()).searchParams.has('q')
-      && !new URL(response.url()).searchParams.has('identity'));
+      && new URL(response.url()).searchParams.get('identity') === `address:${supportAddressId}`);
     await page.getByRole('button', { name: '清除搜索和筛选', exact: true }).click();
     await reset;
-    await expect(page).not.toHaveURL(/category=|q=|identity=|message=/u);
+    await expect(page).not.toHaveURL(/category=|q=|message=/u);
     await expectCategory(page, '全部', 'all');
+    const scope = page.getByLabel('按邮件身份筛选');
+    await expect(scope).toHaveValue(`address:${supportAddressId}`);
+    expect(new URL(page.url()).searchParams.get('identity')).toBe(`address:${supportAddressId}`);
+    await expect(row(page, 'E2E Inbox Welcome')).toHaveCount(0);
+    await scope.selectOption('');
+    await expect(page).not.toHaveURL(/category=|q=|identity=|message=/u);
     await expect(row(page, 'E2E Inbox Welcome')).toBeVisible();
     await expect(page.getByRole('region', { name: '邮件详情' })).toBeHidden();
   } finally {
