@@ -1,10 +1,10 @@
-export const FLAREMAIL_SCHEMA_VERSION = 51;
+export const FLAREMAIL_SCHEMA_VERSION = 52;
 
 export function isSupportedWorkspaceSchemaVersion(version: number | null | undefined): version is number {
-  return version === 44 || version === 45 || version === 46 || version === 47 || version === 48 || version === 49 || version === 50 || version === FLAREMAIL_SCHEMA_VERSION;
+  return version === 44 || version === 45 || version === 46 || version === 47 || version === 48 || version === 49 || version === 50 || version === 51 || version === FLAREMAIL_SCHEMA_VERSION;
 }
 
-/** Migrations 0043 through 0051 add optional integrations. The core runtime can be deployed before migrating. */
+/** Migrations 0043 through 0052 add optional integrations. The core runtime can be deployed before migrating. */
 export function isWorkspaceRuntimeSchemaVersion(version: number | null | undefined): version is number {
   return version === 42 || version === 43 || isSupportedWorkspaceSchemaVersion(version);
 }

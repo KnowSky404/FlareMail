@@ -153,6 +153,17 @@ describe('/api/readiness', () => {
     expect((await health(database)).status).toBe(503);
   });
 
+  test('requires the filing clock, all source triggers and earlier send protections on 52', async () => {
+    for (const part of ['DROP TABLE workspace_filing_clock','DELETE FROM workspace_filing_clock',
+      'DROP TRIGGER filing_inbound_update','DROP TRIGGER filing_message_delete','DROP TABLE workspace_confirmed_sends']) {
+      using database = new Database(':memory:');
+      applyMigrations(database,'0052_filing_generation.sql');
+      expect((await health(database)).status).toBe(200);
+      database.exec(part);
+      expect((await health(database)).status).toBe(503);
+    }
+  });
+
   test('requires durable send claims and identity generation on 51', async () => {
     for (const part of ['TABLE workspace_confirmed_sends','TABLE workspace_send_clock','TRIGGER confirmed_addresses_update']) {
       using database = new Database(':memory:');

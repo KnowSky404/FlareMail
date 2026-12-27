@@ -690,7 +690,8 @@ describe('versioned D1 migrations', () => {
       '0048_draft_composition.sql',
       '0049_draft_create.sql',
       '0050_draft_file_operations.sql',
-      '0051_confirmed_send.sql'
+      '0051_confirmed_send.sql',
+      '0052_filing_generation.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1190,11 +1191,31 @@ test('0051 preserves schema 50 drafts, generations and attachment history', () =
   db.exec(`INSERT INTO workspace_draft_file_operations VALUES(printf('%047d',1),'u','d',printf('%064d',1),
     'add','file','now',NULL,1,123)`);
   const before = db.query('SELECT * FROM workspace_draft_generations').all();
-  applyMigrations(db);
+  db.exec(readFileSync(join(migrationsDirectory,'0051_confirmed_send.sql'),'utf8'));
   expect(tableCount(db,'workspace_draft_file_operations')).toBe(1);
   expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 51 });
   expect(db.query('SELECT * FROM workspace_draft_generations').all()).toEqual(before);
   expect(db.query('SELECT bcc_json FROM workspace_drafts').get()).toEqual({ bcc_json: '[opaque' });
   expect(tableCount(db,'workspace_confirmed_sends')).toBe(0);
   expect(tableCount(db,'workspace_send_clock')).toBe(1);
+});
+
+test('0052 preserves 51 claims and separately observes metadata ABA on both sources', () => {
+  using db = createDatabase();
+  applyMigrationsThrough(db,'0051_confirmed_send.sql');
+  db.exec(`INSERT INTO workspace_confirmed_sends VALUES('confirm','d','u',printf('%064d',1),printf('%064d',1),'unknown','now',NULL);
+    INSERT INTO email_messages(id,"from","to",subject,"timestamp",raw_key) VALUES('m','f','t','sub','now','key');
+    INSERT INTO workspace_messages(id,user_id,folder,from_name,from_email,to_name,to_email,sent_at)
+      VALUES('m','u','inbox','F','f','T','t','now')`);
+  applyMigrations(db);
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 52 });
+  expect(tableCount(db,'workspace_confirmed_sends')).toBe(1);
+  const generation = () => db.query('SELECT generation FROM workspace_filing_clock').get();
+  // The Web unsubscribe verifier changes only headers and expects one direct change.
+  db.exec(`UPDATE email_messages SET headers_json='[{}]'`);
+  expect(generation()).toEqual({ generation: 0 });
+  for (const table of ['workspace_messages','email_messages']) {
+    db.exec("UPDATE "+table+" SET ai_inbox_category='security';UPDATE "+table+" SET ai_inbox_category=NULL");
+  }
+  expect(generation()).toEqual({ generation: 4 });
 });

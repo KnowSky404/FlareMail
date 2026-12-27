@@ -666,7 +666,7 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
-## Create one plain-text draft (composition v1, schemas 49–51)
+## Create one plain-text draft (composition v1, schemas 49–52)
 
 These three routes use the normal authenticated Owner session, the standard
 `{ok:true,data,requestId}` response and no query parameters. Writes require
@@ -743,7 +743,7 @@ resubmit, or mint a replacement operation to resolve uncertainty.
 
 ## Draft composition v1
 
-Use the normal authenticated Owner session on schemas 48–51. Base path
+Use the normal authenticated Owner session on schemas 48–52. Base path
 `/api/workspace/composition/v1`. Responses use the standard `data` envelope.
 Use same-origin protection and UTF-8 JSON except for binary attachment commands. No query keys on
 POST or PATCH. Unknown and duplicate keys, including nested duplicates,
@@ -843,7 +843,7 @@ replay or infer success from a mailbox refresh.
 
 ### Draft attachment operations
 
-Schemas 50 and 51 only. Use the authenticated Owner session and existing same-origin
+Schemas 50–52 only. Use the authenticated Owner session and existing same-origin
 write protection. Select an active plain-text draft with `POST /selection`
 first. Preserve its exact target, revision, versions and ordered complete
 attachment records. Never infer an ID from a filename. Each command acts on
@@ -962,7 +962,7 @@ draft creation, mark-read, HTML loading, file download, upload or send.
   A missing, truncated or HTML-only body cannot be quoted. Recheck the
   selection after every interruption. Never treat preview as a send grant.
 
-### Save a confirmed Reply All or Forward preview (schemas 49–51)
+### Save a confirmed Reply All or Forward preview (schemas 49–52)
 
 Use the existing selection and preview above. Only unarchived, active
 Inbox or Sent sources with an exact current managed identity qualify. Review
@@ -1052,7 +1052,7 @@ creation. Reconcile and reselect before any later explicit field edits.
 Stale or unavailable evidence requires a new review. Saving does not send
 mail or mark the original as read.
 
-## Confirm one saved draft (simulation v1, schema 51)
+## Confirm one saved draft (simulation v1, schemas 51–52)
 
 This opt-in contract exercises one local fake handoff. It cannot send external mail.
 Use the authenticated Owner cookie and same-origin write protections. The Worker
@@ -1328,7 +1328,7 @@ fresh integrity check.
 
 ## Single-file binary export v4
 
-Use this opt-in read only on schemas 47–51 with the current authenticated
+Use this opt-in read only on schemas 47–52 with the current authenticated
 Owner session. Start from one explicitly selected attachment of a current
 unarchived message. Construct the URL on the configured mailbox origin.
 Never follow a supplied download URL, redirect to another origin, or retry
@@ -1656,7 +1656,7 @@ never as HTML. BCC, raw MIME, attachment bytes and secrets are not searchable.
 ### Typed organization v1
 
 Use the existing authenticated Owner session, JSON responses under `data`, and
-the normal same-origin write protections. All routes require schemas 47–51 and
+the normal same-origin write protections. The original actions require schemas 47–52 and
 reject URL parameters. Both POST requests take UTF-8 JSON of at most 32 KiB
 with exactly the keys specified below. Duplicate keys, unknown fields, implicit
 selections and fallback to older mutations are forbidden.
@@ -1732,10 +1732,84 @@ Malformed input returns 400. Conflict (409) requires inspection and fresh
 confirmation for any new command. A stale or changed session requires
 reauthentication. Older schemas return 503 for this opt-in feature.
 
+#### Recoverable Trash and Inbox category actions (schema 52)
+
+These two opt-in actions reuse the organization v1 paths, authenticated Owner,
+32 KiB request limit, ordering, 1–8 item bound, receipt shape, 24-hour lifetime
+and GET headers above. Their selection and POST shapes and **raw-byte**
+request hash are distinct. Existing actions keep their original digest.
+Never send a generic mutation, delete, category or label request as fallback.
+
+1. `POST /api/workspace/organization/v1/selection` with exactly
+   `{ownerUserId,action,category,scope,targets}`. Each target is exactly
+   `{entityKind,id,folder,addressId,domainId,addressEmail}`. Use the typed
+   underlying folder and public ID rules above. Include the exact managed
+   email matching the stored envelope recipient for Inbox, or stored From
+   for Sent and drafts. Do not infer it from display headers. Obtain the
+   identity from the active mailbox and managed address directory.
+2. Set `scope` to exactly `{section,category,labelId}`. Use one section
+   `inbox`, `archive` (archived Inbox), `sent`, `drafts`, `starred` or `label`.
+   For `label`, pin a current owned label ID, otherwise use null. Use the
+   current Inbox source category or `all`. Other sections require `all`.
+   Only the selected rows participate. Never send thread keys, a query,
+   implicit all-results selection or an automatically split operation.
+3. For `action:"trash"` the top-level `category` must be null. Trash requires
+   an ID accepted by typed restore. Raw IDs allow ASCII letters, digits,
+   underscore, colon and hyphen, no dots or leading `email:`. The one public
+   `email:` prefix is mandatory for inbound only. The whole public ID is
+   at most 256 characters. The existing typed restore projection must find
+   every moved item in the same transaction, with its original folder,
+   archive timestamp and identity. Recover with a **fresh** selection from
+   `/api/workspace/trash/restore/v1`. No permanent deletion is involved.
+4. For `action:"setCategory"` use only active unarchived Inbox and specify
+   `primary`, `transactions`, `security`, `updates`, `subscriptions`,
+   `promotions` or explicit null to clear a manual override. The Web aliases
+   `social` and `forums` are invalid here. Setting the current automatic
+   result as an explicit override is a change. Repeating an existing override
+   or resetting an already automatic row rejects the entire selection.
+5. Verify `data.version:1`, Owner, action, category, scope, catalog and
+   ordered selection. Each item has all six target fields plus `subject`,
+   `read`, `starred`, `archivedAt`, `labelIds`, `inboxCategory` (effective),
+   `inboxCategoryOverride` and opaque `revision`. Both category fields are
+   null outside ordinary Inbox. Show the current rows and proposed effect.
+   If any client edit, upload or send is pending or unresolved, stop and
+   reconcile first. Cancel the selection on a changed view or identity.
+6. After explicit confirmation, `POST /api/workspace/organization/v1` with
+   exactly those five selection fields plus a new `operationId` in the format
+   above. Add only `revision` to each six-field target. Maintain target order.
+   Persist the operation ID and lowercase SHA-256 over the **exact UTF-8
+   request body bytes** before transmission. Every byte including whitespace
+   is significant. No BOM, duplicate fields, URL parameters or POST receipt
+   headers. Verify every receipt field including action and affected count.
+   A response lost after submission permits only the existing organization
+   receipt GET. A missing, expired or unverifiable receipt leaves the result
+   unknown. Never retry or derive a historical outcome from a list refresh.
+
+The following synthetic digest vector without a trailing newline hashes to
+`47b2305f07473bcc35651cdc56f760fb0cd89eba3037abaef0464d3cbed2ba35`.
+Its operation time and revision are illustrative.
+
+```json
+{"ownerUserId":"u","action":"setCategory","category":null,"scope":{"section":"inbox","category":"updates","labelId":null},"targets":[{"entityKind":"inbound","id":"email:m","folder":"inbox","addressId":"a","domainId":"d","addressEmail":"a@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"operationId":"1800000000.12345678-1234-4abc-8def-123456789abc"}
+```
+
+The selection binds the proposed effect, section, current identity, managed
+domain, active session, document, labels, underlying state, source version
+and category inputs. A new message or unrelated identity change can invalidate
+a review. The server rejects ambiguous mappings, unavailable versions, missing
+draft generations, outstanding staged draft bodies or file operations, unsafe
+file states and unresolved send claims. For safety this includes Sent rows
+with queued, submitting, delayed or failed current delivery status or unfinished
+attempts. An unobservable local edit must be handled by the client. Only
+metadata changes. No content, attachment or raw object reads, provider calls,
+mark-read, automatic categorization requests or quarantine release are needed.
+Schema 51 and earlier refuse these actions. See [scope and negative
+cases](specs/typed-trash-category.md).
+
 ### Verified collection details v1
 
 Use these two opt-in GET endpoints with an active Owner session. They are
-available on schemas 46–51 with the separately approved server-only
+available on schemas 46–52 with the separately approved server-only
 `SEARCH_PROOF_SIGNING_KEY`. They derive a collection-specific session key
 with HMAC-SHA256 and separate purposes for cursors, revisions and selections.
 Search proofs and ordinary mailbox cursors cannot be interchanged with them.
@@ -1964,7 +2038,7 @@ maintenance command does not perform remote destructive trash cleanup.
 ### Typed single-item Trash restore v1
 
 Use only `/api/workspace/trash/restore/v1` with a current Owner mailbox session and
-schema 46 through 51. This opt-in contract never falls back to ID-only Web operations.
+schema 46 through 52. This opt-in contract never falls back to ID-only Web operations.
 Responses below describe the normal `data` envelope. No R2, send, purge, read
 flag change or release from quarantine is part of this contract.
 

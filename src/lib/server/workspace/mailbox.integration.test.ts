@@ -1,5 +1,6 @@
+import { restore, restoreList, restoreDetail } from './trash-restore';
 import { lookupOrganization, organize, previewOrganization } from './organization';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { hashSessionToken } from '$lib/server/auth/token';
 import { collectionDetail, collectionPage } from './collection-detail';
 import { activeSearchPage, activeSearchBody } from './active-search';
@@ -2429,5 +2430,203 @@ describe('typed organization v1', () => {
     await expect(post({ ...cmd,targets: cmd.targets.reverse() })).rejects.toMatchObject({ status: 409 });
     await expect(post({ ...cmd,operationId: op(-86401) })).rejects.toMatchObject({ status: 410 });
     await expect(lookupOrganization(DB,{ ...actor,userId: 'other' },cmd.operationId,first.requestSha256)).rejects.toMatchObject({ status: 404 });
+  });
+
+  function filing() {
+    const state = setup();
+    const { database,DB } = state;
+    database.exec('UPDATE workspace_schema_metadata SET schema_version=52');
+    const read = (section: string,targets: typeof message[],category: string|null=null,action='trash',filter='all',labelId: string|null=null) => ({
+      ownerUserId,action,category,scope: { section,category: filter,labelId },
+      targets: targets.map(t => ({ ...t,addressEmail: 'ada@example.test' }))
+    });
+    const preview = (input: unknown) => previewOrganization(DB,actor,bytes(input));
+    const confirm = async (input: ReturnType<typeof read>) => {
+      const { items } = await preview(input);
+      return { ...input,operationId: op(),targets: input.targets.map((t,i) => ({ ...t,revision: items[i].revision })) };
+    };
+    const list = async () => (await restoreList(DB,actor,new URLSearchParams('limit=40'))).items;
+    const undo = async (id: string) => {
+      const t = (await list()).find(v => v.id===id)!;
+      expect(await restoreDetail(DB,actor,t,t.revision)).toMatchObject({ item: t });
+      return restore(DB,actor,t,bytes({ ownerUserId,revision: t.revision,operationId: op() }));
+    };
+    return { ...state,read,preview,confirm,list,undo };
+  }
+
+  test('filing moves typed Inbox, Archive, Sent and drafts through the actual restore reader', async () => {
+    const { database,read,preview,confirm,post,list,undo } = filing();
+    database.exec(`INSERT INTO workspace_email_states(id,user_id,email_message_id,is_read,is_starred,archived_at)
+      VALUES('state','user-1','incoming-1',1,1,'2026-08-13T10:00:00Z');
+      INSERT INTO mail_message_labels VALUES('user-1','work','inbound','incoming-1','then');
+      INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key,relation_type)
+        VALUES('f','user-1','draft-1','a.txt','unused','draft')`);
+    for (const [section,t] of [['inbox',message],['archive',inbound],['sent',sent],['drafts',draft]] as const) {
+      const input = read(section,[t]);
+      const before = await preview(input);
+      expect(JSON.stringify(before)).not.toMatch(/private|synthetic|body|raw_key|categorySender|snapshot|subject_json|r2_key/iu);
+      const command = await confirm(input);
+      expect(await post(command)).toMatchObject({ action: 'trash',affected: 1,outcome: 'committed' });
+      expect(await list()).toMatchObject([{ id: t.id,entityKind: t.entityKind,originalFolder: section }]);
+      await expect(preview(input)).rejects.toMatchObject({ status: 409 });
+      await undo(t.id);
+      expect(await list()).toHaveLength(0);
+      expect((await preview(input)).items[0].revision).not.toBe(before.items[0].revision);
+      await expect(post({ ...command,operationId: op() })).rejects.toMatchObject({ status: 409 });
+      expect((await post(command)).outcome).toBe('committed');
+      expect(await list()).toHaveLength(0);
+    }
+    expect(database.query('SELECT body,bcc_json,attachment_revision FROM workspace_drafts').get())
+      .toEqual({ body: 'draft body',bcc_json: '[private-bcc]',attachment_revision: 2 });
+    expect(database.query('SELECT is_read,is_starred,archived_at FROM workspace_email_states').get())
+      .toEqual({ is_read: 1,is_starred: 1,archived_at: '2026-08-13T10:00:00Z' });
+    expect(database.query('SELECT message_kind FROM mail_message_labels').get()).toEqual({ message_kind: 'inbound' });
+    expect(database.query('SELECT r2_key,state FROM workspace_attachments').get()).toEqual({ r2_key: 'unused',state: 'ready' });
+    expect(database.query('SELECT status FROM workspace_delivery_statuses').get()).toEqual({ status: 'delivered' });
+  });
+
+  test('filing sets all six overrides and resets to retained automatic metadata for both Inbox sources', async () => {
+    const { database,read,confirm,preview,post } = filing();
+    database.exec("UPDATE email_messages SET ai_inbox_category='promotions';UPDATE workspace_messages SET subject='Security alert'");
+    for (const category of ['primary','transactions','security','updates','subscriptions','promotions',null]) {
+      const request = read('inbox',[message,inbound],category,'setCategory');
+      const cmd = await confirm(request);
+      expect(await post(cmd)).toMatchObject({ action: 'setCategory',affected: 2 });
+      await expect(preview(request)).rejects.toMatchObject({ status: 409 });
+      expect((await preview(read('inbox',[message,inbound]))).items).toMatchObject([
+        { inboxCategory: category??'security',inboxCategoryOverride: category },
+        { inboxCategory: category??'promotions',inboxCategoryOverride: category }
+      ]);
+    }
+    expect(database.query('SELECT ai_inbox_category,text_body FROM email_messages').get())
+      .toEqual({ ai_inbox_category: 'promotions',text_body: 'incoming body' });
+  });
+
+  test('filing rejects mixed APIs, obsolete aliases, invalid scopes, stale claims and changed request bytes', async () => {
+    const { DB,post,count,preview,read,confirm } = filing();
+    const q = read('inbox',[message]);
+    const t = q.targets[0];
+    for (const request of [{ ...q,ownerUserId: 'other' },{ ...q,action: 'empty' },{ ...q,threadScope: 'owner' },
+      { ...q,targets: [] },{ ...q,targets: [t,t] },{ ...q,targets: Array(9).fill(t) },
+      { ...q,targets: [{ ...t,id: 'bad.id' }] },{ ...q,targets: [{ ...t,domainId: 'other' }] },
+      { ...q,targets: [{ ...t,addressEmail: 'Other@example.test' }] },{ ...q,targets: [{ ...t,entityKind: 'inbound' }] },
+      read('archive',[message]),read('inbox',[sent]),read('inbox',[inbound],'social','setCategory'),
+      read('inbox',[message],'forums','setCategory'),read('inbox',[draft],'primary','setCategory'),
+      read('inbox',[message],null,'trash','updates'),read('sent',[sent],'security','setCategory'),
+      read('starred',[sent]),read('label',[message],null,'trash','all','private')]) {
+      await expect(preview(request)).rejects.toThrow();
+    }
+    expect(count('workspace_organization_operations')).toEqual({ n: 0 });
+    const cmd = await confirm(q);
+    const raw = JSON.stringify(cmd);
+    const digest = createHash('sha256').update(raw).digest('hex');
+    await expect(post(raw.replace('"action"', '"action":"trash","action"'))).rejects.toMatchObject({ status: 400 });
+    await expect(post({ ...cmd,action: 'setCategory',category: 'transactions' })).rejects.toMatchObject({ status: 409 });
+    await expect(post({ ...cmd,scope: { ...cmd.scope,section: 'starred' } })).rejects.toMatchObject({ status: 409 });
+    const lookup = (opId: string) => lookupOrganization(DB,actor,opId,digest);
+    await expect(lookup(cmd.operationId)).rejects.toMatchObject({ status: 404 });
+    const first = await post(raw);
+    expect(first.requestSha256).toBe(digest);
+    expect(JSON.stringify(first)).not.toMatch(/@|subject|private|body|label|email:/i);
+    await expect(post(raw+' ')).rejects.toMatchObject({ status: 409 });
+    expect(await lookup(cmd.operationId)).toEqual(first);
+    await expect(lookup(op(-86401))).rejects.toMatchObject({ status: 410 });
+    await expect(post({ ...cmd,operationId: op(-86401) })).rejects.toMatchObject({ status: 410 });
+    await expect(lookupOrganization(DB,{ ...actor,tokenHash: 'wrong' },cmd.operationId,digest)).rejects.toMatchObject({ status: 404 });
+    expect(count('workspace_organization_operations')).toEqual({ n: 1 });
+  });
+
+  test('filing guards the current caller, view, actor, exact membership, source and same-millisecond ABA in SQL', async () => {
+    for (const sql of [
+      "UPDATE workspace_sessions SET revoked_at='now'", "UPDATE workspace_sessions SET token_hash='changed'",
+      "UPDATE workspace_owner SET user_id='other'", "UPDATE mail_addresses SET receive_enabled=0",
+      'UPDATE mail_domains SET enabled=0;UPDATE mail_domains SET enabled=1',
+      "UPDATE email_messages SET owner_user_id='other'", "UPDATE email_messages SET mail_address_id=NULL",
+      "UPDATE email_messages SET mail_domain_id='other'", "UPDATE email_messages SET \"to\"='else@example.test'",
+      "UPDATE email_messages SET inbox_category_v2='security';UPDATE email_messages SET inbox_category_v2=NULL",
+      "UPDATE email_messages SET ai_inbox_category='transactions';UPDATE email_messages SET ai_inbox_category=NULL",
+      "UPDATE email_messages SET \"from\"='override@example.test'", "UPDATE email_messages SET subject='Invoice'",
+      "UPDATE workspace_messages SET inbox_category_v2='primary';UPDATE workspace_messages SET inbox_category_v2=NULL",
+      "UPDATE workspace_messages SET archived_at='now'","UPDATE workspace_messages SET deleted_at='now'",
+      "UPDATE workspace_email_states SET quarantined_at='now'",
+      "DELETE FROM mail_message_labels WHERE message_kind='workspace'",
+      "CREATE TEMP TABLE prior AS SELECT * FROM email_messages;DELETE FROM email_messages;INSERT INTO email_messages SELECT * FROM prior"
+    ]) {
+      const { database,db,post,read,confirm,count } = filing();
+      database.exec(`INSERT INTO workspace_email_states(id,user_id,email_message_id) VALUES('state','user-1','incoming-1');
+        INSERT INTO mail_message_labels VALUES('user-1','work','workspace','inbox-z','then')`);
+      const cmd = await confirm(read('inbox',[message,inbound],'subscriptions','setCategory'));
+      db.beforeBatch = () => database.exec(sql);
+      await expect(post(cmd)).rejects.toMatchObject({ status: 409 });
+      expect(count('workspace_organization_operations')).toEqual({ n: 0 });
+      expect(database.query("SELECT inbox_category_v2 FROM workspace_messages WHERE id='inbox-z'").get())
+        .toEqual({ inbox_category_v2: null });
+    }
+  });
+
+  test('filing fences draft composition, staged uploads, active or ambiguous send, state and legacy collisions', async () => {
+    for (const sql of [
+      "UPDATE workspace_drafts SET body='y';UPDATE workspace_drafts SET body='draft body'",
+      "UPDATE workspace_drafts SET attachment_revision=9007199254740990",
+      `INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key,relation_type,state)
+        VALUES('file','user-1','draft-1','a','not-real','draft','uploading')`,
+      `INSERT INTO workspace_draft_file_operations VALUES(printf('%047d',1),'user-1','draft-1',printf('%064d',1),
+        'add','upload',NULL,NULL,NULL,4000000000)`,
+      `INSERT INTO mail_body_objects VALUES('b','user-1','draft','draft-1','key',2,'hash',1,0,'delete_pending','now','now','2099-01-01')`,
+      "UPDATE workspace_delivery_statuses SET status='submitting'",
+      `INSERT INTO workspace_confirmed_sends VALUES('op','sent-1','user-1',printf('%064d',1),printf('%064d',1),'unknown','now',NULL)`
+    ]) {
+      const { database,db,confirm,post,read,count,list } = filing();
+      database.exec("UPDATE workspace_messages SET is_starred=1 WHERE id='sent-1'");
+      const cmd = await confirm(read('starred',[sent,draft]));
+      db.beforeBatch = () => database.exec(sql);
+      await expect(post(cmd)).rejects.toMatchObject({ status: 409 });
+      expect(await list()).toHaveLength(0);
+      expect(count('workspace_organization_operations')).toEqual({ n: 0 });
+    }
+  });
+
+  test('filing rolls back all eight moves on a zero write, missing restore identity, wrong category or receipt failure', async () => {
+    for (const step of ['zero','restore','category','receipt']) {
+      const { database,db,read,post,confirm,count,list } = filing();
+      const targets = Array.from({ length: 8 },(_,i) => ({ ...message,id: 'e4-'+i }));
+      for (const t of targets) database.query(`INSERT INTO workspace_messages
+        (id,user_id,folder,direction,recipient_address_id,from_name,from_email,to_name,to_email,subject,body,sent_at)
+        VALUES(?,'user-1','inbox','inbound','addr','A','a@example.test','Ada','ada@example.test','sub','body','2026-01-01')`).run(t.id);
+      const cmd = await confirm(step==='category' ? read('inbox',targets,'security','setCategory') : read('inbox',targets));
+      const before = database.query('SELECT * FROM workspace_filing_clock').get();
+      database.exec(step==='receipt' ? `CREATE TRIGGER stop BEFORE INSERT ON workspace_organization_operations BEGIN SELECT RAISE(IGNORE); END`
+        : step==='zero' ? `CREATE TRIGGER stop BEFORE UPDATE OF deleted_at ON workspace_messages WHEN NEW.id='e4-7' BEGIN SELECT RAISE(IGNORE); END`
+        : step==='restore' ? `CREATE TRIGGER stop AFTER UPDATE OF deleted_at ON workspace_messages WHEN NEW.id='e4-7'
+          BEGIN UPDATE mail_addresses SET receive_enabled=0; END`
+        : `CREATE TRIGGER stop AFTER UPDATE OF inbox_category_v2 ON workspace_messages WHEN NEW.id='e4-7' AND NEW.inbox_category_v2='security'
+          BEGIN UPDATE workspace_messages SET inbox_category_v2=NULL WHERE id=NEW.id; END`);
+      await expect(post(cmd)).rejects.toMatchObject({ status: 409 });
+      expect(database.query('SELECT * FROM workspace_filing_clock').get()).toEqual(before);
+      expect(database.query('SELECT count(*) n FROM workspace_messages WHERE deleted_at IS NOT NULL OR inbox_category_v2 IS NOT NULL').get()).toEqual({ n: 0 });
+      expect(count('workspace_organization_operations')).toEqual({ n: 0 });
+      expect(await list()).toHaveLength(0);
+      expect(Math.max(...db.queries.map(q => bytes(q).length))).toBeLessThan(100000);
+    }
+  });
+
+  test('filing binds typed label membership across colliding IDs and resolves a concurrent lost acknowledgement', async () => {
+    const { database,db,DB,read,post,confirm,count,list } = filing();
+    database.exec(`INSERT INTO workspace_drafts(id,user_id,sender_address_id,from_email,subject)
+      VALUES('inbox-z','user-1','addr','ada@example.test','Same ID');
+      INSERT INTO email_messages(id,owner_user_id,"from","to","timestamp",subject,raw_key,mail_address_id,mail_domain_id,recipient_status)
+      VALUES('inbox-z','user-1','x@example.test','ada@example.test','2026-08-13T13:00:00Z','Same','unused','addr','zone','managed');
+      INSERT INTO mail_message_labels VALUES('user-1','work','workspace','inbox-z','then'),
+        ('user-1','work','inbound','inbox-z','then'),('user-1','work','draft','inbox-z','then')`);
+    const cmd = await confirm(read('label',[message,{ ...inbound,id: 'email:inbox-z' },{ ...draft,id: 'inbox-z' }],null,'trash','all','work'));
+    const batch = db.batch.bind(db);
+    db.batch = async statements => { await batch(statements); throw Error('lost ack'); };
+    const [first,second] = await Promise.all([post(cmd),post(cmd)]);
+    expect(first).toEqual(second);
+    expect(first.affected).toBe(3);
+    expect(await lookupOrganization(DB,actor,first.operationId,first.requestSha256)).toEqual(first);
+    expect((await list()).map(t => t.entityKind).sort()).toEqual(['draft','inbound','message']);
+    expect(count('mail_message_labels')).toEqual({ n: 3 });
+    expect(count('workspace_organization_operations')).toEqual({ n: 1 });
   });
 });
