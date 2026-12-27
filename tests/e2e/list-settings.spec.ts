@@ -2512,3 +2512,84 @@ test('retains the long sender, subject and attachment in the row name at narrow 
   await expect(page).not.toHaveURL(/message=/u);
   await assertNoConsoleErrors(consoleErrors);
 });
+
+test('keeps the inbox tools and focused selection reachable without opening a message', async ({ page, consoleErrors }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page);
+  const panel = page.locator('.mail-list-panel');
+  const toolbar = panel.getByRole('group', { name: '批量邮件操作' });
+  const toggle = toolbar.getByRole('checkbox');
+  const categories = panel.getByRole('combobox', { name: '收件箱分类' });
+  const rows = panel.getByRole('listitem');
+  const activity: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/workspace/messages/') || path.endsWith('/mailbox/mutate') || path.endsWith('/mailbox/categories')) {
+      activity.push(request.method() + ' ' + path);
+    }
+  });
+  await expect(categories).toBeVisible();
+  await expect(rows.nth(6)).toBeInViewport({ ratio: 0.99 });
+  await toggle.focus();
+  await page.keyboard.press('Tab');
+  await expect(categories).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(toggle).toBeFocused();
+
+  const lastVisible = rows.nth(6).getByRole('checkbox');
+  await rows.nth(5).locator('.row-star button').focus();
+  await page.keyboard.press('Tab');
+  await expect(lastVisible).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(lastVisible).toBeChecked();
+  await expect(lastVisible).toBeInViewport({ ratio: 1 });
+  await expect(toggle).toHaveAttribute('aria-checked', 'mixed');
+  const scope = toolbar.getByRole('combobox', { name: '线程操作范围' });
+  await expect(scope).toHaveValue('selected');
+  await page.setViewportSize({ width: 320, height: 720 });
+  await toggle.focus();
+  await page.keyboard.press('Tab');
+  await expect(scope).toBeFocused();
+  await page.keyboard.press('Tab');
+  const move = toolbar.getByRole('button', { name: '更改收件分类' });
+  await expect(move).toBeFocused();
+  await page.keyboard.press('Enter');
+  const item = page.getByRole('menuitem', { name: '服务通知' });
+  await expect(item).toBeInViewport({ ratio: 0.99 });
+  expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.keyboard.press('Escape');
+  await expect(move).toBeFocused();
+  const bounds = await toolbar.evaluate((element) => {
+    const controls = [...element.querySelectorAll('.bulk-select-control, select, button')].filter(item => item.clientWidth);
+    return controls.map(item => {
+      const box = item.getBoundingClientRect();
+      return { size: Math.min(box.width, box.height), hit: item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) };
+    });
+  });
+  expect(bounds.length).toBeGreaterThanOrEqual(8);
+  for (const control of bounds) {
+    expect(control.size).toBeGreaterThanOrEqual(44);
+    expect(control.hit).toBe(true);
+  }
+  expect(await panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+  await page.setViewportSize({ width: 320, height: 223 });
+  await move.scrollIntoViewIfNeeded();
+  await move.press('Enter');
+  const lastOption = page.getByRole('menuitem', { name: '恢复自动分类' });
+  await expect(lastOption).toBeVisible();
+  await page.keyboard.press('End');
+  await expect(lastOption).toBeFocused();
+  await expect(lastOption).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('Escape');
+  await expect(move).toBeFocused();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await toggle.press('Space');
+  await expect(toggle).toBeChecked();
+  await toggle.press('Space');
+  await expect(scope).toHaveCount(0);
+  await expect(toggle).toBeFocused();
+  await expect(page).not.toHaveURL(/message=/u);
+  expect(activity).toEqual([]);
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
+});

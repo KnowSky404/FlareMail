@@ -54,6 +54,7 @@ Cloudflare, use Refresh all or Check status before enabling collection.
   loaded pages immediately. Older views refresh in the background; use Refresh
   to fetch changes immediately.
 - Use the checkbox to select a row or the star after the date to flag a message without opening it. In the wide list, hover over a row or Tab through it to reach the other actions. Touch screens show these actions directly in the wide list.
+- In the Inbox, the checkbox beside the categories selects the loaded messages. Selecting messages expands the bulk tools. For conversations, check the scope before choosing an action. On narrow screens the action buttons appear below the selection count.
 - Star messages, mark them read/unread, archive them, or move them to Trash. A recent delete can be undone; messages in Trash can be restored. Trash spans the Owner's workspace.
 - To download an attachment or the original inbound `.eml`, open the active message. Restore it from Trash or release it from quarantine first. Downloads are limited to 15 MiB per inbound attachment, 8 MiB per sent attachment and 25 MiB per original message. If verification fails, refresh and reopen the message. Some older files lack a checksum and Web downloads can only check their size.
 - Clients that use the versioned attachment API can confirm a specific file before download. If the file or its message changes, review the current metadata again. These clients cannot download older files without an expected checksum. Existing Web links are unchanged.
