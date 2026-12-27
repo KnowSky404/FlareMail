@@ -14,7 +14,7 @@ type Receipt = SendIntent & {
   outcome: 'unknown'|'stopped'|'accepted'|'rejected'; completedAt: string|null; id: string;
 };
 export async function hasSendStorage(db: D1Database) {
-  const tables = await db.prepare(`SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=51
+  const tables = await db.prepare(`SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (51,52)
     AND (SELECT count(*) FROM sqlite_master WHERE type='table'
       AND name IN ('workspace_confirmed_sends','workspace_send_clock'))=2
     AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
@@ -38,7 +38,7 @@ const identity = `${actor}
     m.signature FROM actor JOIN mail_addresses m ON m.owner_user_id=actor.owner
     JOIN mail_domains d ON d.owner_user_id=actor.owner AND m.domain_id=d.id
     JOIN workspace_send_clock c ON c.singleton=1
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=51)
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (51,52))
       AND m.id=? AND d.id=? AND m.email COLLATE BINARY=? AND m.email COLLATE BINARY=m.local_part||'@'||d.domain_name
       AND coalesce(nullif(m.display_name,''),m.local_part) COLLATE BINARY=?
       AND m.deleted_at IS NULL AND m.lifecycle_status='active' AND m.send_enabled=1 AND d.enabled=1

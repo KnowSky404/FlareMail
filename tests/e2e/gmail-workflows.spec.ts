@@ -2656,3 +2656,95 @@ test('confirms one frozen draft through a fake-only local Worker and reconciles 
       params: [id] }] } });
   expect((await db.json()).result[0].results.rows).toEqual([[1]]);
 });
+
+test('moves typed mail through category, atomic Trash and restore on the local Worker', async ({ page,baseURL },info) => {
+  test.skip(info.project.name!=='desktop','Local Worker organization contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const api = '/api/workspace/organization/v1',restore = '/api/workspace/trash/restore/v1';
+  const { request } = page;
+  const post = (data: unknown,path = api) => request.post(path,{
+    headers: { origin,'content-type': 'application/json' },data: typeof data==='string'?data:JSON.stringify(data) });
+  expect((await post({ action: 'trash' },api+'/selection')).status()).toBe(401);
+  await login(page);
+  const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+  const sql = async (statement: string,params: string[] = []) => {
+    const response = await request.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',
+      { data: { batch: [{ sql: statement,params }] } });
+    expect((await response.json()).result[0].success).toBe(true);
+  };
+  const { ownerUserId,senders } = (await (await request.get('/api/workspace/composition/v1/create/senders')).json()).data;
+  const address = senders.find((s: { addressId: string }) => s.addressId===primaryAddressId);
+  const ids = Array.from({ length: 8 },(_,i) => 'e4-inbound-'+i);
+  const targets = ids.map(id => ({ id: 'email:'+id,entityKind: 'inbound',folder: 'inbox',
+    addressId: primaryAddressId,domainId: address.domainId,addressEmail: address.email }));
+  const scope = { section: 'inbox',category: 'all',labelId: null };
+  const keys: string[] = [];
+  const op = () => {
+    const key = Math.floor(Date.now()/1000)+'.'+crypto.randomUUID();
+    keys.push(key);
+    return key;
+  };
+  const review = async (action: string,category: string|null) => {
+    const selection = { ownerUserId,action,category,scope,targets };
+    const response = await post(selection,api+'/selection');
+    expect(response.status(),await response.text()).toBe(200);
+    expect(await response.text()).not.toMatch(/private-body|raw_key|snapshot|token_hash|private-sender/u);
+    const { items } = (await response.json()).data;
+    return { ...selection,operationId: op(),targets: targets.map((t,i) => ({ ...t,revision: items[i].revision })) };
+  };
+  try {
+    await sql(`INSERT INTO email_messages(id,owner_user_id,"from","to","timestamp",subject,raw_key,text_body,
+        mail_address_id,mail_domain_id,recipient_status,ai_inbox_category)
+      SELECT j.value,a.owner_user_id,'private-sender@example.test',a.email,'2026-08-13T12:00:00Z','分类','unused-'||j.value,
+        'private-body',a.id,a.domain_id,'managed','updates' FROM mail_addresses a,json_each(?) j WHERE a.id=?`,
+      [JSON.stringify(ids),primaryAddressId]);
+    const older = await review('setCategory','primary');
+    for (const category of ['security',null]) {
+      await mutateLocal(page,'/api/workspace/mailbox/categories','PATCH',{
+        ids: [targets[0].id],category,scope: { section: 'inbox',identityFilter: null,category: 'all' }
+      });
+    }
+    expect((await post(older)).status()).toBe(409);
+    for (const category of ['primary',null]) {
+      const result = await post(await review('setCategory',category));
+      expect(result.status(),await result.text()).toBe(200);
+      expect((await result.json()).data.operation).toMatchObject({ action: 'setCategory',affected: 8 });
+    }
+    const lookup = (operationId: string,bytes: string) => request.get(api,{ headers: {
+      'x-organization-operation-id': operationId,
+      'x-organization-request-sha256': createHash('sha256').update(bytes).digest('hex') } });
+    const guarded = await review('trash',null);
+    await sql(`CREATE TRIGGER e4_stop AFTER INSERT ON workspace_email_states WHEN NEW.email_message_id='e4-inbound-7'
+      AND NEW.deleted_at IS NOT NULL BEGIN UPDATE workspace_email_states SET quarantined_at='now' WHERE id=NEW.id; END`);
+    const blocked = await post(guarded);
+    expect(blocked.status(),await blocked.text()).toBe(409);
+    expect((await lookup(guarded.operationId,JSON.stringify(guarded))).status()).toBe(404);
+    await sql('DROP TRIGGER e4_stop');
+    const command = await review('trash',null),raw = JSON.stringify(command);
+    const requestSha256 = createHash('sha256').update(raw).digest('hex');
+    const pair = await Promise.all([post(raw),post(raw)]);
+    for (const result of [...pair,await lookup(command.operationId,raw)]) {
+      expect(result.status(),await result.text()).toBe(200);
+      expect((await result.json()).data.operation).toMatchObject({
+        action: 'trash',outcome: 'committed',affected: 8,requestSha256,operationId: command.operationId });
+    }
+    expect((await post(raw+' ')).status()).toBe(409);
+    const trash = (await (await request.get(restore+'?limit=40')).json()).data.items;
+    const selected = trash.filter((v: { id: string }) => targets.some(t => t.id===v.id));
+    expect(selected).toHaveLength(8);
+    const item = selected[0];
+    const path = restore+'?folder=trash&entityKind=inbound&id='+encodeURIComponent(item.id);
+    const undone = await post({ operationId: op(),ownerUserId,revision: item.revision },path);
+    expect(undone.status(),await undone.text()).toBe(200);
+    expect((await post({ ...command,operationId: op() })).status()).toBe(409);
+    expect((await lookup(command.operationId,raw)).status()).toBe(200);
+  } finally {
+    await sql('DROP TRIGGER IF EXISTS e4_stop');
+    await sql('DELETE FROM workspace_email_states WHERE email_message_id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)]);
+    await sql('DELETE FROM email_messages WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)]);
+    for (const table of ['workspace_organization_operations','workspace_trash_restore_operations']) {
+      await sql('DELETE FROM '+table+' WHERE operation_id IN (SELECT value FROM json_each(?))',[JSON.stringify(keys)]);
+    }
+  }
+});

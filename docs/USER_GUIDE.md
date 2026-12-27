@@ -63,6 +63,10 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 
 Inbox categories require migration `0028_inbox_categories.sql`. Apply the current ordered migrations through the [deployment procedure](../DEPLOY.md); the repository's migration files do not establish that a remote database has been upgraded.
 
+### Review moves to Trash and Inbox category changes
+
+Clients that support these optional actions can confirm one to eight selected items together. Save edits and resolve pending uploads and sends first. Check each address, subject and source folder. A changed item stops the whole operation. Recover items from Trash to their previous folder or archive. To return to automatic classification, clear the Inbox override. If the result is unknown, check the original receipt and avoid repeating the action. The existing Web controls remain unchanged.
+
 ## Search
 
 Use keywords or combine advanced filters:

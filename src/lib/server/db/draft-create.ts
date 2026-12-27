@@ -14,7 +14,7 @@ type Confirmation = { operationId: string; requestSha256: string; id: string;
   updatedAt: string; bodyRevision: string | null; expiresAt: number };
 
 export function hasCreateStorage(db: D1Database) {
-  return db.prepare(`SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (49,50,51)
+  return db.prepare(`SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (49,50,51,52)
     AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_draft_create_operations')
     AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_draft_create_owner')`).first();
 }
@@ -31,7 +31,7 @@ const senders = `${actor}
     AND length(trim(a.updated_at))>0 AND length(trim(d.updated_at))>0
     AND length(CAST(a.id||d.id||a.email||coalesce(a.display_name,'')||a.created_at||a.updated_at||
       d.created_at||d.updated_at AS BLOB))<=2048
-    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (49,50,51))
+    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (49,50,51,52))
     AND NOT EXISTS (SELECT 1 FROM mail_addresses WHERE owner_user_id=actor.owner LIMIT 1 OFFSET 100)`;
 
 export async function createSenders(db: D1Database,a: Actor) {

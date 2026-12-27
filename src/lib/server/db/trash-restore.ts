@@ -138,3 +138,14 @@ export async function bulkTrashFence(db: D1Database) {
   return db.prepare(`INSERT INTO workspace_schema_metadata (schema_name,schema_version,updated_at)
     SELECT '__trash_change_guard__',0,'' WHERE (${current}) IS NOT ?`).bind(row!.seq);
 }
+
+// Only commit a move that this same typed restore reader can find. The
+// deletion timestamp and original folder/identity must survive the write.
+export function restorableMove(user: Actor,t: Pick<Selection,'entityKind'|'id'|'folder'|'archivedAt'|'addressId'|'domainId'>,
+  email: string,deletedAt: string) {
+  return {
+    sql: `WITH actor AS (${actor}) SELECT 1 FROM (${source(t.entityKind,true)}) WHERE folder=? AND archivedAt IS ?
+      AND addressId=? AND domainId=? AND email COLLATE BINARY=? AND deletedAt=?`,
+    values: [user.userId,user.id,raw(t),t.folder,t.archivedAt,t.addressId,t.domainId,email,deletedAt]
+  };
+}

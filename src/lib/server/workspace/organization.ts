@@ -1,10 +1,16 @@
 import { createHash } from 'node:crypto';
+import { isMailInboxCategory, resolveInboxCategory, type MailInboxCategory } from '$lib/domain/mail';
+import { hasCompositionStorage } from '$lib/server/db/composition';
+import { hasFileStorage } from '$lib/server/db/draft-files';
+import { hasSendStorage } from '$lib/server/db/confirmed-send';
+import { hasRestoreStorage } from '$lib/server/db/trash-restore';
 import type { RequestEvent } from '@sveltejs/kit';
 import { hashSessionToken } from '$lib/server/auth/token';
 import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { draftGuardFailed } from '$lib/server/db/drafts';
 import { normalizedName } from '$lib/server/db/labels';
 import { catalog, commitOrganization, confirmation, hasOrganizationStorage, selectedItem,
+  filingItem, hasFilingStorage, type FilingRow,
   type Action, type Actor, type ItemRow } from '$lib/server/db/organization';
 import { ApiError } from '$lib/server/http/api';
 import { getRequestEnv, requireWorkspaceMailboxSession } from '$lib/server/workspace-api';
@@ -32,7 +38,7 @@ export async function organizationScope(event: RequestEvent) {
   const operation = event.request.headers.get('x-organization-operation-id');
   const digest = event.request.headers.get('x-organization-request-sha256');
   if (event.url.search || (event.request.method !== 'GET' && (operation !== null || digest !== null))) invalid();
-  if (!await db.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (47,48,49,50,51)").first()
+  if (!await db.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (47,48,49,50,51,52)").first()
     || !await hasOrganizationStorage(db)) {
     throw new ApiError(503,'ORGANIZATION_UNAVAILABLE','当前版本暂不支持此整理操作。',undefined,undefined,false);
   }
@@ -49,9 +55,11 @@ async function labels(db: D1Database, a: Actor) {
   });
 }
 
-type Target = CollectionTarget & { revision?: string };
+type Target = CollectionTarget & { revision?: string; addressEmail?: string };
+type Scope = { section: 'inbox'|'archive'|'drafts'|'sent'|'starred'|'label'; labelId: string|null; category: MailInboxCategory|'all' };
 type Input = {
   ownerUserId: string; targets: Target[]; action: Action; operationId: string;
+  scope: Scope; category: MailInboxCategory|null;
   labelId: string | null; labelRevision: string | null; name: string | null;
 };
 
@@ -66,9 +74,21 @@ function parse(a: Actor, bytes: Uint8Array, preview: boolean) {
   }
   try { input = JSON.parse(new TextDecoder('utf-8',{ fatal: true }).decode(bytes)); }
   catch { invalid(); }
-  const top = preview ? 2 : 7, fields = preview ? 5 : 6;
+  const filing = input?.action==='trash' || input?.action==='setCategory';
+  const top = filing ? (preview?5:6) : (preview?2:7);
+  const fields = (preview?5:6)+(filing?1:0);
   if (!input || input.ownerUserId !== a.userId || Object.keys(input).length !== top ||
-    !Array.isArray(input.targets) || input.targets.length > 8 || keys !== top + fields*input.targets.length) invalid();
+    !Array.isArray(input.targets) || input.targets.length > 8 || keys !== top + (filing?3:0) + fields*input.targets.length) invalid();
+  if (filing) {
+    const s = input.scope;
+    if (!input.targets.length || (!preview && typeof input.operationId!=='string')
+      || (bytes[0]===239 && bytes[1]===187 && bytes[2]===191)
+      || !s || Object.keys(s).length!==3 || !['inbox','archive','sent','drafts','starred','label'].includes(s.section)
+      || (s.section==='label' ? !identifier(s.labelId) : s.labelId!==null)
+      || (s.category!=='all' && (s.section!=='inbox' || !isMailInboxCategory(s.category)))
+      || (input.action==='trash' ? input.category!==null :
+        s.section!=='inbox' || (input.category!==null && !isMailInboxCategory(input.category)))) invalid();
+  }
   const seen = new Set<string>();
   for (const t of input.targets) {
     if (!t || Object.keys(t).length !== fields || !identifier(t.addressId) || !identifier(t.domainId)
@@ -77,12 +97,14 @@ function parse(a: Actor, bytes: Uint8Array, preview: boolean) {
       || (t.entityKind === 'draft') !== (t.folder === 'drafts')
       || (t.entityKind === 'inbound' && (t.folder !== 'inbox' || !/^email:.+/u.test(t.id)))
       || /^email:/iu.test(t.entityKind === 'inbound' ? t.id.slice(6) : t.id)
+      || (filing && (typeof t.addressEmail!=='string' || !t.addressEmail || t.addressEmail.length>254
+        || (input.action==='trash' && t.id.includes('.'))))
       || (!preview && !hash(t.revision))) invalid();
     const key = t.entityKind+':'+t.id;
     if (seen.has(key)) invalid();
     seen.add(key);
   }
-  if (preview) {
+  if (preview || filing) {
     if (!seen.size) invalid();
     return input;
   }
@@ -98,8 +120,43 @@ async function items(db: D1Database, a: Actor, targets: Target[]) {
   return Promise.all(targets.map(t => selectedItem(db,a,t)));
 }
 
+async function filingSelection(db: D1Database,a: Actor,input: Input,preview: boolean) {
+  if (!await hasFilingStorage(db) || !await hasRestoreStorage(db) || !await hasCompositionStorage(db)
+    || !await hasFileStorage(db) || !await hasSendStorage(db)) {
+    throw new ApiError(503,'ORGANIZATION_UNAVAILABLE','当前版本不支持移入垃圾箱或分类。',undefined,undefined,false);
+  }
+  const { targets,action,scope,category } = input;
+  const rows: FilingRow[] = [];
+  const selected = await Promise.all(targets.map(t => filingItem(db,a,t)));
+  // Read names after membership. A concurrent rename invalidates the earlier
+  // row's catalog generation, so an old name can never authorize a new label.
+  const current = await labels(db,a);
+  const items = selected.map((row,i) => {
+    if (!row || row.addressEmail!==targets[i].addressEmail) conflict();
+    const { snapshot,links,isRead,starred,categorySender,override,automatic,...fields } = row;
+    const labelIds: string[] = JSON.parse(links);
+    if (labelIds.some(id => !current.some(l => l.id===id))) conflict();
+    const inbox = row.folder==='inbox' && row.archivedAt===null;
+    const inboxCategory = inbox ? resolveInboxCategory(categorySender,row.subject,override,automatic) : null;
+    const member = scope.section==='inbox' ? inbox && (scope.category==='all' || scope.category===inboxCategory)
+      : scope.section==='archive' ? row.folder==='inbox' && row.archivedAt!==null
+      : scope.section==='starred' ? !!row.starred
+      : scope.section==='label' ? labelIds.includes(scope.labelId!)
+      : row.folder===scope.section;
+    if (!member || (action==='setCategory' && override===category)) conflict();
+    const revision = sha(JSON.stringify([action,category,scope.section,scope.category,scope.labelId,snapshot]));
+    if (!preview && targets[i].revision!==revision) conflict();
+    rows.push(row);
+    return { ...fields,read: !!isRead,starred: !!starred,labelIds,inboxCategory,
+      inboxCategoryOverride: inbox ? override : null,revision };
+  });
+  return { rows,public: { version: 1,ownerUserId: a.userId,action,scope,category,labels: current,items } };
+}
+
 export async function previewOrganization(db: D1Database, a: Actor, bytes?: Uint8Array) {
-  const rows = bytes ? await items(db,a,parse(a,bytes,true).targets) : [];
+  const input = bytes ? parse(a,bytes,true) : null;
+  if (input?.action==='trash' || input?.action==='setCategory') return (await filingSelection(db,a,input,true)).public;
+  const rows = input ? await items(db,a,input.targets) : [];
   const current = await labels(db,a);
   return { version: 1, ownerUserId: a.userId, labels: current, items: rows.map(row => {
     if (!row) conflict();
@@ -148,13 +205,28 @@ function transition(row: ItemRow, action: Action, labelId: string | null) {
 }
 
 export async function organize(db: D1Database, a: Actor, bytes: Uint8Array) {
-  const { operationId, action, labelId, labelRevision, name, targets } = parse(a,bytes,false);
+  const input = parse(a,bytes,false);
+  const { operationId, action, labelId, labelRevision, name, targets } = input;
+  const filing = action==='trash' || action==='setCategory';
   const expiresAt = expiry(operationId);
-  const requestSha256 = sha(JSON.stringify(['organization-v1',operationId,a.userId,action,labelId,labelRevision,name,
+  const requestSha256 = filing ? createHash('sha256').update(bytes).digest('hex') : sha(JSON.stringify(['organization-v1',operationId,a.userId,action,labelId,labelRevision,name,
     targets.map(t => [t.entityKind,t.id,t.folder,t.addressId,t.domainId,t.revision])]));
   const lookup = () => proof(db,a,operationId,requestSha256);
   const prior = await lookup();
   if (prior) return prior;
+  if (filing) {
+    try {
+      const { rows } = await filingSelection(db,a,input,false);
+      await commitOrganization(db,a,{ operationId,action,requestSha256,expiresAt },null,null,rows,input.category);
+    } catch (error) {
+      const winner = await lookup();
+      if (winner) return winner;
+      if (error instanceof ApiError) throw error;
+      if (draftGuardFailed(error)) conflict();
+      unknown();
+    }
+    return await lookup() ?? unknown();
+  }
   const label = labelId ? (await catalog(db,a)).results.find(l => l.id === labelId) ?? null : null;
   const rows = await items(db,a,targets);
   const valid = rows.filter((row,i): row is ItemRow => !!row &&

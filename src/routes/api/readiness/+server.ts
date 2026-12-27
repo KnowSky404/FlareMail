@@ -2,7 +2,7 @@ import { hasSendStorage } from '$lib/server/db/confirmed-send';
 import { hasFileStorage } from '$lib/server/db/draft-files';
 import { hasCreateStorage } from '$lib/server/db/draft-create';
 import { hasCompositionStorage } from '$lib/server/db/composition';
-import { hasOrganizationStorage } from '$lib/server/db/organization';
+import { hasFilingStorage, hasOrganizationStorage } from '$lib/server/db/organization';
 import { hasRestoreStorage } from '$lib/server/db/trash-restore';
 import { emailRoutingToken } from '$lib/server/cloudflare-credentials';
 import { json } from '@sveltejs/kit';
@@ -69,7 +69,8 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   if (version.schema_version >= 48 && !await hasCompositionStorage(db)) return false;
   if (version.schema_version >= 49 && !await hasCreateStorage(db)) return false;
   if (version.schema_version >= 50 && !await hasFileStorage(db)) return false;
-  if (version.schema_version === 51 && !await hasSendStorage(db)) return false;
+  if (version.schema_version >= 51 && !await hasSendStorage(db)) return false;
+  if (version.schema_version === 52 && !await hasFilingStorage(db)) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 
