@@ -247,6 +247,7 @@
   let bulkLabelDialogOpen = $state(false);
   let bulkLabelId = $state('');
   let bulkLabelPending = $state(false);
+  let bulkLabelReview = $state<{ total: number; processed: number | null; requestId?: string } | null>(null);
   let deleteLabelConfirmOpen = $state(false);
   let managementView = $state<WorkspaceUrlState['managementView']>('settings');
   let managementNavigationGuard = $state<ManagementNavigationGuard | null>(null);
@@ -375,6 +376,7 @@
   function cancelLabelActions() {
     labelActionRequest.cancel();
     bulkLabelRequest.cancel();
+    bulkLabelReview = null;
     labelActionPending = false;
     bulkLabelPending = false;
   }
@@ -883,7 +885,7 @@
       bulkThreadScope = 'selected';
     }
     if (bulkThreadScope === 'selected') expandedSelection = '';
-    if (!bulkSelectedVisibleCount && !bulkLabelPending) bulkLabelDialogOpen = false;
+    if (!bulkSelectedVisibleCount && !bulkLabelPending && !bulkLabelReview) bulkLabelDialogOpen = false;
   });
 
   function focusBulkGroup() {
@@ -1669,28 +1671,47 @@
     if (bulkBusy || !bulkSelectedMessages.length) return;
     bulkLabelId = activeLabelId && userLabels.some((label) => label.id === activeLabelId)
       ? activeLabelId : userLabels[0]?.id ?? '';
+    bulkLabelReview = null;
     bulkLabelDialogOpen = true;
   }
 
   async function changeBulkLabel(enabled: boolean) {
-    if (bulkBusy || !bulkLabelId || !bulkSelectedMessages.length || !authenticated || authExpired) return;
+    if (bulkBusy || bulkLabelReview || !bulkLabelId || !bulkSelectedMessages.length || !authenticated || authExpired) return;
     const request = bulkLabelRequest.begin();
+    const targets = bulkSelectedMessages.map((message) => ({
+      kind: (message.source === 'inbound' ? 'inbound' : message.folder === 'drafts' ? 'draft' : 'workspace') as MailLabelMessageKind,
+      id: message.source === 'inbound' ? message.id.slice('email:'.length) : message.id
+    }));
+    const total = targets.length;
     bulkLabelPending = true;
     try {
-      const targets = bulkSelectedMessages.map((message) => ({
-        kind: (message.source === 'inbound' ? 'inbound' : message.folder === 'drafts' ? 'draft' : 'workspace') as MailLabelMessageKind,
-        id: message.source === 'inbound' ? message.id.slice('email:'.length) : message.id
-      }));
-      await setManyMailMessageLabels(bulkLabelId, targets, enabled, request.signal);
+      let receipt;
+      try {
+        receipt = await setManyMailMessageLabels(bulkLabelId, targets, enabled, request.signal);
+      } catch (error) {
+        if (!request.isCurrent()) return;
+        if (error instanceof ClientApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+          notifyError(error, t('label.applyFailed'));
+          return;
+        }
+        // A transport failure can follow a committed PATCH. Never offer a blind replay.
+        const id = error instanceof ClientApiError ? error.requestId : undefined;
+        bulkLabelReview = { total, processed: null, requestId: id && /^[a-zA-Z0-9._:-]{1,128}$/u.test(id) ? id : undefined };
+        return;
+      }
       if (!request.isCurrent()) return;
+      // The server counts processed targets, not changes or per-message outcomes.
+      const processed = receipt?.processed;
+      if (processed !== total) {
+        bulkLabelReview = { total, processed: Number.isInteger(processed) && processed >= 0 && processed < total ? processed : null };
+        return;
+      }
       bulkLabelDialogOpen = false;
       selectedMessageIds = [];
       await refreshWorkspace(false);
       if (!request.isCurrent()) return;
       workspaceSync?.publish({ type: 'mailbox-refresh' });
-      notify(enabled ? t('label.bulkAdded') : t('label.bulkRemoved'), 'success');
-    } catch (error) {
-      if (request.isCurrent()) notifyError(error, t('label.applyFailed'));
+      notify(t(enabled ? 'label.bulkAdded' : 'label.bulkRemoved', { count: total }), 'success');
     } finally {
       if (request.isCurrent()) bulkLabelPending = false;
     }
@@ -4487,18 +4508,36 @@
       {/if}
     </Dialog>
 
-    <Dialog id="bulk-message-labels" open={bulkLabelDialogOpen} title={t('label.bulkManage')} description={t('label.bulkDescription', { count: bulkSelectedMessages.length })} dismissible={!bulkLabelPending} closeOnBackdrop={!bulkLabelPending} onClose={() => (bulkLabelDialogOpen = false)}>
-      {#if userLabels.length}
-        <Select id="bulk-label-target" label={t('label.name')} options={userLabels.map((label) => ({ value: label.id, label: label.name }))} value={bulkLabelId} disabled={bulkLabelPending} onchange={(value) => (bulkLabelId = value)} />
+    <Dialog id="bulk-message-labels" open={bulkLabelDialogOpen} title={t('label.bulkManage')}
+      description={bulkLabelReview ? undefined : t('label.bulkDescription', { count: bulkSelectedMessages.length })}
+      fallbackFocus="#fm-mail-list .bulk-toolbar" dismissible={!bulkLabelPending}
+      closeOnBackdrop={!bulkLabelPending} onClose={() => (bulkLabelDialogOpen = false)}>
+      {#if bulkLabelReview}
+        <div use:revealFeedback role="alert" class="space-y-1 text-sm text-[var(--fm-text)] [overflow-wrap:anywhere]">
+          <p class="font-semibold">{bulkLabelReview.processed === null
+            ? t('label.bulkUnknown')
+            : t('label.bulkPartial', { count: bulkLabelReview.processed, total: bulkLabelReview.total })}</p>
+          <p>{t('label.bulkCheck')}</p>
+          {#if bulkLabelReview.requestId}
+            <p class="text-xs text-[var(--fm-text-secondary)]">{t('errors.requestId', { requestId: bulkLabelReview.requestId })}</p>
+          {/if}
+        </div>
+        <div class="mt-5 flex justify-end">
+          <Button onclick={() => { bulkLabelDialogOpen = false; void refreshWorkspace(false, true); }}>{t('mail.refreshList')}</Button>
+        </div>
       {:else}
-        <p class="text-sm text-[var(--fm-text-muted)]">{t('label.empty')}</p>
-        <Button variant="ghost" size="sm" class="mt-3" onclick={() => { bulkLabelDialogOpen = false; editLabel('create'); }}>{t('label.create')}</Button>
+        {#if userLabels.length}
+          <Select id="bulk-label-target" label={t('label.name')} options={userLabels.map((label) => ({ value: label.id, label: label.name }))} value={bulkLabelId} disabled={bulkLabelPending} onchange={(value) => (bulkLabelId = value)} />
+        {:else}
+          <p class="text-sm text-[var(--fm-text-muted)]">{t('label.empty')}</p>
+          <Button variant="ghost" size="sm" class="mt-3" onclick={() => { bulkLabelDialogOpen = false; editLabel('create'); }}>{t('label.create')}</Button>
+        {/if}
+        <div class="mt-5 grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:flex sm:flex-wrap sm:justify-end">
+          <Button variant="secondary" class="w-full sm:w-auto" disabled={bulkLabelPending} onclick={() => (bulkLabelDialogOpen = false)}>{t('common.cancel')}</Button>
+          <Button variant="outline" class="w-full sm:w-auto" loading={bulkLabelPending} disabled={bulkBusy || !bulkLabelId || !bulkSelectedVisibleCount || authExpired} onclick={() => void changeBulkLabel(false)}>{t('label.removeFromSelected')}</Button>
+          <Button variant="primary" class="w-full min-[360px]:col-span-2 sm:w-auto" loading={bulkLabelPending} disabled={bulkBusy || !bulkLabelId || !bulkSelectedVisibleCount || authExpired} onclick={() => void changeBulkLabel(true)}>{t('label.addToSelected')}</Button>
+        </div>
       {/if}
-      <div class="mt-5 grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:flex sm:flex-wrap sm:justify-end">
-        <Button variant="secondary" class="w-full sm:w-auto" disabled={bulkLabelPending} onclick={() => (bulkLabelDialogOpen = false)}>{t('common.cancel')}</Button>
-        <Button variant="outline" class="w-full sm:w-auto" loading={bulkLabelPending} disabled={bulkBusy || !bulkLabelId || !bulkSelectedVisibleCount || authExpired} onclick={() => void changeBulkLabel(false)}>{t('label.removeFromSelected')}</Button>
-        <Button variant="primary" class="w-full min-[360px]:col-span-2 sm:w-auto" loading={bulkLabelPending} disabled={bulkBusy || !bulkLabelId || !bulkSelectedVisibleCount || authExpired} onclick={() => void changeBulkLabel(true)}>{t('label.addToSelected')}</Button>
-      </div>
     </Dialog>
 
     <ConfirmDialog id="delete-label-confirm" open={deleteLabelConfirmOpen} title={t('label.delete')} description={t('label.deleteDescription')} confirmLabel={t('label.delete')} pending={labelActionPending} onCancel={() => (deleteLabelConfirmOpen = false)} onConfirm={removeActiveLabel} />
