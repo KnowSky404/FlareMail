@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getDeliveryRetryEligibility } from '$lib/domain/mail';
   import type { DeliveryAttentionAction, DeliveryDetail, InboundMessageDetail, MailAttachmentSummary, MailMessage, MessageBodyView } from '$lib/domain/mail';
+  import { readerReceipt } from '$lib/client/reader-receipt';
   import { activeOverlay } from '$lib/components/ui/overlay';
   import { Avatar, Button, EmptyState, IconButton } from '$lib/components/ui';
   import { Forward, Mail, Reply, ReplyAll } from '@lucide/svelte';
@@ -142,6 +143,7 @@
   const formattedThreadCount = $derived(formatNumber(threadCount, i18n.locale));
   const isInbound = $derived(message?.source === 'inbound');
   const isSent = $derived(message?.folder === 'sent');
+  const receipt = $derived(readerReceipt(message, deliveryDetail));
   const retryDelivery = $derived.by(() => {
     const status = deliveryDetail?.status ?? message?.deliveryStatus;
     if (!message || !isSent || !status) return undefined;
@@ -177,7 +179,7 @@
     {pending}
     {inboundDetailPending}
     {deliveryDetailPending}
-    receiptStatus={deliveryDetail?.status}
+    {receipt}
     {showBack}
     {sectionTitle}
     {onBack}
@@ -253,7 +255,7 @@
 
         {#if isSent && !trashMode}
           <div class="mt-6">
-            <DeliveryTimeline message={message} {deliveryDetail} loading={deliveryDetailPending} error={deliveryDetailError} {pending} {attentionPending} {onAttentionAction} onReload={onReloadDeliveryDetail} onRetry={retryDelivery} />
+            <DeliveryTimeline {message} {receipt} loading={deliveryDetailPending} error={deliveryDetailError} {pending} {attentionPending} {onAttentionAction} onReload={onReloadDeliveryDetail} onRetry={retryDelivery} />
           </div>
         {/if}
 
