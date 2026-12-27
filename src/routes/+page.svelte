@@ -269,6 +269,7 @@
   const deepLinkedFlagRevisions = new Map<string, { read: number; starred: number }>();
   let selectedMessageIds = $state<string[]>([]);
   let bulkThreadScope = $state<'selected' | 'filtered' | 'owner'>('selected');
+  let expandedSelection = $state('');
   let bulkSelectInput = $state<HTMLInputElement>();
   let searchQuery = $state('');
   let mailFilter = $state<MailFilter>('all');
@@ -857,6 +858,20 @@
     if (bulkSelectInput) bulkSelectInput.indeterminate = bulkSomeSelected;
   });
 
+  // Bind expansion to each checked row's thread, including unthreaded rows.
+  // Sorting by ID permits a harmless reorder without changing the target set.
+  function bulkActionKey(scope: MailboxMutationScope['threadScope']) {
+    const targets = bulkSelectedMessages
+      .map(({ id, threadKey }) => JSON.stringify([id, scope === 'selected' ? null : threadKey]))
+      .sort();
+    return JSON.stringify([mailboxViewScope, searchQuery, mailboxPageNumber, scope, targets]);
+  }
+
+  function chooseBulkScope(value: string) {
+    bulkThreadScope = value === 'owner' || value === 'filtered' ? value : 'selected';
+    expandedSelection = bulkThreadScope === 'selected' ? '' : bulkActionKey(bulkThreadScope);
+  }
+
   // A refresh can regroup an archived message under another row. Forget the
   // hidden ID permanently and require a fresh opt-in to thread expansion.
   $effect(() => {
@@ -864,7 +879,10 @@
       selectedMessageIds = bulkSelectedMessages.map(({ id }) => id);
       bulkThreadScope = 'selected';
     }
-    if (!bulkSelectedThreadCount) bulkThreadScope = 'selected';
+    if (bulkThreadScope !== 'selected' && (!bulkSelectedThreadCount || expandedSelection !== bulkActionKey(bulkThreadScope))) {
+      bulkThreadScope = 'selected';
+    }
+    if (bulkThreadScope === 'selected') expandedSelection = '';
     if (!bulkSelectedVisibleCount && !bulkLabelPending) bulkLabelDialogOpen = false;
   });
 
@@ -2236,7 +2254,19 @@
         ...(activeSection === 'label' ? { labelId: activeLabelId! } : {}),
         ...(threadScope === 'filtered' ? { query: searchQuery, filter: mailFilter } : {})
       };
-      if (action === 'read' || action === 'unread') await flagController.flush();
+      if (action === 'read' || action === 'unread') {
+        const intent = bulkActionKey(threadScope);
+        await flagController.flush();
+        // A reset can retire the queue while its old request is still settling.
+        // Auth recovery owns feedback for an expired or replaced session.
+        if (!authenticated || authExpired || authGeneration !== workspaceAuthGeneration) return;
+        if (pagingDisabled || isTurningCurrentPage() || !bulkCanMutateMessages ||
+            intent !== bulkActionKey(bulkThreadScope)) {
+          bulkThreadScope = 'selected';
+          notify(t('notify.bulkSelectionChanged'), 'warning');
+          return;
+        }
+      }
       const result = await mutateMailbox(action, validSelectedIds, threadKeys, scope);
       if (archiveAction && authGeneration !== workspaceAuthGeneration) {
         workspaceSync?.publish({ type: 'mailbox-refresh' });
@@ -4137,7 +4167,7 @@
                                 aria-describedby="bulk-scope-description"
                                 disabled={bulkBusy}
                                 value={bulkThreadScope}
-                                onchange={(event) => (bulkThreadScope = event.currentTarget.value as 'selected' | 'filtered' | 'owner')}
+                                onchange={(event) => chooseBulkScope(event.currentTarget.value)}
                               >
                                 <option value="selected">{t('mail.threadScopeSelected')}</option>
                                 <option value="filtered">{t('mail.threadScopeFiltered')}</option>
