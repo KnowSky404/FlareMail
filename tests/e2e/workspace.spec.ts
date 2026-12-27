@@ -1085,10 +1085,10 @@ test('keeps readable optional split columns, persists the layout, and opens one 
   test.setTimeout(75_000);
   await login(page);
 
-  await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-preference', '440');
+  await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-preference', '384');
   await page.setViewportSize({ width: 1505, height: 1045 });
-  await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '440');
-  await expect(page.locator('.topbar')).toHaveCSS('height', '48px');
+  await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '384');
+  await expect(page.locator('.topbar')).toHaveCSS('height', '52px');
   const workspaceBounds = await page.locator('.fm-workspace-body').evaluate((body) => ({
     bottom: body.getBoundingClientRect().bottom,
     viewport: window.innerHeight,
@@ -1102,7 +1102,7 @@ test('keeps readable optional split columns, persists the layout, and opens one 
     list: workspace.querySelector('.mail-list-panel')?.getBoundingClientRect().width ?? 0,
     detail: workspace.querySelector('.mail-detail-panel')?.getBoundingClientRect().width ?? 0
   }));
-  expect(columns.list).toBeGreaterThanOrEqual(440);
+  expect(columns.list).toBe(384);
   expect(columns.detail).toBeGreaterThanOrEqual(700);
   await page.screenshot({ path: join(tmpdir(), 'flaremail-list-default-desktop.png'), fullPage: false });
   await page.getByRole('button', { name: '显示偏好' }).click();
@@ -1115,7 +1115,7 @@ test('keeps readable optional split columns, persists the layout, and opens one 
     await page.setViewportSize({ width, height: width <= 900 ? 844 : 900 });
     await assertNoHorizontalOverflow(page);
     if (width > 900) {
-      await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '440');
+      await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '384');
       const bounds = await page.locator('.fm-workspace-body').evaluate((body) => ({
         bottom: body.getBoundingClientRect().bottom,
         viewport: window.innerHeight
@@ -1147,14 +1147,14 @@ test('keeps readable optional split columns, persists the layout, and opens one 
     detail: workspace.querySelector('.mail-detail-panel')?.getBoundingClientRect().width ?? 0,
     effective: Number(workspace.getAttribute('data-list-width-effective'))
   }));
-  expect(resizedColumns.list).toBeGreaterThanOrEqual(280);
-  expect(resizedColumns.detail).toBeGreaterThanOrEqual(360);
+  expect(resizedColumns.list).toBe(400);
+  expect(resizedColumns.detail).toBeGreaterThanOrEqual(400);
   expect(resizedColumns.list).toBeLessThan(480);
   expect(resizedColumns.effective).toBeCloseTo(resizedColumns.list, 0);
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '480');
   await page.keyboard.press('Enter');
-  await expect(splitter).toHaveAttribute('aria-valuenow', '440');
+  await expect(splitter).toHaveAttribute('aria-valuenow', '384');
 
   await page.setViewportSize({ width: 1505, height: 1045 });
   const item = page.getByRole('listitem').filter({ hasText: 'E2E Inbox Welcome' });

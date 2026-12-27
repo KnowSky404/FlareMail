@@ -33,6 +33,8 @@
     counts,
     managementView = 'settings',
     collapsed = false,
+    rail = false,
+    navigationOpen = false,
     pending = false,
     labels = [],
     activeLabelId = null,
@@ -47,6 +49,8 @@
     counts: NavigationCounts;
     managementView?: 'settings' | 'domains' | 'addresses';
     collapsed?: boolean;
+    rail?: boolean;
+    navigationOpen?: boolean;
     pending?: boolean;
     labels?: MailUserLabel[];
     activeLabelId?: string | null;
@@ -60,6 +64,8 @@
 
   const i18n = useLocale();
   const { t } = i18n;
+
+  const toggleLabel = $derived(rail ? t('shell.expandNavigation') : collapsed ? t('shell.expand') : t('shell.collapse'));
 
   const navigation = $derived<NavigationItem[]>([
     { id: 'inbox', label: t('shell.inbox'), count: counts.inbox, icon: Inbox },
@@ -80,7 +86,7 @@
   }
 </script>
 
-<aside id="fm-main-sidebar" class:collapsed class="sidebar" aria-label={t('shell.mailNavigation')}>
+<aside id="fm-main-sidebar" class:collapsed class="sidebar flex min-h-0 flex-col overflow-hidden bg-[var(--fm-canvas)]" aria-label={t('shell.mailNavigation')}>
   <Tooltip content={t('shell.compose')} side="right" floating disabled={!collapsed} class="w-full">
     {#snippet trigger(tooltipId)}
       <button class="compose" type="button" aria-label={t('shell.compose')} aria-describedby={collapsed ? tooltipId : undefined} disabled={pending} onclick={onCompose}>
@@ -90,8 +96,8 @@
     {/snippet}
   </Tooltip>
 
-  <div class="sidebar-navigation">
-  <nav aria-label={t('shell.mainNavigation')}>
+  <div class="sidebar-navigation flex min-h-0 w-full flex-1 flex-col overflow-y-auto">
+  <nav class="flex-none" aria-label={t('shell.mainNavigation')}>
     {#each navigation as item}
       {@const Icon = item.icon}
       {@const countDescription = item.count && item.count > 0 ? describeNavigationCount(i18n.locale, item.id as AttentionSection, item.count) : ''}
@@ -103,11 +109,11 @@
             aria-current={isActive(item.id) ? 'page' : undefined}
             aria-label={item.count && item.count > 0 ? `${item.label} ${formatNavigationCount(i18n.locale, item.count)}` : item.label}
             aria-describedby={collapsed ? tooltipId : countDescription ? `sidebar-${item.id}-count` : undefined}
-            class="fm-touch-target"
+            class="nav-item fm-touch-target"
             onclick={() => item.id === 'domains' || item.id === 'addresses' ? onSelectManagementView?.(item.id) : onSelectSection(item.id)}
           >
             <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
-            <span class="label">{item.label}</span>
+            <span class="label min-w-0 truncate">{item.label}</span>
             {#if item.count && item.count > 0}
               <span id={`sidebar-${item.id}-count`} class="count" aria-label={countDescription} title={countDescription}>{formatNavigationCount(i18n.locale, item.count)}</span>
             {/if}
@@ -118,8 +124,8 @@
   </nav>
 
   <div class="label-navigation" aria-label={t('shell.labels')}>
-    <div class="label-navigation-heading">
-      <span class="label">{t('shell.labels')}</span>
+    <div class="label-navigation-heading flex items-center justify-between pl-3 text-xs font-bold uppercase tracking-wide text-[var(--fm-text-muted)]">
+      <span class="label min-w-0 truncate">{t('shell.labels')}</span>
       <Tooltip content={t('label.create')} side="right" floating>
         {#snippet trigger(tooltipId)}
           <button type="button" class="collapse-toggle fm-touch-target" aria-label={t('label.create')} aria-describedby={tooltipId} onclick={() => onCreateLabel?.()}><Plus size={16} aria-hidden="true" /></button>
@@ -129,8 +135,8 @@
     {#each labels as userLabel (userLabel.id)}
       <Tooltip content={userLabel.name} side="right" floating disabled={!collapsed} class="w-full">
         {#snippet trigger(tooltipId)}
-          <button type="button" class:active={activeSection === 'label' && activeLabelId === userLabel.id} aria-current={activeSection === 'label' && activeLabelId === userLabel.id ? 'page' : undefined} aria-label={userLabel.name} aria-describedby={collapsed ? tooltipId : undefined} class="fm-touch-target label-item" onclick={() => onSelectLabel?.(userLabel.id)}>
-            <Tag size={17} strokeWidth={1.8} aria-hidden="true" /><span class="label">{userLabel.name}</span>
+          <button type="button" class:active={activeSection === 'label' && activeLabelId === userLabel.id} aria-current={activeSection === 'label' && activeLabelId === userLabel.id ? 'page' : undefined} aria-label={userLabel.name} aria-describedby={collapsed ? tooltipId : undefined} class="nav-item fm-touch-target" onclick={() => onSelectLabel?.(userLabel.id)}>
+            <Tag size={17} strokeWidth={1.8} aria-hidden="true" /><span class="label min-w-0 truncate">{userLabel.name}</span>
           </button>
         {/snippet}
       </Tooltip>
@@ -138,13 +144,13 @@
   </div>
   </div>
 
-  <footer class="sidebar-footer">
-    <p class="powered">{t('shell.powered')}</p>
-    <Tooltip content={collapsed ? t('shell.expand') : t('shell.collapse')} side="right" floating disabled={!collapsed} class="w-full">
+  <footer class="sidebar-footer w-full flex-none pt-2">
+    <p class="powered px-3 py-2 text-xs text-[var(--fm-text-muted)]">{t('shell.powered')}</p>
+    <Tooltip content={toggleLabel} side="right" floating disabled={!collapsed} class="w-full">
       {#snippet trigger(tooltipId)}
-        <button class="sidebar-collapse fm-touch-target" type="button" aria-expanded={!collapsed} aria-controls="fm-main-sidebar" aria-label={collapsed ? t('shell.expand') : t('shell.collapse')} aria-describedby={collapsed ? tooltipId : undefined} onclick={() => onToggleCollapsed?.()}>
+        <button id="fm-nav-toggle" class="nav-item sidebar-collapse fm-touch-target" type="button" aria-expanded={rail ? navigationOpen : !collapsed} aria-haspopup={rail ? 'dialog' : undefined} aria-controls={rail ? (navigationOpen ? 'mobile-navigation-drawer' : undefined) : 'fm-main-sidebar'} aria-label={toggleLabel} aria-describedby={collapsed ? tooltipId : undefined} onclick={() => onToggleCollapsed?.()}>
           {#if collapsed}<PanelLeftOpen size={18} aria-hidden="true" />{:else}<PanelLeftClose size={18} aria-hidden="true" />{/if}
-          <span class="label">{collapsed ? t('shell.expand') : t('shell.collapse')}</span>
+          <span class="label min-w-0 truncate">{toggleLabel}</span>
         </button>
       {/snippet}
     </Tooltip>
@@ -153,22 +159,14 @@
 
 <style>
   .sidebar {
-    display: flex;
-    min-height: 0;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-3) var(--space-2);
-    overflow: hidden;
-    background: var(--fm-canvas);
+    --nav-height: 36px;
+    gap: var(--space-4);
+    padding: var(--space-2) var(--space-2) var(--space-3);
   }
 
-  .sidebar-navigation { flex: 1; min-height: 0; width: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-  .sidebar-footer { flex: none; width: 100%; padding-top: var(--space-2); }
-  .sidebar-collapse { display: flex; width: 100%; min-height: 40px; align-items: center; gap: var(--space-3); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-pill); color: var(--fm-text-secondary); background: transparent; font: 400 13px/1.4 var(--font-sans); cursor: pointer; }
-  .sidebar-collapse:hover { background: var(--fm-surface-hover); }
-  .collapsed .sidebar-collapse { justify-content: center; padding: 0; }
+  :global([data-density='compact']) .sidebar:not(.collapsed) { --nav-height: 32px; }
+  .sidebar-navigation { overscroll-behavior: contain; scrollbar-width: thin; }
   .collapsed .label-navigation-heading { justify-content: center; padding-left: 0; }
-  .collapsed .label-item { justify-content: center; padding-inline: 0; }
   nav :global(.management-start) { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--fm-border); }
 
   .collapse-toggle {
@@ -176,48 +174,43 @@
     width: 36px;
     height: 32px;
     place-items: center;
-    border: 0;
     border-radius: var(--radius-md);
     color: var(--fm-text-muted);
-    background: transparent;
     cursor: pointer;
   }
 
-  .collapse-toggle:hover { color: var(--fm-text); background: var(--fm-surface-hover); }
-
-  .label-navigation { min-height: 0; max-height: 35dvh; overflow-y: auto; margin-top: var(--space-4); scrollbar-width: thin; }
-  .label-navigation-heading { display: flex; align-items: center; justify-content: space-between; padding-left: var(--space-3); color: var(--fm-text-muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-  .label-item { display: flex; width: 100%; min-width: 0; min-height: 32px; align-items: center; gap: var(--space-3); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-pill); color: var(--fm-text-secondary); background: transparent; text-align: left; cursor: pointer; font-size: 14px; }
-  .label-item:hover { background: var(--fm-surface-hover); }
-  .label-item.active { color: var(--fm-primary); background: var(--fm-primary-soft); }
-  .label-item .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Shrink the label scroller first. Scrolling the whole rail on label focus
+     can move another folder under a stationary pointer and steal its tooltip. */
+  .label-navigation { min-height: 44px; max-height: 35dvh; overflow-y: auto; margin-top: var(--space-4); scrollbar-width: thin; }
+  .label-navigation:has(.nav-item) { min-height: 96px; }
 
   .compose {
     display: flex;
-    width: fit-content;
-    min-width: 144px;
-    min-height: 56px;
+    width: 100%;
+    min-height: 44px;
     align-items: center;
     justify-content: center;
     gap: var(--space-2);
     padding: 0 var(--space-4);
-    border: 0;
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     color: var(--fm-compose-text);
     background: var(--fm-compose-surface);
     cursor: pointer;
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 600;
-    transition: background var(--motion-fast), border-color var(--motion-fast);
+    transition: background var(--motion-fast);
   }
 
   .collapsed {
+    --nav-height: 44px;
+    padding-inline: 6px;
     align-items: center;
   }
 
   .collapsed .compose {
     width: 44px;
     min-width: 44px;
+    margin-inline: auto;
     padding: 0;
   }
 
@@ -227,11 +220,7 @@
     display: none;
   }
 
-  .collapsed nav {
-    width: 100%;
-  }
-
-  .collapsed nav button {
+  .collapsed .nav-item {
     grid-template-columns: 20px;
     justify-content: center;
     padding-inline: 0;
@@ -239,13 +228,16 @@
 
   .collapsed nav .count {
     position: absolute;
-    top: 1px;
-    right: 1px;
+    top: 0;
+    right: 0;
     min-width: 17px;
     padding: 0 4px;
     border: 2px solid var(--fm-canvas);
-    font-size: 9px;
+    font-size: 0.6875rem;
     line-height: 14px;
+    border-radius: var(--radius-pill);
+    background: var(--fm-surface);
+    font-weight: 600;
   }
 
   .compose:hover:not(:disabled) {
@@ -268,83 +260,74 @@
     gap: 2px;
   }
 
-  nav button {
+  .nav-item {
     position: relative;
     display: grid;
     width: 100%;
     grid-template-columns: 20px minmax(0, 1fr) auto;
-    min-height: 32px;
+    min-height: var(--nav-height);
     align-items: center;
     gap: var(--space-3);
     padding: 0 var(--space-3);
-    border: 0;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-md);
     color: var(--fm-text-secondary);
-    background: transparent;
     cursor: pointer;
-    font-size: 14px;
+    font-size: 0.875rem;
     text-align: left;
   }
 
-  nav button:hover {
+  .nav-item:hover, .collapse-toggle:hover {
     color: var(--fm-text);
     background: var(--fm-surface-hover);
   }
 
-  nav button.active {
-    color: var(--fm-text);
+  .nav-item.active {
+    color: var(--fm-primary);
     background: var(--fm-surface-selected);
     font-weight: 600;
-  }
-
-  .label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .count {
     min-width: 22px;
     padding: 0;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-md);
     color: var(--fm-text-secondary);
-    background: transparent;
-    font-size: 11px;
+    font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
     text-align: center;
   }
 
   .active .count {
-    color: var(--fm-text);
-    background: transparent;
+    color: var(--fm-primary);
   }
 
-  .powered {
-    margin: 0;
-    padding: var(--space-2) var(--space-3);
-    color: var(--fm-text-muted);
-    font-size: 11px;
-    line-height: 1.5;
+  .collapsed .active .count {
+    color: var(--fm-text-inverse);
+    background: var(--fm-primary);
   }
 
-  @media (max-width: 1279px) {
-    .sidebar { padding-inline: var(--space-2); }
-  }
+  .sidebar button:active:not(:disabled, .compose) { background: var(--fm-surface-selected); }
+  .collapsed .sidebar-collapse, .collapsed .collapse-toggle { min-height: 44px; min-width: 44px; }
+  .sidebar button:focus-visible { outline-offset: -3px; }
 
   @media (max-width: 900px) {
     .sidebar {
       display: none;
     }
   }
-  nav button:focus-visible, .label-item:focus-visible { outline-offset: -3px; }
+  .sidebar-collapse { min-height: 40px; }
 
   @media (any-pointer: coarse) {
-    nav button, .sidebar-collapse, .label-item { min-height: 44px; }
+    .nav-item { min-height: 44px; }
     nav { gap: 4px; }
   }
 
   @media (max-height: 480px) {
+    .powered { display: none; }
+    .sidebar { gap: 6px; }
+  }
+
+  @media (max-height: 280px) {
     .sidebar { overflow-y: auto; }
     .sidebar-navigation, .label-navigation { flex: none; max-height: none; overflow: visible; }
   }

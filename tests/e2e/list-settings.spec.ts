@@ -356,11 +356,24 @@ test.describe('large touch screens', () => {
       await expect(split).toHaveCSS('outline-width', '2px');
       await expect(split).toHaveCSS('transition-duration', '0s');
     }
-    const small = await page.locator('.fm-touch-target:visible, .bulk-select-control:visible, #mail-identity-filter').evaluateAll((elements) =>
+    const small = await page.locator('.skip-links button, .fm-touch-target:visible, .bulk-select-control:visible, #mail-identity-filter').evaluateAll((elements) =>
       elements.filter((element) => Math.min(element.getBoundingClientRect().width, element.getBoundingClientRect().height) < 44)
         .map((element) => element.getAttribute('aria-label') || element.className)
     );
     expect(small).toEqual([]);
+    for (const width of [1024, 390]) {
+      await page.setViewportSize({ width, height: 768 });
+      await page.locator(width > 900 ? '#fm-nav-toggle' : '#fm-mobile-toggle').tap();
+      const drawer = page.locator('#mobile-navigation-drawer');
+      await expect(drawer).toBeVisible();
+      const undersized = await drawer.locator('button, select').evaluateAll((controls) =>
+        controls.filter((control) => Math.min(control.offsetWidth, control.offsetHeight) < 44)
+          .map((control) => control.getAttribute('aria-label') ?? control.textContent)
+      );
+      expect(undersized).toEqual([]);
+      await drawer.getByRole('button', { name: '关闭', exact: true }).tap();
+      await expect(drawer).toBeHidden();
+    }
     await assertNoHorizontalOverflow(page);
     await assertNoConsoleErrors(consoleErrors);
   });
@@ -2159,4 +2172,128 @@ test('Cloudflare usage saves the Workers plan, warns on D1 and opens Trash', asy
   await panel.getByRole('button', { name: '保存', exact: true }).click();
   await expect(plan).toBeEnabled();
   await expect(panel.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+});
+
+test.describe('workspace shell', () => {
+  test.beforeEach(async ({}, testInfo) => {
+    test.skip(!testInfo.project.name.includes('desktop'), 'Drives the full desktop-to-mobile breakpoint matrix.');
+  });
+
+  test('keeps drawer focus, list state and stored sidebar choice across breakpoints', async ({ page, consoleErrors }) => {
+    await login(page);
+    const sidebar = page.locator('#fm-main-sidebar');
+    const toggle = page.locator('#fm-nav-toggle');
+    const drawer = page.locator('#mobile-navigation-drawer');
+    const mobile = page.locator('#fm-mobile-toggle');
+    const url = page.url();
+    const writes: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/flags') || request.url().includes('/body')) writes.push(request.method());
+    });
+    await page.setViewportSize({ width: 1200, height: 810 });
+    await expect(sidebar).toHaveCSS('width', '224px');
+    await expect(sidebar.locator('nav [aria-current=page]')).toHaveAccessibleName(/^收件箱/u);
+    const initial = await page.evaluate(() => localStorage.getItem('flaremail-layout-v1'));
+    for (const width of [1199, 1024, 901]) {
+      await page.setViewportSize({ width, height: 810 });
+      await expect(sidebar).toHaveCSS('width', '64px');
+      await expect(toggle).toHaveAttribute('aria-haspopup', 'dialog');
+      await toggle.press('Enter');
+      await expect(drawer).toHaveCSS('width', '336px');
+      await expect(drawer.locator('[aria-current=page]')).toHaveAccessibleName(/^收件箱/u);
+      await expect(drawer.getByRole('button', { name: '新建标签' })).toBeVisible();
+      await expect(drawer.getByRole('button', { name: '域名', exact: true })).toBeVisible();
+      await expect(drawer.locator(':focus')).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(toggle).toBeFocused();
+      await assertNoHorizontalOverflow(page);
+    }
+    await toggle.press('Enter');
+    await expect(drawer.locator(':focus')).toHaveCount(1);
+    await page.setViewportSize({ width: 900, height: 844 });
+    await expect(drawer).toHaveCount(0);
+    await expect(mobile).toBeFocused();
+    for (const width of [900, 899, 768, 641, 640, 390, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 223 : 844 });
+      await expect(sidebar).toBeHidden();
+      await mobile.press('Enter');
+      await expect(drawer).toHaveCSS('width', `${Math.min(336, width - 48)}px`);
+      await expect(drawer.locator(':focus')).toHaveCount(1);
+      await page.keyboard.press('Shift+Tab');
+      await expect(drawer.locator(':focus')).toBeInViewport();
+      await page.keyboard.press('Escape');
+      await expect(mobile).toBeFocused();
+      await assertNoHorizontalOverflow(page);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(sidebar).toHaveCSS('width', '224px');
+    await expect(page).toHaveURL(url);
+    expect(await page.evaluate(() => localStorage.getItem('flaremail-layout-v1'))).toBe(initial);
+    expect(writes).toEqual([]);
+    await assertNoConsoleErrors(consoleErrors);
+  });
+
+  test('preserves legacy preferences and supports both keyboard and single-click width choices', async ({ page, consoleErrors }) => {
+    await login(page);
+    await page.evaluate(() => localStorage.setItem('flaremail-layout-v1', JSON.stringify({
+      version: 1, sidebarCollapsed: false, density: 'comfortable', readingLayout: 'split', listWidth: 293
+    })));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('flaremail-layout-v1')!).listWidth);
+    const divider = page.getByRole('separator', { name: '调整邮件列表宽度' });
+    const panel = page.locator('#fm-mail-list');
+    const preferences = page.getByRole('button', { name: '显示偏好' });
+    const group = page.getByRole('group', { name: '列表宽度' });
+    async function checkWidth(width: number) {
+      await expect(divider).toHaveAttribute('aria-valuenow', String(width));
+      await expect(panel).toHaveCSS('width', `${width}px`);
+    }
+    await checkWidth(320);
+    await expect(divider).toHaveAttribute('aria-controls', 'fm-mail-list');
+    await expect(divider).toHaveAttribute('aria-valuemin', '320');
+    await page.locator('#fm-nav-toggle').press('Enter');
+    expect(await stored()).toBe(293);
+    await page.getByRole('button', { name: '跳转到邮件列表' }).press('Enter');
+    await expect(panel).toBeFocused();
+    await page.getByRole('button', { name: '跳转到邮件正文' }).press('Enter');
+    await expect(page.locator('#fm-mail-reader')).toBeFocused();
+    await divider.focus();
+    for (const [key, width] of [['ArrowRight', 336], ['End', 480], ['ArrowLeft', 464], ['Home', 320], ['Enter', 384]] as const) {
+      await page.keyboard.press(key);
+      await checkWidth(width);
+      expect(await stored()).toBe(width);
+    }
+    await preferences.press('Enter');
+    await group.getByRole('button', { name: '宽', exact: true }).click();
+    await checkWidth(480);
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 901, height: 800 });
+    await checkWidth(400);
+    expect(await stored()).toBe(480);
+    await expect(divider).toHaveAttribute('aria-valuemax', '400');
+    expect((await page.locator('#fm-mail-reader').boundingBox())!.width).toBeGreaterThanOrEqual(400);
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await checkWidth(480);
+    await expect(page.locator('#fm-main-sidebar')).toHaveCSS('width', '64px');
+    await preferences.press('Enter');
+    await group.getByRole('button', { name: '标准', exact: true }).press('Enter');
+    await checkWidth(384);
+    await page.keyboard.press('Escape');
+    const box = (await divider.boundingBox())!;
+    await page.mouse.move(box.x + 4, box.y + 80);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 44, box.y + 80);
+    await page.mouse.up();
+    await checkWidth(424);
+    expect(await stored()).toBe(424);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 76, box.y + 80);
+    await checkWidth(456);
+    await page.setViewportSize({ width: 1200, height: 740 });
+    await checkWidth(424);
+    await page.mouse.up();
+    expect(await stored()).toBe(424);
+    await assertNoConsoleErrors(consoleErrors);
+  });
 });

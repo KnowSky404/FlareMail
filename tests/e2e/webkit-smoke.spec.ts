@@ -256,7 +256,7 @@ test('logs in, navigates, searches, opens a message, and returns', async ({ page
   });
   await login(page);
   if (!projectIsMobile(testInfo.project.name)) {
-    await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '440');
+    await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '384');
   }
   await openFolder(page, '已发送');
   await expect(page.getByRole('heading', { name: /^已发送(?:\s|$)/u })).toBeVisible();

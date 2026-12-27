@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { DEFAULT_LAYOUT_PREFERENCES, layoutPreferenceRange } from '$lib/client/layout-preferences';
   import { onMount, type Snippet } from 'svelte';
   import Monitor from '@lucide/svelte/icons/monitor';
   import Moon from '@lucide/svelte/icons/moon';
@@ -25,7 +26,10 @@
     onOpenAbout,
     onLogout,
     onSearchQueryChange,
-    onToggleDensity
+    onToggleDensity,
+    splitWidth,
+    maxWidth,
+    onChooseWidth
   }: {
     profile: UserProfile;
     notificationMenu?: Snippet<[onOpenChange: (open: boolean) => void]>;
@@ -37,6 +41,9 @@
     onLogout: () => void | Promise<void>;
     onSearchQueryChange?: (query: string) => void;
     onToggleDensity?: () => void;
+    splitWidth?: number;
+    maxWidth: number;
+    onChooseWidth: (width: number) => void;
   } = $props();
 
   let themePreference = $state<ThemePreference>('system');
@@ -47,13 +54,11 @@
   const themeChoices = ['system', 'light', 'dark'] as const;
   const densityChoices = ['comfortable', 'compact'] as const;
 
-  const themeLabel = $derived(
-    themePreference === 'system'
-      ? t('shell.themeSystem')
-      : themePreference === 'light'
-        ? t('shell.themeLight')
-        : t('shell.themeDark')
-  );
+  const widthChoices = $derived([
+    { label: t('shell.narrow'), width: layoutPreferenceRange().min },
+    { label: t('shell.standard'), width: DEFAULT_LAYOUT_PREFERENCES.listWidth },
+    { label: t('shell.wide'), width: maxWidth }
+  ]);
 
   onMount(() => {
     themePreference = readThemePreference();
@@ -62,6 +67,7 @@
     const layoutMedia = matchMedia('not all and (max-width: 900px)');
     const syncDesktopSearch = () => {
       showDesktopSearch = layoutMedia.matches;
+      if (!showDesktopSearch) preferencesOpen = accountOpen = false;
     };
     syncDesktopSearch();
     layoutMedia.addEventListener('change', syncDesktopSearch);
@@ -105,11 +111,11 @@
 </script>
 
 <header class="topbar">
-  <div class="identity">
+  <div class="identity flex min-w-0 items-center gap-3">
     <BrandMark />
   </div>
 
-  <div class="topbar-search">
+  <div class="topbar-search relative flex w-full min-w-0 items-center justify-center">
     {#if showDesktopSearch}
       <MailSearchBar id="mail-search-desktop" query={searchQuery} disabled={pending} onQueryChange={onSearchQueryChange} />
       {#if !searchQuery}
@@ -118,13 +124,14 @@
     {/if}
   </div>
 
-  <div class="actions" aria-label={t('shell.topbarActions')}>
+  <div class="actions flex min-w-0 items-center justify-end gap-2" role="group" aria-label={t('shell.topbarActions')}>
     {@render notificationMenu?.((open) => {
       if (open) preferencesOpen = accountOpen = false;
     })}
 
     <DropdownMenu
       id="display-preferences"
+      viewportAware
       open={preferencesOpen}
       align="end"
       contentRole="dialog"
@@ -145,7 +152,7 @@
         <Settings2 class="size-[18px]" aria-hidden="true" />
       {/snippet}
       {#snippet children()}
-        <div class="preference-panel">
+        <div class="preference-panel grid p-3">
           <section aria-labelledby="display-preferences-theme">
             <h2 id="display-preferences-theme">{t('settings.theme')}</h2>
             <div class="preference-options" role="radiogroup" aria-label={t('settings.theme')}>
@@ -180,6 +187,21 @@
             <h2 id="display-preferences-language">{t('settings.language')}</h2>
             <LanguageSwitcher variant="segmented" class="preference-options" />
           </section>
+          {#if splitWidth !== undefined}
+            <section aria-labelledby="display-preferences-width">
+              <h2 id="display-preferences-width">{t('shell.width')} · {splitWidth} px</h2>
+              <div class="preference-options width-options" role="group" aria-label={t('shell.width')}>
+                {#each widthChoices as choice}
+                  <button
+                    type="button"
+                    class:active={splitWidth === choice.width}
+                    aria-pressed={splitWidth === choice.width}
+                    onclick={() => onChooseWidth(choice.width)}
+                  >{choice.label}</button>
+                {/each}
+              </div>
+            </section>
+          {/if}
         </div>
       {/snippet}
     </DropdownMenu>
@@ -199,7 +221,7 @@
     position: relative;
     z-index: 40;
     display: grid;
-    grid-template-columns: 216px minmax(240px, 720px) minmax(136px, 1fr);
+    grid-template-columns: 208px minmax(240px, 720px) minmax(172px, 1fr);
     align-items: center;
     height: var(--fm-desktop-topbar-height);
     gap: var(--space-4);
@@ -207,26 +229,9 @@
     background: var(--fm-canvas);
   }
 
-  .identity,
-  .actions,
-  .topbar-search {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-  }
-
   .identity {
-    gap: var(--space-3);
     --brand-mark-size: 32px;
     --brand-wordmark-size: 18px;
-  }
-
-  .topbar-search {
-    position: relative;
-    justify-content: center;
-    width: 100%;
-    max-width: 45rem;
-    justify-self: start;
   }
 
   .topbar-search :global(.mail-search-root) {
@@ -252,25 +257,19 @@
   .topbar-search :global(input) {
     height: 36px;
     padding-right: 2.75rem;
-    border: 0;
-    border-radius: var(--radius-pill);
+    border: 1px solid transparent;
+    border-radius: var(--radius-lg);
     background: var(--fm-search-surface);
   }
 
-  .actions {
-    justify-content: flex-end;
-    gap: var(--space-2);
-  }
+  .topbar-search :global(input:focus) { background: var(--fm-surface); }
+  .topbar :global(.fm-menu-trigger[aria-expanded="true"]) { background: var(--fm-primary-soft); color: var(--fm-primary); }
 
   :global(.topbar-icon-trigger) {
     height: 40px;
     border: 0;
     border-radius: var(--radius-pill);
     color: var(--fm-text-secondary);
-    background: transparent;
-  }
-
-  :global(.topbar-icon-trigger) {
     width: 40px;
   }
 
@@ -296,10 +295,8 @@
   }
 
   .preference-panel {
-    display: grid;
     width: min(20rem, calc(100vw - 2rem));
-    gap: 1rem;
-    padding: 0.5rem;
+    gap: 0.875rem;
   }
 
   .preference-panel section {
@@ -309,7 +306,7 @@
 
   .preference-panel h2 {
     color: var(--fm-text-muted);
-    font-size: 11px;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -331,7 +328,7 @@
     border-radius: var(--radius-md);
     padding: 0.375rem;
     color: var(--fm-text-secondary);
-    font-size: 11px;
+    font-size: 0.75rem;
     text-align: center;
   }
 
@@ -347,17 +344,18 @@
     outline-offset: 2px;
   }
 
+  .preference-panel :global(.width-options button) { min-height: 44px; font-size: 0.8125rem; }
+  .preference-panel :global(.preference-options button.active) { font-weight: 650; }
+  .preference-panel :global(.preference-options button:active) { background: var(--fm-surface-selected); }
   @media (any-pointer: coarse) {
     .topbar :global(button), .topbar-search :global(input) { min-height: 44px; min-width: 44px; }
   }
 
-  @media (max-width: 1100px) {
+  @media (width < 1200px) {
     .topbar {
-      grid-template-columns: minmax(160px, 0.9fr) minmax(200px, 1.4fr) minmax(136px, auto);
+      grid-template-columns: 168px minmax(200px, 1fr) minmax(164px, auto);
       gap: var(--space-3);
     }
-
-
   }
 
   @media (max-width: 900px) {

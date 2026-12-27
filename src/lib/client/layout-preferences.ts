@@ -14,33 +14,38 @@ export const LAYOUT_PREFERENCES_KEY = 'flaremail-layout-v1';
 export const DEFAULT_LAYOUT_PREFERENCES: LayoutPreferences = {
   version: 1,
   sidebarCollapsed: false,
-  listWidth: 440,
+  listWidth: 384,
   density: 'comfortable',
   readingLayout: 'list'
 };
 
-const MIN_LIST_WIDTH = 280;
+// Keep old values intact in storage. Layout constraints apply only on screen.
+const LEGACY_MIN_WIDTH = 280;
+const MIN_LIST_WIDTH = 320;
 const MAX_LIST_WIDTH = 480;
 const SPLITTER_WIDTH = 8;
-const MIN_DETAIL_WIDTH = 360;
 
-export function clampListWidth(value: number, availableWidth = Number.POSITIVE_INFINITY) {
-  const parsed = Number.isFinite(value) ? Math.round(value) : DEFAULT_LAYOUT_PREFERENCES.listWidth;
-  const upperBound = Math.min(MAX_LIST_WIDTH, Math.max(MIN_LIST_WIDTH, Math.floor(availableWidth - MIN_DETAIL_WIDTH - SPLITTER_WIDTH)));
-  return Math.min(upperBound, Math.max(MIN_LIST_WIDTH, parsed));
+export function layoutPreferenceRange(availableWidth = Infinity, rail = false) {
+  const room = Math.floor(availableWidth) - SPLITTER_WIDTH - (rail ? 400 : 440);
+  return {
+    min: MIN_LIST_WIDTH,
+    max: Math.max(MIN_LIST_WIDTH, Math.min(rail ? 400 : MAX_LIST_WIDTH, room)),
+    fits: room >= MIN_LIST_WIDTH
+  };
 }
 
-export function listWidthFromKeyboard(
-  current: number,
-  key: string,
-  availableWidth = Number.POSITIVE_INFINITY
-): number | null {
-  const currentWidth = clampListWidth(current, availableWidth);
-  if (key === 'ArrowLeft') return clampListWidth(currentWidth - 16, availableWidth);
-  if (key === 'ArrowRight') return clampListWidth(currentWidth + 16, availableWidth);
-  if (key === 'Home') return clampListWidth(MIN_LIST_WIDTH, availableWidth);
-  if (key === 'End') return clampListWidth(MAX_LIST_WIDTH, availableWidth);
-  if (key === 'Enter') return clampListWidth(DEFAULT_LAYOUT_PREFERENCES.listWidth, availableWidth);
+export function clampListWidth(value: number, range: { min: number; max: number } = layoutPreferenceRange()) {
+  const width = Number.isFinite(value) ? Math.round(value) : DEFAULT_LAYOUT_PREFERENCES.listWidth;
+  return Math.min(range.max, Math.max(range.min, width));
+}
+
+export function listWidthFromKeyboard(current: number, key: string, range = layoutPreferenceRange()): number | null {
+  const width = clampListWidth(current, range);
+  if (key === 'ArrowLeft') return clampListWidth(width - 16, range);
+  if (key === 'ArrowRight') return clampListWidth(width + 16, range);
+  if (key === 'Home') return range.min;
+  if (key === 'End') return range.max;
+  if (key === 'Enter') return clampListWidth(DEFAULT_LAYOUT_PREFERENCES.listWidth, range);
   return null;
 }
 
@@ -50,7 +55,9 @@ export function normalizeLayoutPreferences(value: unknown): LayoutPreferences {
   return {
     version: 1,
     sidebarCollapsed: input.sidebarCollapsed === true,
-    listWidth: clampListWidth(typeof input.listWidth === 'number' ? input.listWidth : DEFAULT_LAYOUT_PREFERENCES.listWidth),
+    listWidth: clampListWidth(input.listWidth ?? DEFAULT_LAYOUT_PREFERENCES.listWidth, {
+      min: LEGACY_MIN_WIDTH, max: MAX_LIST_WIDTH
+    }),
     density: input.density === 'compact' ? 'compact' : 'comfortable',
     readingLayout: input.readingLayout === 'split' ? 'split' : 'list'
   };
@@ -73,8 +80,4 @@ export function writeLayoutPreferences(preferences: LayoutPreferences, storage?:
   } catch {
     // Private browsing and disabled storage are supported as an in-memory fallback.
   }
-}
-
-export function layoutPreferenceRange() {
-  return { min: MIN_LIST_WIDTH, max: MAX_LIST_WIDTH } as const;
 }
