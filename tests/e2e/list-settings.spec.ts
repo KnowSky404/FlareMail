@@ -3073,3 +3073,106 @@ test('drops hidden bulk targets when an archive refresh regroups messages', asyn
   }]);
   await assertNoConsoleErrors(consoleErrors.filter(entry => !/Failed to load resource: the server responded with a status of 409/.test(entry)));
 });
+
+for (const change of ['identity', 'query', 'thread', 'expired', 'unchanged'] as const) {
+  test(`revalidates bulk read after a pending flag write: ${change}`, async ({ page }) => {
+    await login(page);
+    const headers = { origin: new URL(page.url()).origin };
+    const seed = await page.request.get('/api/workspace/mailbox?folder=inbox&limit=40');
+    const messages: { id: string; starred: boolean; read: boolean }[] = (await seed.json()).data.page.messages;
+    const { starred } = messages.find(m => m.id === 'e2e-bulk-01')!;
+    const { read } = messages.find(m => m.id === 'e2e-bulk-03')!;
+    const row = (n: number) => page.getByRole('listitem').filter({ hasText: 'E2E Bulk 0' + n });
+    const bar = page.getByRole('group', { name: '批量邮件操作' });
+    const scope = bar.getByRole('combobox');
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const flags: unknown[] = [];
+    const writes: unknown[] = [];
+    await page.route('**/api/workspace/messages/*/flags*', async route => {
+      flags.push(route.request().postDataJSON());
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    });
+    await page.route('**/api/workspace/mailbox/mutate', async route => {
+      writes.push(route.request().postDataJSON());
+      if (change === 'unchanged') return route.continue();
+      await route.fulfill({ status: 409, json: { ok: false, error: { code: 'STALE_WRITE' } } });
+    });
+    try {
+      await row(1).locator('.row-star button').press('Enter');
+      await expect.poll(() => flags.length).toBe(1);
+      await row(3).getByRole('checkbox').press('Space');
+      if (change === 'thread') await scope.selectOption('owner');
+      if (change === 'query') {
+        await scope.selectOption('filtered');
+        await bar.getByRole('button', { name: '更多邮件操作' }).press('Enter');
+        await bar.getByRole('menuitem', { name: '标为未读' }).press('Enter');
+      } else {
+        await bar.getByRole('button', { name: '标为已读' }).press('Enter');
+      }
+      await expect(bar).toHaveAttribute('aria-busy', 'true');
+      if (change === 'identity') {
+        await page.getByLabel('按邮件身份筛选').selectOption('address:00000000-0000-4000-8000-000000000022');
+        await expect(scope).toHaveCount(0);
+      } else if (change === 'query') {
+        const search = page.getByRole('searchbox', { name: '搜索邮件' });
+        // The desktop top bar locks during writes. The narrow folder search
+        // remains editable, including after resizing an active workspace.
+        if (page.viewportSize()!.width > 900) {
+          await expect(search).toBeDisabled();
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
+        await expect(search).toBeEnabled();
+        await search.fill('E2E Bulk 03');
+        await expect(scope).toHaveCount(0);
+      } else if (change === 'expired') {
+        await page.evaluate(() => {
+          const channel = new BroadcastChannel('flaremail-auth-session-v1');
+          channel.postMessage({ type: 'expired' });
+          channel.close();
+        });
+        await expect(page.getByRole('heading', { name: '登录状态已过期' })).toBeVisible();
+      } else if (change === 'thread') {
+        await page.route('**/api/workspace/mailbox?**', async route => {
+          const response = await route.fetch();
+          const json = await response.json();
+          const target = json.data.page.messages.find((m: { id: string }) => m.id === 'e2e-bulk-03');
+          target.threadKey = 'legacy:replacement';
+          target.subject = 'E2E Bulk 03 regrouped';
+          await route.fulfill({ response, json });
+        });
+        await page.getByRole('button', { name: '刷新邮件列表', exact: true }).press('Enter');
+        await expect(row(3)).toContainText('regrouped');
+        await expect(row(3).getByRole('checkbox')).toBeChecked();
+      }
+      expect(writes).toEqual([]);
+      release();
+      await expect(bar).toHaveAttribute('aria-busy', 'false');
+      if (change === 'unchanged') {
+        await expect(page.getByText('已更新所选邮件状态。', { exact: true })).toBeVisible();
+        expect(writes).toEqual([{
+          action: 'read', ids: ['e2e-bulk-03'], threadKeys: [],
+          scope: { section: 'inbox', identityFilter: null, threadScope: 'selected', category: 'all' }
+        }]);
+      } else if (change === 'expired') {
+        await expect(page.getByRole('heading', { name: '登录状态已过期' })).toBeVisible();
+        expect(writes).toEqual([]);
+      } else {
+        expect(writes).toEqual([]);
+        await expect(page.getByText('选择范围已变化，未执行批量操作。请重新选择。')).toBeVisible();
+        if (change === 'thread') await expect(scope).toHaveValue('selected');
+      }
+      expect(flags).toHaveLength(1);
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: 'wait' });
+      // Restore the shared synthetic mailbox after the application's write assertions.
+      expect((await page.request.patch('/api/workspace/messages/e2e-bulk-01/flags', { headers, data: { starred } })).ok()).toBe(true);
+      if (change === 'unchanged') {
+        expect((await page.request.patch('/api/workspace/messages/e2e-bulk-03/flags', { headers, data: { read } })).ok()).toBe(true);
+      }
+    }
+  });
+}
