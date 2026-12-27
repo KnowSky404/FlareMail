@@ -4508,8 +4508,10 @@
       {/if}
     </Dialog>
 
+    <!-- A fast receipt can replace the form before Dialog runs its first focus frame. -->
     <Dialog id="bulk-message-labels" open={bulkLabelDialogOpen} title={t('label.bulkManage')}
       description={bulkLabelReview ? undefined : t('label.bulkDescription', { count: bulkSelectedMessages.length })}
+      initialFocus={() => bulkLabelReview ? document.getElementById('bulk-message-labels') : null}
       fallbackFocus="#fm-mail-list .bulk-toolbar" dismissible={!bulkLabelPending}
       closeOnBackdrop={!bulkLabelPending} onClose={() => (bulkLabelDialogOpen = false)}>
       {#if bulkLabelReview}
