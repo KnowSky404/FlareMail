@@ -12,7 +12,7 @@
   let { message, onApplyCategory }: { message: MailMessage; onApplyCategory?: (message: MailMessage, category: MailInboxCategory) => Promise<void> } = $props();
   const i18n = useLocale();
   const { t } = i18n;
-  let open = $state(true);
+  let expanded = $state<boolean | null>(null);
   let toggleButton = $state<HTMLButtonElement>();
   type View = 'summary' | 'category' | 'translation';
   type Generation = 'generate' | 'regenerate';
@@ -36,10 +36,12 @@
     untrack(() => {
       requestSequence++; controller.abort();
       busy = false; result = null; error = ''; invalidCache = false; appliedCategory = null;
-      open = true; selectedView = 'summary'; confirmation = null; void load();
+      expanded = null; selectedView = 'summary'; confirmation = null; void load();
     });
   });
   const panelId = $props.id();
+  const inactive = $derived(result?.status === 'disabled' || result?.status === 'unconfigured');
+  const open = $derived(expanded ?? !inactive);
   const analysis = $derived(result?.analysis);
   const canTranslate = $derived(invalidCache || result?.status === 'empty' || result?.status === 'ready' || result?.status === 'processing');
   const views = $derived<View[]>([
@@ -107,7 +109,7 @@
       }
     } finally { if (sequence === requestSequence) busy = false; }
   }
-  function toggle() { open = !open; if (open && !result) void load(); }
+  function toggle() { expanded = !open; if (expanded && !result) void load(); }
   async function apply() {
     const category = analysis?.suggestion?.category;
     if (!category || category === currentCategory || !onApplyCategory || applying || message.inboxCategoryOverride) return;
@@ -118,14 +120,17 @@
   }
 </script>
 
-<section class="ai-panel" aria-label={t('ai.title')}>
+<section class:compact={inactive && !open} class="ai-panel" aria-label={t('ai.title')}>
   <header class="ai-header">
     <button bind:this={toggleButton} type="button" class="ai-toggle" aria-expanded={open} aria-controls={panelId} onclick={toggle}>
       <span class="ai-mark"><Sparkles size={16} aria-hidden="true" /></span>
       <span>{t('ai.title')}</span>
       <ChevronRight size={15} class={open ? 'ai-chevron-open' : undefined} aria-hidden="true" />
     </button>
-    {#if open && view !== 'translation'}
+    {#if inactive && !open}
+      <span class="ai-status" role="status">{t(result?.status === 'disabled' ? 'ai.offLabel' : 'ai.setupLabel')}</span>
+    {/if}
+    {#if (open || inactive) && view !== 'translation'}
       <div class="ai-tools">
         <Tooltip content={details} side="bottom" floating hoverable containEscape>
           {#snippet trigger(tooltipId, showDetails)}
@@ -152,7 +157,7 @@
       {#if busy}
         <p role="status" class="ai-status"><LoaderCircle class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />{t('ai.loading')}</p>
       {/if}
-      {#if result?.status === 'disabled' || result?.status === 'unconfigured' || result?.status === 'unsupported'}
+      {#if open && (result?.status === 'disabled' || result?.status === 'unconfigured' || result?.status === 'unsupported')}
         <p role="status" class="ai-status">{t(`ai.${result.status}`)}</p>
       {:else if !busy && (result?.status === 'processing' || result?.refreshing || error)}
         <div class="flex flex-wrap items-center gap-2">
@@ -302,7 +307,15 @@
   .ai-view { padding-top: var(--space-3); }
   .ai-view > :global(* + *) { margin-top: var(--space-2); }
 
-  @media (max-width: 900px) {
+  .ai-panel.compact { margin-bottom: 4px; border: 0; background: transparent; }
+  .compact .ai-header { justify-content: flex-start; padding: 0; }
+  .compact .ai-mark { width: 1.5rem; height: 1.5rem; background: transparent; }
+  .compact .ai-toggle { gap: 4px; color: var(--fm-text-secondary); font-weight: 550; }
+  .compact .ai-toggle:hover { background: var(--fm-surface-hover); }
+  .compact .ai-status { font-size: 0.75rem; }
+  .compact .ai-tools { margin-inline-start: 0; }
+
+  @media (max-width: 900px), (any-pointer: coarse) {
     .ai-toggle, .ai-info, .ai-tabs button, :global(.ai-panel .ai-generate) { min-height: 44px; }
     .ai-info { width: 44px; }
   }

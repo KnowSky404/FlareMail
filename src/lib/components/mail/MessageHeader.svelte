@@ -46,9 +46,6 @@
     showBack = false,
     onBack,
     onEditDraft,
-    onForward,
-    onReply,
-    onReplyAll,
     onToggleStar,
     onManageLabels,
     onToggleRead,
@@ -76,9 +73,6 @@
     showBack?: boolean;
     onBack?: () => void;
     onEditDraft?: (message: MailMessage) => void | Promise<void>;
-    onForward?: (message: MailMessage) => void;
-    onReply?: (message: MailMessage) => void;
-    onReplyAll?: (message: MailMessage) => void;
     onToggleStar?: (message: MailMessage) => void | Promise<void>;
     onManageLabels?: (message: MailMessage) => void;
     onToggleRead?: (message: MailMessage) => void | Promise<void>;
@@ -192,9 +186,6 @@
       ? onRestore || onPermanentDelete
       : standaloneHref || onEditDraft || onToggleRead || onRemove || onReloadInboundDetail || onReloadDeliveryDetail || onRetryDelivery || downloadHref || blockEmail
   ));
-  const hasPrimaryActions = $derived(Boolean(message && (trashMode
-    ? onRestore || onPermanentDelete
-    : message.folder !== 'drafts' && (onReply || onReplyAll || onForward || onToggleRead))));
   const folderTitle = $derived(sectionTitle || (trashMode ? t('shell.trash')
     : message?.folder === 'drafts' ? t('shell.drafts')
       : message?.folder === 'sent' ? t('shell.sent')
@@ -203,37 +194,15 @@
 </script>
 
 {#if message}
-  {#snippet primaryActions(mobile: boolean)}
-    {#if hasPrimaryActions}
-      <nav class:message-primary-actions-mobile={mobile} class:message-primary-actions-desktop={!mobile} class="message-primary-actions flex shrink-0 items-center gap-1" aria-label={t('mail.actions')}>
-        {#if trashMode}
-          {#if onRestore}<IconButton ariaLabel={t('mail.restore')} title={t('mail.restore')} variant="primary" size="sm" onclick={() => onRestore?.(message)} disabled={pending}><RotateCcw class="size-4" aria-hidden="true" /><span class="fm-mobile-action-label">{t('mail.restore')}</span></IconButton>{/if}
-          {#if onPermanentDelete}<IconButton ariaLabel={t('mail.permanentDelete')} title={t('mail.permanentDelete')} variant="danger" size="sm" onclick={() => (removeConfirmOpen = true)} disabled={pending}><Trash2 class="size-4" aria-hidden="true" /><span class="fm-mobile-action-label">{t('mail.permanentDelete')}</span></IconButton>{/if}
-        {:else if message.folder !== 'drafts'}
-          {#if onReply}<IconButton ariaLabel={t('mail.reply')} title={t('mail.reply')} variant="primary" size="sm" onclick={() => onReply?.(message)} disabled={pending}><Reply class="size-4" aria-hidden="true" /><span class="fm-mobile-action-label">{t('mail.reply')}</span></IconButton>{/if}
-          {#if onReplyAll}
-            <IconButton ariaLabel={t('mail.replyAll')} title={t('mail.replyAll')} variant="outline" size="sm" onclick={() => onReplyAll?.(message)} disabled={pending}><ReplyAll class="size-4" aria-hidden="true" /><span class="fm-mobile-action-label">{t('mail.replyAll')}</span></IconButton>
-          {/if}
-        {/if}
-        {#if !trashMode}
-          {#if message.folder !== 'drafts' && onForward}
-            <IconButton ariaLabel={t('mail.forward')} title={t('mail.forward')} variant="outline" size="sm" onclick={() => onForward?.(message)} disabled={pending}><Forward class="size-4" aria-hidden="true" /><span class="fm-mobile-action-label">{t('mail.forward')}</span></IconButton>
-          {/if}
-          {#if message.folder !== 'drafts' && onToggleRead}
-            <IconButton ariaLabel={message.read ? t('mail.markUnread') : t('mail.markRead')} title={message.read ? t('mail.markUnread') : t('mail.markRead')} size="sm" containerClass="sm:!hidden" class="sm:!hidden" onclick={() => onToggleRead?.(message)} disabled={pending}><Mail class="size-4" aria-hidden="true" /><span class="fm-mobile-action-label">{message.read ? t('mail.markUnread') : t('mail.markRead')}</span></IconButton>
-          {/if}
-        {/if}
-      </nav>
-    {/if}
-  {/snippet}
   <header class="message-detail-header flex-none border-b border-[var(--fm-border)] bg-[var(--fm-surface)]">
-    <div class="message-header-row flex min-h-12 items-center gap-1 border-b border-[var(--fm-border)] px-3 py-1 sm:px-5">
+    <div class="message-header-row flex items-center gap-1 border-b border-[var(--fm-border)]">
       {#if showBack}
         <IconButton ariaLabel={t('mail.backToList')} title={t('mail.backToList')} size="sm" tooltipSide="right" containerClass="fm-detail-back" class="shrink-0" onclick={() => onBack?.()}>
           <ArrowLeft class="size-4" aria-hidden="true" />
         </IconButton>
       {/if}
-      {#if showBack}<span class="mobile-folder-label">{folderTitle}</span>{/if}
+      {#if showBack}<span class="mobile-folder-label" title={folderTitle}>{folderTitle}</span>
+      {:else if sectionTitle}<span class="standalone-label">{sectionTitle}</span>{/if}
       <div class="message-view-tools min-w-0">{@render bodyControls?.()}</div>
       <div class="header-spacer min-w-0 flex-1"></div>
       <div class="message-header-tools flex shrink-0 items-center gap-0.5">
@@ -242,7 +211,7 @@
             <Maximize2 class="size-4" aria-hidden="true" />
           </IconButton>
           {#if standaloneHref}
-            <a class="fm-touch-target hidden size-8 place-items-center rounded-[var(--radius-md)] text-[var(--fm-text-muted)] hover:bg-[var(--fm-surface-hover)] hover:text-[var(--fm-text)] sm:grid" href={standaloneHref} target="_blank" rel="noopener noreferrer" aria-label={t('mail.openNewWindow')} title={t('mail.openNewWindow')}>
+            <a class="new-window fm-touch-target hidden size-8 place-items-center rounded-[var(--radius-md)] text-[var(--fm-text-muted)] hover:bg-[var(--fm-surface-hover)] hover:text-[var(--fm-text)] sm:grid" href={standaloneHref} target="_blank" rel="noopener noreferrer" aria-label={t('mail.openNewWindow')} title={t('mail.openNewWindow')}>
               <ArrowUpRight class="size-4" aria-hidden="true" />
             </a>
           {/if}
@@ -273,7 +242,7 @@
           </IconButton>
         {/if}
         {#if hasActions}
-          <DropdownMenu id="message-actions" open={actionsMenuOpen} align="end" showChevron={false} triggerAriaLabel={t('mail.moreActions')} triggerTitle={t('mail.moreActions')} class="message-actions-menu" onOpenChange={(open) => (actionsMenuOpen = open)}>
+          <DropdownMenu id="message-actions" viewportAware open={actionsMenuOpen} align="end" showChevron={false} triggerAriaLabel={t('mail.moreActions')} triggerTitle={t('mail.moreActions')} class="message-actions-menu" onOpenChange={(open) => (actionsMenuOpen = open)}>
             {#snippet trigger()}
               <MoreHorizontal class="size-[18px]" aria-hidden="true" />
             {/snippet}
@@ -306,7 +275,12 @@
           </IconButton>
         {/if}
       </div>
-      {#if trashMode}{@render primaryActions(false)}{/if}
+      {#if trashMode && (onRestore || onPermanentDelete)}
+        <nav class="flex items-center gap-1" aria-label={t('mail.actions')}>
+          {#if onRestore}<IconButton ariaLabel={t('mail.restore')} title={t('mail.restore')} variant="primary" size="sm" onclick={() => onRestore?.(message)} disabled={pending}><RotateCcw class="size-4" aria-hidden="true" /></IconButton>{/if}
+          {#if onPermanentDelete}<IconButton ariaLabel={t('mail.permanentDelete')} title={t('mail.permanentDelete')} variant="danger" size="sm" onclick={() => (removeConfirmOpen = true)} disabled={pending}><Trash2 class="size-4" aria-hidden="true" /></IconButton>{/if}
+        </nav>
+      {/if}
     </div>
 
     <div class="message-subject min-w-0 flex-1">
@@ -325,12 +299,12 @@
       </div>
     </div>
 
-    <div class="message-sender px-4 pb-3 pt-2 sm:px-5 sm:pb-3 sm:pt-3">
-      <div class="flex items-start gap-3">
+    <div class="message-sender">
+      <div class="sender-row flex items-center gap-2">
         <Avatar name={senderName || senderEmail || '?'} size="lg" />
-        <div class="min-w-0 flex-1">
-          <div class="message-sender-identity flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span class="min-w-0 max-w-full break-words font-medium text-[var(--fm-text)]">
+        <div class="sender-contact min-w-0 flex-1">
+          <div class="message-sender-identity flex flex-wrap items-baseline gap-x-2">
+            <span class="sender-name min-w-0 max-w-full text-[var(--fm-text)]">
               {#if message.folder === 'sent' || message.folder === 'drafts'}
                 <span class="text-[11px] text-[var(--fm-text-muted)]">{t('mail.to')}:</span>
               {/if}
@@ -339,7 +313,7 @@
                 <span class="ml-1 text-xs font-normal text-[var(--fm-text-muted)]">{translateCount(i18n.locale, 'mail.moreRecipients', additionalRecipientCount)}</span>
               {/if}
             </span>
-            <span class="block max-w-full truncate text-xs text-[var(--fm-text-secondary)]">&lt;{senderEmail || t('mail.unknownAddress')}&gt;</span>
+            <span class="sender-address block max-w-full text-[var(--fm-text-secondary)]">&lt;{senderEmail || t('mail.unknownAddress')}&gt;</span>
             {#if !trashMode && message.folder === 'inbox' && message.source === 'inbound' && !message.quarantinedAt && inboundDetail?.unsubscribe}
               {#key message.id}<MessageUnsubscribe messageId={message.id} unsubscribe={inboundDetail.unsubscribe} />{/key}
             {/if}
@@ -348,7 +322,7 @@
             <p class="message-outbound-identity mt-1 min-w-0 text-xs leading-5 text-[var(--fm-text-secondary)]"><span class="font-medium">{t('mail.from')}:</span> <span class="break-all">{message.fromEmail}</span></p>
           {/if}
         </div>
-        <div class="flex shrink-0 items-center gap-1">
+        <div class="sender-meta flex shrink-0 items-center gap-1">
           <time class="text-right text-xs text-[var(--fm-text-muted)]" datetime={message.sentAt} title={formatDate(message.sentAt)}>{formatCompactDate(message.sentAt)}</time>
           {#key message.id}<MessageMetadata {message} {inboundDetail} />{/key}
         </div>
@@ -358,7 +332,6 @@
         <div class="mt-2 sm:hidden"><StatusBadge status={deliveryStatus} tone={deliveryTone(deliveryStatus)}>{deliveryLabel(deliveryStatus)}</StatusBadge></div>
       {/if}
     </div>
-    {@render primaryActions(true)}
   </header>
   <div aria-live="polite">
     {#if blockSavedFor === message.id}
@@ -391,10 +364,20 @@
 {/if}
 
 <style>
-  .message-header-row { flex-wrap: wrap; }
-  .fm-mobile-action-label { display: none; }
+  .message-header-row {
+    min-height: 44px;
+    flex-wrap: wrap;
+    padding: 4px calc(var(--reader-gutter) - 8px);
+  }
+  .message-header-tools { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  .message-view-tools:empty { display: none; }
+  .standalone-label { color: var(--fm-text-secondary); font-weight: 550; }
+  .message-sender { padding: 4px var(--reader-gutter) 8px; }
+  .message-sender-identity { overflow-wrap: anywhere; }
+  .sender-name { font-size: 0.9375rem; line-height: calc(4 / 3); font-weight: 600; }
+  .sender-address { font-size: 0.8125rem; line-height: calc(18 / 13); }
+  .sender-meta time { font-weight: 500; font-variant-numeric: tabular-nums; }
   .mobile-folder-label { display: none; }
-  .message-primary-actions-mobile { display: none; }
 
   .subject-collapsed {
     display: -webkit-box;
@@ -404,15 +387,16 @@
     line-clamp: 2;
   }
 
-  .message-subject { padding: 20px 24px 4px; }
+  .message-subject { padding: 12px var(--reader-gutter) 4px; }
   .message-subject h1 {
-    font-size: 22px;
-    font-weight: 400;
-    line-height: 1.4;
+    font-size: 1.5rem;
+    font-weight: 650;
+    line-height: calc(4 / 3);
     overflow-wrap: anywhere;
   }
 
   .subject-toggle {
+    min-height: 32px;
     border-radius: var(--radius-sm);
     padding: 0 0.375rem;
     color: var(--fm-primary);
@@ -442,46 +426,45 @@
   :global(.message-actions-menu .fm-menu-trigger:hover) { background: var(--fm-surface-hover); color: var(--fm-text); }
   :global(.message-actions-menu [role='menu']) { width: 13rem; }
 
-  @media (max-width: 900px) {
-    .message-header-row {
-      flex-wrap: wrap;
-    }
+  @media (max-width: 900px), (any-pointer: coarse) {
+    .menu-action, .subject-toggle { min-height: 44px; }
+    .message-header-row { padding-block: 2px; }
+  }
 
-    .message-primary-actions {
-      flex-basis: 100%;
-      justify-content: flex-end;
-      border-top: 1px solid var(--fm-border);
-      padding-top: 0.25rem;
-    }
-
-    :global(.message-actions-menu .fm-menu-trigger) {
-      width: 44px;
-      height: 44px;
-    }
-
-    .menu-action { min-height: 44px; }
+  @container reader (max-width: 639px) {
+    .message-header-row { padding: 0 8px; }
+    .message-sender { padding-bottom: 4px; }
+    .message-view-tools { order: 1; flex-basis: 100%; padding-inline: 8px; }
+    .message-subject { padding-block: 8px 0; }
+    .message-sender-identity { flex-direction: column; align-items: flex-start; }
+    .new-window { display: none; }
   }
 
   @media (max-width: 639px) {
-    .message-detail-header { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; }
-    .message-header-row { display: contents; }
-    .message-view-tools { grid-column: 1 / -1; grid-row: 4; padding: 0 var(--space-4) var(--space-2); }
-    .message-view-tools:empty { display: none; }
+    .message-subject h1 { font-size: 1.25rem; line-height: 1.4; }
+    .mobile-folder-label {
+      display: block;
+      flex: 1 1 0;
+      min-width: 0;
+      overflow: hidden;
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .header-spacer { display: none; }
-    :global(.fm-detail-back) { grid-column: 1; grid-row: 1; align-self: center; justify-self: start; margin-left: var(--space-2); }
-    .mobile-folder-label { display: block; grid-column: 2; grid-row: 1; align-self: center; min-width: 0; overflow: hidden; font-size: 0.875rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-    .message-header-tools { grid-column: 3; grid-row: 1; min-height: 52px; justify-self: end; padding-right: var(--space-2); }
-    .message-subject { grid-column: 1 / -1; grid-row: 2; border-top: 1px solid var(--fm-border); padding: var(--space-4) var(--space-4) var(--space-2); }
-    .message-subject h1 { font-size: 1.25rem; line-height: 1.35; }
-    .message-sender { grid-column: 1 / -1; grid-row: 3; padding: var(--space-2) var(--space-4) var(--space-4); }
-    .message-sender-identity { flex-direction: column; align-items: flex-start; }
-    .message-primary-actions { grid-column: 1 / -1; grid-row: 5; display: flex; width: 100%; gap: 0; border-top: 1px solid var(--fm-border); padding: var(--space-1) var(--space-4); }
-    .message-primary-actions-desktop { display: none; }
-    :global(.message-primary-actions > span) { display: flex; flex: 1 1 0; min-width: 0; }
-    :global(.message-primary-actions > span + span) { border-left: 1px solid var(--fm-border); }
-    :global(.message-primary-actions > span > button) { display: flex; width: 100%; min-height: 44px; flex-direction: row; gap: var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fm-primary); aspect-ratio: auto; }
-    :global(.message-primary-actions > span > button:hover) { background: var(--fm-primary-soft); }
-    .fm-mobile-action-label { display: none; font-size: 0.75rem; line-height: 1rem; white-space: nowrap; }
-    :global(.message-primary-actions svg) { width: 20px; height: 20px; }
+    .message-header-tools { margin-inline-start: auto; }
+  }
+
+  @container reader (max-width: 399px) {
+    .message-header-row { padding-inline: 4px; gap: 0; }
+    .message-header-tools { gap: 0; }
+    .sender-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 0 8px; }
+    .sender-row > :global(.fm-avatar) { grid-row: 1 / 3; }
+    .sender-contact, .message-sender-identity, .sender-meta { display: contents; }
+    .sender-name { grid-column: 2; grid-row: 1; }
+    .sender-address { grid-column: 2 / 4; grid-row: 2; }
+    .sender-meta time { grid-column: 3; grid-row: 1; }
+    .sender-meta :global(.message-info-menu) { grid-column: 4; grid-row: 1 / 3; }
+    .message-outbound-identity, .message-sender-identity > :global(button) { grid-column: 2 / -1; justify-self: start; }
   }
 </style>

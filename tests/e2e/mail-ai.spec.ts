@@ -643,6 +643,24 @@ test('AI disabled state does not generate and standalone reader shares the panel
   await page.goto('/messages/e2e-inbox-message?folder=inbox', { waitUntil: 'domcontentloaded' });
   const panel = page.getByRole('region', { name: title });
   await expect(panel.getByText('AI 默认关闭', { exact: false })).toBeVisible();
+  const toggle = panel.getByRole('button', { name: title, exact: true });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel.getByRole('button', { name: '关于 AI 分析' })).toBeVisible();
+  const body = page.locator('.message-plain-body');
+  await expect(body).toContainText('isolated local D1');
+  await expect(body).toHaveCSS('font-size', '16px');
+  await expect(body).toHaveCSS('line-height', '26px');
+  const top = await body.evaluate(node => {
+    const first = document.createRange();
+    first.setStart(node.firstChild!, 0);
+    first.setEnd(node.firstChild!, 1);
+    return first.getBoundingClientRect().top;
+  });
+  expect(top).toBeLessThanOrEqual(page.viewportSize()!.width <= 640 ? 240 : 268);
+  await toggle.press('Enter');
+  await expect(panel.getByText(/请由 Owner/u)).toBeVisible();
+  await toggle.press('Space');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(panel.getByRole('button', { name: '同意并生成分析' })).toHaveCount(0);
   expect(posts).toBe(0);
   await assertNoHorizontalOverflow(page); await assertNoConsoleErrors(consoleErrors);

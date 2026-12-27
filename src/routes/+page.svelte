@@ -5054,6 +5054,13 @@
     width: 13rem;
   }
 
+  /* Leave room for the reader's bottom actions, including in narrow split panes. */
+  @media (min-height: 481px) {
+    .fm-app-shell:has(.mail-detail-panel :global(.message-reply-actions)) :global(.toast-region:not(.above-actions)) {
+      bottom: calc(72px + env(safe-area-inset-bottom));
+    }
+  }
+
   .mail-detail-panel {
     min-width: 0;
     min-height: 0;

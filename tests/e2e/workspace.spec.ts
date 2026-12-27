@@ -2543,30 +2543,45 @@ test('supports mobile detail drill-in and back navigation', async ({ page, conso
   await item.getByRole('button', { name: /E2E Inbox Welcome/ }).first().click();
   const detail = page.getByRole('region', { name: '邮件详情' });
   await expect(detail.locator('header').first().getByText('收件箱', { exact: true })).toBeVisible();
-  const geometry = await detail.locator('header').first().evaluate((header) => {
-    const bounds = (selector: string) => header.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-    const visibleActions = [...header.querySelectorAll<HTMLElement>('.message-primary-actions')]
-      .find((navigation) => getComputedStyle(navigation).display !== 'none');
+  const replies = detail.getByRole('navigation', { name: '邮件操作' });
+  await expect(replies).toHaveCount(1);
+  await expect(replies.getByRole('button', { name: '回复', exact: true })).toContainText('回复');
+  await expect(replies.getByRole('button', { name: '转发', exact: true })).toBeVisible();
+  await expect(detail.locator('.message-plain-body')).toContainText('isolated local D1');
+  await expect(detail.locator('.ai-toggle')).toHaveAttribute('aria-expanded', 'false');
+  const geometry = await detail.evaluate((region) => {
+    const node = (selector: string) => region.querySelector<HTMLElement>(selector)!;
+    const bounds = (selector: string) => node(selector).getBoundingClientRect();
+    const actions = node('.message-reply-actions');
+    const sender = node('.message-sender');
+    const body = node('.message-plain-body');
+    const first = document.createRange();
+    first.setStart(body.firstChild!, 0);
+    first.setEnd(body.firstChild!, 1);
     return {
-      chrome: bounds('.message-header-tools')?.bottom ?? 0,
-      subject: bounds('.message-subject')?.top ?? 0,
-      subjectBottom: bounds('.message-subject')?.bottom ?? 0,
-      sender: bounds('.message-sender')?.top ?? 0,
-      senderBottom: bounds('.message-sender')?.bottom ?? 0,
-      actions: visibleActions?.getBoundingClientRect().top ?? 0
+      chrome: bounds('.message-header-tools').bottom,
+      subject: bounds('.message-subject').top,
+      subjectBottom: bounds('.message-subject').bottom,
+      sender: bounds('.message-sender').top,
+      senderBottom: bounds('.message-sender').bottom,
+      actions: actions.getBoundingClientRect().top,
+      followsSender: Boolean(sender.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING),
+      followsBody: Boolean(body.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING),
+      firstLine: first.getBoundingClientRect().top,
+      bottomGap: innerHeight - actions.getBoundingClientRect().bottom,
+      touchable: [...actions.querySelectorAll('button')].every(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return width >= 44 && height >= 44 && button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      })
     };
   });
   expect(geometry.subject).toBeGreaterThanOrEqual(geometry.chrome - 1);
   expect(geometry.sender).toBeGreaterThanOrEqual(geometry.subjectBottom - 1);
   expect(geometry.actions).toBeGreaterThanOrEqual(geometry.senderBottom - 1);
-  const actionsFollowSender = await detail.locator('header').first().evaluate((header) => {
-    const sender = header.querySelector('.message-sender');
-    const actions = [...header.querySelectorAll<HTMLElement>('nav.message-primary-actions')]
-      .find((navigation) => getComputedStyle(navigation).display !== 'none');
-    return Boolean(sender && actions && (sender.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING));
-  });
-  expect(actionsFollowSender, 'mobile reading order should follow the visible sender-before-actions layout').toBe(true);
-  await expect(detail.getByRole('navigation', { name: '邮件操作' }).getByRole('button', { name: '回复', exact: true })).toContainText('回复');
+  expect(geometry.followsSender && geometry.followsBody).toBe(true);
+  expect(geometry.firstLine).toBeLessThanOrEqual(240);
+  expect(Math.abs(geometry.bottomGap)).toBeLessThanOrEqual(1);
+  expect(geometry.touchable).toBe(true);
   const dismissNotice = page.getByRole('button', { name: '关闭通知' });
   if (await dismissNotice.isVisible()) await dismissNotice.click();
   await page.screenshot({ path: join(tmpdir(), 'flaremail-mobile-detail-layout.png'), fullPage: false });
