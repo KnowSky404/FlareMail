@@ -1747,6 +1747,11 @@ Never send a generic mutation, delete, category or label request as fallback.
    email matching the stored envelope recipient for Inbox, or stored From
    for Sent and drafts. Do not infer it from display headers. Obtain the
    identity from the active mailbox and managed address directory.
+   All targets must have the exact same `addressId`, `domainId` and
+   `addressEmail` as the first target, even in Starred or a label. Mixing
+   identities under the same Owner or domain returns 400 at selection and
+   submission, including individually valid revisions. No change or receipt
+   is written. This rule applies only to `trash` and `setCategory`.
 2. Set `scope` to exactly `{section,category,labelId}`. Use one section
    `inbox`, `archive` (archived Inbox), `sent`, `drafts`, `starred` or `label`.
    For `label`, pin a current owned label ID, otherwise use null. Use the

@@ -89,6 +89,7 @@ function parse(a: Actor, bytes: Uint8Array, preview: boolean) {
       || (input.action==='trash' ? input.category!==null :
         s.section!=='inbox' || (input.category!==null && !isMailInboxCategory(input.category)))) invalid();
   }
+  const first = input.targets[0];
   const seen = new Set<string>();
   for (const t of input.targets) {
     if (!t || Object.keys(t).length !== fields || !identifier(t.addressId) || !identifier(t.domainId)
@@ -98,6 +99,7 @@ function parse(a: Actor, bytes: Uint8Array, preview: boolean) {
       || (t.entityKind === 'inbound' && (t.folder !== 'inbox' || !/^email:.+/u.test(t.id)))
       || /^email:/iu.test(t.entityKind === 'inbound' ? t.id.slice(6) : t.id)
       || (filing && (typeof t.addressEmail!=='string' || !t.addressEmail || t.addressEmail.length>254
+        || t.addressId!==first.addressId || t.domainId!==first.domainId || t.addressEmail!==first.addressEmail
         || (input.action==='trash' && t.id.includes('.'))))
       || (!preview && !hash(t.revision))) invalid();
     const key = t.entityKind+':'+t.id;
