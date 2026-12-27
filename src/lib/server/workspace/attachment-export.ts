@@ -11,7 +11,7 @@ import { inboxRevision, inboxScope } from './inbox-attachment';
 import { parseMailRead } from './mail-read';
 import { classifyCleanupKey, cleanupKeyHasEntityScope } from './r2-cleanup';
 
-type FileRow = NonNullable<Awaited<ReturnType<typeof findOwnedAttachment>>>;
+export type FileRow = NonNullable<Awaited<ReturnType<typeof findOwnedAttachment>>>;
 const digestPattern = /^[0-9a-f]{64}$/u;
 
 function invalid(): never {
@@ -27,7 +27,7 @@ function unavailable(): never {
   throw new ApiError(503, 'EXPORT_STORAGE_UNAVAILABLE', '文件存储服务暂不可用。');
 }
 
-function checkRow(row: FileRow) {
+export function checkRow(row: FileRow) {
   const inbound = row.relation_type === 'inbound';
   if (classifyCleanupKey(row.r2_key) !== 'attachment' || !row.r2_key.startsWith(inbound ? 'inbound/' : 'outbound/') ||
       !cleanupKeyHasEntityScope(row.r2_key, row.message_id, row.id)) missing();
@@ -47,7 +47,7 @@ function checkRow(row: FileRow) {
   return row.sha256;
 }
 
-function objectVersion(row: FileRow, object: R2Object) {
+export function objectVersion(row: FileRow, object: R2Object) {
   const metadata = object.customMetadata;
   const native = object.checksums?.sha256;
   if (object.key !== row.r2_key || object.size !== row.size || !object.version?.trim() ||
@@ -70,7 +70,7 @@ function revision(owner: string, id: string, row: FileRow, version: string, sele
   return 'v2.' + createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 }
 
-async function readVerified(object: R2ObjectBody, size: number, sha256: string) {
+export async function readVerified(object: R2ObjectBody, size: number, sha256: string) {
   const reader = object.body.getReader();
   const bytes = new Uint8Array(size);
   const hash = createHash('sha256');
@@ -184,13 +184,18 @@ export async function attachmentExport(env: CloudflareEnv, owner: string, id: st
   const bytes = await readVerified(object, row.size, sha256);
   if (await head() !== version) mismatch();
   await recheck();
+  return verifiedDownload(bytes, row.filename, sha256, exportRevision, selection);
+}
+
+export function verifiedDownload(bytes: Uint8Array, filename: string, sha256: string,
+  exportRevision: string, selection: string | null = null) {
   return new Response(verifiedBody(bytes), { headers: {
     ...(selection ? { 'x-inbox-revision': selection } : {}),
     'x-attachment-revision': exportRevision,
     'content-digest': 'sha-256=:' + Buffer.from(sha256, 'hex').toString('base64') + ':',
     'content-type': 'application/octet-stream',
     'content-length': String(bytes.length),
-    'content-disposition': sanitizeContentDisposition(row.filename),
+    'content-disposition': sanitizeContentDisposition(filename),
     'cache-control': 'private, no-store',
     'content-security-policy': "default-src 'none'; sandbox",
     'referrer-policy': 'no-referrer',

@@ -2529,3 +2529,63 @@ test('manages typed draft files and reconciles on the local Worker', async ({ pa
     expect((await response.json()).result.map((r: { success: boolean }) => r.success)).toEqual([true,true,true]);
   }
 });
+
+test('exports verified binary files only from current Sent on the local Worker', async ({ page,baseURL },info) => {
+  test.skip(info.project.name!=='desktop','Synthetic authenticated Worker export.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const { request } = page;
+  const message = 'binary-'+crypto.randomUUID();
+  const attachment = crypto.randomUUID();
+  const path = '/api/workspace/messages/'+message+'/attachments/'+attachment+'/export/v4?';
+  expect((await request.get(path)).status()).toBe(401);
+  await login(page);
+  const draft = await mutateLocal(page,'/api/workspace/drafts','POST',{
+    subject: 'Synthetic export',body: 'Local',senderAddressId: primaryAddressId
+  });
+  const { id,updatedAt,ownerUserId } = draft.data.receipt;
+  const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+  const sql = async (...batch: { sql: string; params: string[] }[]) => {
+    const response = await request.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',{ data: { batch } });
+    expect((await response.json()).result.map((r: { success: boolean }) => r.success)).toEqual(batch.map(() => true));
+  };
+  const data = Buffer.from([137,80,78,71,13,10,26,10,0,255,1]);
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  const query = new URLSearchParams({ ownerUserId,entityKind: 'message',folder: 'sent',
+    addressId: primaryAddressId,domainId: '00000000-0000-4000-8000-000000000011' });
+  const endpoint = path+query+'&mode=';
+  try {
+    const uploaded = await request.put('/api/workspace/drafts/'+id+'/attachments/'+attachment+'?'+new URLSearchParams({
+      entityKind: 'draft',folder: 'drafts',filename: '样本.png',size: String(data.length),expectedUpdatedAt: updatedAt,
+      bodyRevision: 'null',attachmentRevision: '0'
+    }),{ data,headers: { origin,'content-type': 'image/png','x-flaremail-sha256': sha256 } });
+    expect(uploaded.status(),await uploaded.text()).toBe(200);
+    // Simulate only the committed relation transfer, never invoke send.
+    await sql({ sql: `INSERT INTO workspace_messages(id,user_id,folder,from_name,from_email,to_name,to_email,
+      sent_at,sender_address_id) SELECT ?,owner_user_id,'sent','Test',email,'Recipient','recipient@example.test',
+      '2026-08-13T08:00:00Z',id FROM mail_addresses WHERE id=?`,params: [message,primaryAddressId] },
+    { sql: "UPDATE workspace_attachments SET relation_type='message',message_id=? WHERE id=? AND message_id=?",
+      params: [message,attachment,id] });
+    const meta = await request.get(endpoint+'metadata');
+    expect(meta.status(),await meta.text()).toBe(200);
+    const file = (await meta.json()).data;
+    expect(file).toMatchObject({ ownerUserId,id: message,folder: 'sent',attachmentId: attachment,version: 4,
+      addressId: primaryAddressId,sha256,filename: '样本.png',size: data.length });
+    const headers = { 'x-attachment-revision': file.exportRevision,'x-attachment-sha256': sha256 };
+    const get = () => request.get(endpoint+'download',{ headers });
+    expect((await request.get(endpoint+'download')).status()).toBe(400);
+    const returned = await get();
+    expect(returned.status()).toBe(200);
+    expect(returned.headers()).toMatchObject({ 'content-type': 'application/octet-stream','content-length': String(data.length),
+      'content-digest': 'sha-256=:'+Buffer.from(sha256,'hex').toString('base64')+':','x-content-type-options': 'nosniff',
+      'x-attachment-revision': file.exportRevision,'cache-control': 'private, no-store' });
+    expect(await returned.body()).toEqual(data);
+    await sql({ sql: "UPDATE workspace_messages SET archived_at='now' WHERE id=?",params: [message] });
+    expect((await get()).status()).toBe(404);
+    expect((await request.get(endpoint+'metadata')).status()).toBe(404);
+  } finally {
+    await sql({ sql: 'DELETE FROM workspace_attachments WHERE id=?',params: [attachment] },
+      { sql: 'DELETE FROM workspace_messages WHERE id=?',params: [message] },
+      { sql: 'DELETE FROM workspace_drafts WHERE id=?',params: [id] });
+  }
+});

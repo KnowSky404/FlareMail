@@ -1,3 +1,5 @@
+import { GET as V4 } from '../../routes/api/workspace/messages/[id]/attachments/[attachmentId]/export/v4/+server';
+import { hashSessionToken } from './auth/token';
 import { GET as V3 } from '../../routes/api/workspace/messages/[id]/attachments/[attachmentId]/export/v3/+server';
 import { GET as DETAIL } from '../../routes/api/workspace/messages/[id]/detail/+server';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
@@ -27,11 +29,12 @@ class Bucket {
   duringStream?: () => void;
   overrideStream?: () => ReadableStream<Uint8Array>;
   customMetadata?: Record<string, string>;
+  httpMetadata?: { contentType: string };
   async head(key: string) {
     this.duringHead?.();
     const bytes = this.objects.get(key);
     return bytes ? { key, version: this.version, size: this.reportedSizes.get(key) ?? bytes.byteLength,
-      checksums: { sha256: this.checksums.get(key) }, customMetadata: this.customMetadata } : null;
+      checksums: { sha256: this.checksums.get(key) }, httpMetadata: this.httpMetadata, customMetadata: this.customMetadata } : null;
   }
   async get(key: string) {
     this.reads++;
@@ -43,7 +46,7 @@ class Bucket {
       if (owned.byteLength) controller.enqueue(owned);
       controller.close();
     } });
-    return { key, version: this.version, customMetadata: this.customMetadata, checksums: { sha256: this.checksums.get(key) }, size: this.reportedSizes.get(key) ?? owned.byteLength, body, arrayBuffer: async () => { this.duringRead?.(); return owned.buffer; } } as unknown as R2ObjectBody;
+    return { key, version: this.version, httpMetadata: this.httpMetadata, customMetadata: this.customMetadata, checksums: { sha256: this.checksums.get(key) }, size: this.reportedSizes.get(key) ?? owned.byteLength, body, arrayBuffer: async () => { this.duringRead?.(); return owned.buffer; } } as unknown as R2ObjectBody;
   }
 }
 
@@ -764,5 +767,316 @@ describe('active Inbox attachment v3', () => {
     const last = await check();
     bucket.objects.set(key, new TextEncoder().encode('corrupt!!!!'));
     expect((await read(last.pins)).status).toBe(409);
+  });
+});
+
+describe('single binary export v4', () => {
+  const inboundId = 'email:mail-1';
+  const sentId = 'mail-1';
+  const token = 'synthetic-local-cookie';
+  const png = new Uint8Array([137,80,78,71,13,10,26,10,0,255,1]);
+  const extra = 'ownerUserId=owner&addressId=addr&domainId=domain';
+  const sentFile = '0255a46a-8461-4219-ae17-44ac28e2c0ee';
+  type Pins = Record<string,string>;
+
+  async function setup(sent = false,bytes = png) {
+    const { database,bucket,event } = await fixture();
+    const id = sent ? sentId : inboundId;
+    const file = sent ? sentFile : 'attachment-1';
+    const key = sent ? 'outbound/v1/2026-08-20/'+file+'/38cd57c8-6cdf-45e2-b8ec-fb9f49aefff5.bin'
+      : 'inbound/2026-08-20/mail-1/attachments/attachment-1/'+encodeURIComponent('合成.png');
+    const scope = sent ? 'entityKind=message&folder=sent' : 'entityKind=inbound&folder=inbox';
+    const query = scope+'&'+extra+'&mode=';
+    const sha256 = await sha256Hex(bytes);
+    database.exec(`INSERT INTO workspace_owner VALUES(1,'owner');
+      INSERT INTO workspace_schema_metadata VALUES('flaremail',50,'now');
+      INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+        VALUES ('domain','owner','example.test','zone','fake');
+      INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,receive_enabled,send_enabled,routing_state)
+        VALUES ('addr','owner','domain','owner@example.test','owner',1,1,'active'),
+          ('alias','owner','domain','other@example.test','other',1,1,'active');
+      UPDATE email_messages SET mail_domain_id='domain',mail_address_id='addr',recipient_status='managed';
+      INSERT INTO workspace_email_states(id,user_id,email_message_id) VALUES ('state','owner','mail-1');
+      INSERT INTO workspace_messages(id,user_id,folder,sender_address_id,from_name,from_email,to_name,to_email,
+        sent_at,subject,body,bcc_json) VALUES('mail-1','owner','sent','addr','Owner','owner@example.test',
+        'Other','private@example.test','2026-08-20T00:00:00Z','sensitive','private-body','hidden@example.test')`);
+    database.query(`INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at)
+      VALUES ('current','owner',?,'2999-01-01T00:00:00Z')`).run(await hashSessionToken(token));
+    database.query(`UPDATE workspace_attachments SET updated_at=created_at,filename='合成.png',content_type='image/png',
+      id=?,size=?,sha256=?,r2_key=?,relation_type=? WHERE id='attachment-1'`)
+      .run(file,bytes.length,sha256,key,sent ? 'message' : 'inbound');
+    bucket.objects.set(key,bytes);
+    bucket.checksums.set(key,Uint8Array.from(Buffer.from(sha256,'hex')).buffer);
+    bucket.customMetadata = sent ? { attachmentId: file,lifecycle: 'draft' } : { attachmentId: file,messageId: sentId,sha256 };
+    bucket.httpMetadata = { contentType: 'image/png' };
+    const request = (params: string,h: Pins = {},owner: string|null = 'owner',mail = id,attachment = file,cookie = token) => {
+      const e = event(owner,attachment,params,mail);
+      if (owner) {
+        const locals = (e as { locals: { workspaceSession: { id: string }; workspaceSessionToken: string } }).locals;
+        locals.workspaceSession.id = 'current';
+        locals.workspaceSessionToken = cookie;
+      }
+      for (const [name,value] of Object.entries(h)) (e as { request: Request }).request.headers.set(name,value);
+      return e;
+    };
+    const metadata = () => V4(request(query+'metadata'));
+    const download = (headers: Pins) => V4(request(query+'download',headers));
+    const select = async () => {
+      const result = await metadata();
+      expect(result.status).toBe(200);
+      const { data } = await result.json() as { data: Record<string,unknown> };
+      expect(data).toMatchObject({ version: 4,ownerUserId: 'owner',id,attachmentId: file,
+        addressId: 'addr',domainId: 'domain',addressEmail: 'owner@example.test',
+        filename: '合成.png',sha256,size: bytes.length,contentType: 'image/png',status: 'active',state: 'ready' });
+      expect(data.scopeRevision).toMatch(/^[0-9a-f]{64}$/u);
+      expect(data.exportRevision).toMatch(/^v4\.[0-9a-f]{64}$/u);
+      expect(JSON.stringify(data)).not.toMatch(/private|sensitive|hidden|outbound\/|inbound\/|r2-version|token_hash|cookie/u);
+      return { 'x-attachment-revision': data.exportRevision as string,'x-attachment-sha256': sha256 };
+    };
+    return { database,bucket,id,query,scope,file,key,request,metadata,download,select };
+  }
+
+  for (const sent of [false,true]) {
+    const label = sent ? 'Sent' : 'Inbox';
+    test(label+' verifies one current file and leaves read state and source untouched', async () => {
+      const { bucket,database,select,download } = await setup(sent);
+      const changes = () => database.query('SELECT total_changes() AS n').get();
+      const before = changes();
+      const headers = await select();
+      expect(bucket.reads).toBe(0);
+      const response = await download(headers);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe(String(png.length));
+      expect(response.headers.get('content-type')).toBe('application/octet-stream');
+      expect(response.headers.get('content-disposition')).toContain(encodeURIComponent('合成.png'));
+      expect(response.headers.get('content-security-policy')).toContain('sandbox');
+      expect(response.headers.get('cache-control')).toContain('no-store');
+      expect(response.headers.get('x-attachment-revision')).toBe(headers['x-attachment-revision']);
+      expect(response.headers.get('content-digest')).toBe('sha-256=:'+Buffer.from(headers['x-attachment-sha256'],'hex').toString('base64')+':');
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(png);
+      expect(changes()).toEqual(before);
+    });
+  }
+
+  test('rejects missing, duplicate, mixed, user-controlled or ambiguous selectors and pins before GET', async () => {
+    const { request,select,query,bucket,scope,download } = await setup();
+    const headers = await select();
+    const meta = query+'metadata';
+    expect((await V4(request(meta,{},null))).status).toBe(401);
+    for (const invalid of [meta+'&mode=download',meta+'&entityKind=inbound',meta+'&cid_token=fake',meta+'&trash=1',
+      meta.replace('addressId=addr&',''),meta.replace('folder=inbox','folder=sent'),meta.replace('inbound','draft'),
+      meta.replace('ownerUserId=owner','ownerUserId=other'),meta.replace('addressId=addr','addressId=alias'),
+      meta.replace('domainId=domain','domainId=other'),meta.replace('ownerUserId=owner','other=owner')]) {
+      expect([400,404]).toContain((await V4(request(invalid))).status);
+    }
+    for (const id of ['mail-1','EMAIL:mail-1','email:email:mail-1','email:','email:../x']) {
+      expect((await V4(request(meta,{},'owner',id))).status).toBe(400);
+    }
+    expect((await V4(request(meta,{},'other'))).status).toBe(404);
+    expect((await V4(request(meta,{},'owner',inboundId,'attachment-1','wrong'))).status).toBe(404);
+    expect((await V4(request(meta,headers))).status).toBe(400);
+    expect((await download({})).status).toBe(400);
+    for (const key of ['range','if-range','x-inbox-revision','x-search-proof','x-composition-operation-id']) {
+      expect((await download({ ...headers,[key]: 'invalid' })).status).toBe(400);
+    }
+    for (const pin of ['v2.','v3.','v4.']) {
+      expect((await download({ ...headers,'x-attachment-revision': pin+'a'.repeat(64) })).status).toBe(pin==='v4.' ? 409 : 400);
+    }
+    expect((await download({ ...headers,'x-attachment-sha256': '0'.repeat(64) })).status).toBe(409);
+    for (const route of [GET,V3,EXPORT]) {
+      expect((await route(request(scope+'&mode=download',headers))).status).toBe(400);
+    }
+    expect(bucket.reads).toBe(0);
+  });
+
+  for (const sent of [false,true]) {
+    const label = sent ? 'Sent' : 'Inbox';
+    const table = sent ? 'workspace_messages' : 'workspace_email_states';
+    const changes = [
+      "UPDATE workspace_sessions SET revoked_at='now'",
+      "UPDATE workspace_sessions SET expires_at='2000-01-01'",
+      "UPDATE workspace_owner SET user_id='other'",
+      "UPDATE mail_domains SET enabled=0",
+      "UPDATE mail_domains SET updated_at='changed'",
+      "UPDATE mail_addresses SET updated_at='changed'",
+      "UPDATE mail_addresses SET lifecycle_status='disabled'",
+      "UPDATE workspace_attachments SET updated_at='changed'",
+      "UPDATE workspace_attachments SET user_id='other'",
+      "UPDATE workspace_attachments SET delete_after='now'",
+      "UPDATE workspace_attachments SET state='failed'",
+      "UPDATE workspace_attachments SET inline=1,disposition='inline'",
+      "UPDATE workspace_attachments SET content_id='cid'",
+      "UPDATE workspace_attachments SET sha256=NULL",
+      "UPDATE workspace_attachments SET r2_key='unknown/'||id",
+      `UPDATE ${table} SET archived_at='now'`,
+      `UPDATE ${table} SET deleted_at='now'`,
+      `UPDATE ${table} SET updated_at='changed'`,
+      ...(sent ? [
+        "UPDATE workspace_messages SET sender_address_id='alias',from_email='other@example.test'",
+        "UPDATE workspace_messages SET folder='inbox'",
+        "UPDATE workspace_messages SET direction='inbound'",
+        "UPDATE mail_addresses SET send_enabled=0"
+      ] : [
+        "UPDATE workspace_email_states SET quarantined_at='now'",
+        "UPDATE email_messages SET recipient_status='unregistered'",
+        "UPDATE email_messages SET mail_address_id='alias',\"to\"='other@example.test'",
+        "UPDATE email_messages SET mail_domain_id=NULL",
+        "UPDATE email_messages SET \"to\"='owner+tag@example.test'",
+        "UPDATE mail_addresses SET receive_enabled=0"
+      ])
+    ];
+    test(label+' rechecks source, session and identity after HEAD and full byte verification', async () => {
+      for (const [i,sql] of changes.entries()) {
+        const { bucket,database,select,download } = await setup(sent);
+        const headers = await select();
+        const mutate = () => database.exec(sql);
+        if (i%2===0) bucket.duringHead = mutate;
+        else bucket.duringStream = mutate;
+        const response = await download(headers);
+        expect([404,409],sql).toContain(response.status);
+        expect(response.headers.has('content-disposition')).toBe(false);
+        expect(response.headers.has('content-digest')).toBe(false);
+        expect(bucket.reads).toBe(i%2);
+      }
+    });
+    test(label+' denies same-ID cross-kind, shared key and unsupported object metadata', async () => {
+      const { bucket,database,request,scope,metadata,id,file,key,query } = await setup(sent);
+      const other = sent ? 'entityKind=inbound&folder=inbox' : 'entityKind=message&folder=sent';
+      expect((await V4(request(query.replace(scope,other)+'metadata',{},'owner',sent ? inboundId : sentId,file))).status).toBe(404);
+      expect((await V4(request(query+'metadata',{},'owner',id,'unknown'))).status).toBe(404);
+      const old = bucket.customMetadata!;
+      const conflicts: Record<string,string>[] = [
+        { attachmentId: 'wrong' },{ messageId: 'wrong' },{ sha256: 'x' },{ lifecycle: 'other' }
+      ];
+      for (const metadataChange of conflicts) {
+        bucket.customMetadata = { ...old,...metadataChange };
+        expect((await metadata()).status).toBe(409);
+      }
+      bucket.customMetadata = old;
+      bucket.httpMetadata = { contentType: 'image/jpeg' };
+      expect((await metadata()).status).toBe(409);
+      bucket.httpMetadata = { contentType: 'image/png' };
+      bucket.checksums.delete(key);
+      expect((await metadata()).status).toBe(409);
+      database.query(`INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key)
+        VALUES('shared','other','unrelated','dup.png',?)`).run(key);
+      expect((await metadata()).status).toBe(404);
+      expect(bucket.reads).toBe(0);
+    });
+    test(label+' enforces declared cap and exact size, including empty and maximum', async () => {
+      const max = (sent ? 8 : 15)*1024*1024;
+      for (const size of [0,max]) {
+        const data = new Uint8Array(size);
+        if (size) data.set(png);
+        const { database,select,download,metadata,bucket } = await setup(sent,data);
+        const response = await download(await select());
+        expect(response.status).toBe(200);
+        expect((await response.arrayBuffer()).byteLength).toBe(size);
+        database.query('UPDATE workspace_attachments SET size=?').run(max+1);
+        expect((await metadata()).status).toBe(413);
+        expect(bucket.reads).toBe(1);
+      }
+    });
+  }
+
+  test('rejects unsafe names, MIME/extension mismatches, alternative and active formats', async () => {
+    const { database,metadata,bucket } = await setup(true);
+    for (const name of ['../x.png','x\\a.png','x\n.png','x\u202e.png','x\u200b.png','a\u0301.png',
+      'a.png.exe','x.exe.png','A:stream.png','nul.png','.hidden.png','a'.repeat(252)+'.png','a.jpg']) {
+      database.query('UPDATE workspace_attachments SET filename=?').run(name);
+      expect([409,415],name).toContain((await metadata()).status);
+    }
+    for (const [mime,filename] of [['text/html','mail.html'],['message/rfc822','mail.eml'],['image/svg+xml','x.svg'],
+      ['application/octet-stream','x.bin'],['application/zip','a.zip'],['text/plain','a.txt'],['IMAGE/PNG','a.png']] as const) {
+      database.query('UPDATE workspace_attachments SET content_type=?,filename=?').run(mime,filename);
+      expect((await metadata()).status).toBe(415);
+    }
+    expect(bucket.reads).toBe(0);
+    const fake = await setup(false,new TextEncoder().encode('<html>'));
+    expect((await fake.download(await fake.select())).status).toBe(415);
+  });
+
+  test('stops on late metadata, object version, stream and byte corruption without partial response', async () => {
+    for (const failure of ['head','get','final','hash','short','long','error','missing','size','renamed']) {
+      const { bucket,key,download,select,database } = await setup();
+      const headers = await select();
+      if (failure==='head') bucket.version = 'new';
+      if (failure==='get') {
+        const read = bucket.get.bind(bucket);
+        bucket.get = async k => { bucket.version = 'new'; return read(k); };
+      }
+      if (failure==='final') bucket.duringStream = () => { bucket.version='new'; };
+      if (failure==='hash') bucket.objects.set(key,new Uint8Array(png.length));
+      if (failure==='missing') bucket.objects.delete(key);
+      if (failure==='size') bucket.reportedSizes.set(key,png.length+1);
+      if (failure==='renamed') database.exec("UPDATE workspace_attachments SET filename='other.png'");
+      if (['short','long','error'].includes(failure)) bucket.overrideStream = () => new ReadableStream({
+        start(controller) {
+          controller.enqueue(png.subarray(0,3));
+          if (failure==='error') controller.error(new Error('storage error'));
+          if (failure==='long') controller.enqueue(png);
+          controller.close();
+        }
+      });
+      const response = await download(headers);
+      expect([404,409,503],failure).toContain(response.status);
+      expect(response.headers.has('content-disposition')).toBe(false);
+      expect(await response.text()).not.toMatch(/inbound\/|r2-version|sensitive|hidden|private-body/u);
+    }
+  });
+
+  test('metadata rechecks after HEAD, and archive ABA or a new valid session invalidates the old pin', async () => {
+    for (const sent of [false,true]) {
+      const { database,bucket,select,metadata,download,query,request } = await setup(sent);
+      const headers = await select();
+      const table = sent ? 'workspace_messages' : 'workspace_email_states';
+      const archive = () => database.exec('UPDATE '+table+" SET archived_at='now'");
+      archive();
+      database.exec('UPDATE '+table+' SET archived_at=NULL');
+      expect((await download(headers)).status).toBe(409);
+      const fresh = await select();
+      const cookie = 'synthetic-new-session';
+      database.query("UPDATE workspace_sessions SET token_hash=?").run(await hashSessionToken(cookie));
+      expect((await V4(request(query+'download',fresh,'owner',undefined,undefined,cookie))).status).toBe(409);
+      database.query("UPDATE workspace_sessions SET token_hash=?").run(await hashSessionToken(token));
+      bucket.duringHead = archive;
+      expect((await metadata()).status).toBe(404);
+      expect(bucket.reads).toBe(0);
+    }
+  });
+
+  test('applies a lower inbound cap and cancels oversized streams', async () => {
+    const { query,request,select,bucket,download } = await setup();
+    const limited = request(query+'metadata');
+    const env = (limited as { platform: { env: { INBOUND_MAX_ATTACHMENT_BYTES?: string } } }).platform.env;
+    env.INBOUND_MAX_ATTACHMENT_BYTES='4';
+    expect((await V4(limited)).status).toBe(413);
+    delete env.INBOUND_MAX_ATTACHMENT_BYTES;
+    let cancelled = false;
+    bucket.overrideStream = () => new ReadableStream({
+      pull(controller) { controller.enqueue(png); },cancel() { cancelled=true; }
+    });
+    expect((await download(await select())).status).toBe(409);
+    expect(cancelled).toBe(true);
+  });
+
+  test('exports each supported binary type only with matching extension, MIME and prefix', async () => {
+    for (const [name,mime,data] of [
+      ['scan.pdf','application/pdf',new TextEncoder().encode('%PDF-1.7')],
+      ['photo.JPG','image/jpeg',new Uint8Array([255,216,255,0])],
+      ['photo.jpeg','image/jpeg',new Uint8Array([255,216,255,1])],
+      ['one.gif','image/gif',new TextEncoder().encode('GIF89a')],
+      ['two.webp','image/webp',new TextEncoder().encode('RIFFabcdWEBP')]
+    ] as const) {
+      const { database,bucket,metadata,download } = await setup(true,data);
+      database.query('UPDATE workspace_attachments SET filename=?,content_type=?').run(name,mime);
+      bucket.httpMetadata = { contentType: mime };
+      const response = await metadata();
+      expect(response.status).toBe(200);
+      const { data: file } = await response.json() as { data: { exportRevision: string } };
+      const output = await download({ 'x-attachment-revision': file.exportRevision,'x-attachment-sha256': await sha256Hex(data) });
+      expect(output.status).toBe(200);
+      expect(new Uint8Array(await output.arrayBuffer())).toEqual(data);
+    }
   });
 });
