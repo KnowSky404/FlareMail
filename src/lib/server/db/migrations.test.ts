@@ -687,7 +687,8 @@ describe('versioned D1 migrations', () => {
       '0045_draft_text_operations.sql',
       '0046_trash_restore.sql',
       '0047_typed_organization.sql',
-      '0048_draft_composition.sql'
+      '0048_draft_composition.sql',
+      '0049_draft_create.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1150,4 +1151,18 @@ test('0048 backfills live and trashed drafts, preserves raw bytes and tracks att
   db.exec("DELETE FROM workspace_drafts WHERE id='d'");
   expect(token()).toBeNull();
   expect(tableCount(db,'workspace_composition_operations')).toBe(0);
+});
+
+test('0049 isolates create receipts and preserves preexisting drafts and PATCH receipts', () => {
+  using db = createDatabase();
+  applyMigrationsThrough(db,'0048_draft_composition.sql');
+  db.exec(`INSERT INTO workspace_drafts(id,user_id,bcc_json) VALUES('d','u','[opaque');
+    INSERT INTO workspace_composition_operations VALUES(printf('%047d',1),'u','d',printf('%064d',1),'now',NULL,0,1)`);
+  const original = db.query('SELECT * FROM workspace_draft_generations').all();
+  db.exec(readFileSync(join(migrationsDirectory,'0049_draft_create.sql'),'utf8'));
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 49 });
+  expect(db.query('SELECT bcc_json FROM workspace_drafts').get()).toEqual({ bcc_json: '[opaque' });
+  expect(db.query('SELECT * FROM workspace_draft_generations').all()).toEqual(original);
+  expect(tableCount(db,'workspace_composition_operations')).toBe(1);
+  expect(tableCount(db,'workspace_draft_create_operations')).toBe(0);
 });

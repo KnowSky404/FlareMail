@@ -39,14 +39,14 @@ export function decode(text: string) {
   return result;
 }
 
-function address(value: unknown): MailAddress {
+export function address(value: unknown): MailAddress {
   if (!exact(value,['name','email']) || typeof value.name !== 'string' || typeof value.email !== 'string'
     || value.email.trim() !== value.email || !isValidMailboxEmail(value.email)
     || value.name.trim() !== value.name || value.name.length > MAIL_LIMITS.name || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(value.name)) invalid();
   return { name: value.name,email: value.email.toLowerCase() };
 }
 
-function addresses(input: unknown) {
+export function addresses(input: unknown) {
   if (!Array.isArray(input) || input.length > MAIL_LIMITS.recipients) invalid();
   const result = input.map(address);
   if (utf8ByteLength(serializeAddressList(result)) > MAIL_LIMITS.to) invalid();
@@ -64,7 +64,7 @@ function stored(json: string, fallback = ''): MailAddress[] | null {
     return addresses(parsed.map(p => p.address));
   } catch { return null; }
 }
-function validRecipients(to: MailAddress[], cc: MailAddress[], bcc: MailAddress[]) {
+export function validRecipients(to: MailAddress[], cc: MailAddress[], bcc: MailAddress[]) {
   const all = [...to,...cc,...bcc];
   if (all.length > MAIL_LIMITS.recipients || new Set(all.map(a => a.email)).size !== all.length) invalid();
 }

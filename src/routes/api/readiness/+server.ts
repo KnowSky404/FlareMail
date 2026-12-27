@@ -1,3 +1,4 @@
+import { hasCreateStorage } from '$lib/server/db/draft-create';
 import { hasCompositionStorage } from '$lib/server/db/composition';
 import { hasOrganizationStorage } from '$lib/server/db/organization';
 import { hasRestoreStorage } from '$lib/server/db/trash-restore';
@@ -63,7 +64,8 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   if (version.schema_version >= 45 && !await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_draft_text_operations'").first()) return false;
   if (version.schema_version >= 46 && !await hasRestoreStorage(db)) return false;
   if (version.schema_version >= 47 && !await hasOrganizationStorage(db)) return false;
-  if (version.schema_version === 48 && !await hasCompositionStorage(db)) return false;
+  if (version.schema_version >= 48 && !await hasCompositionStorage(db)) return false;
+  if (version.schema_version === 49 && !await hasCreateStorage(db)) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 

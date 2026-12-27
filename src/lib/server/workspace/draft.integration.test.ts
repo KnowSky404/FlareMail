@@ -1,3 +1,4 @@
+import { createDraft, listCreateSenders, lookupCreation } from './draft-create';
 import { selectComposition, previewComposition, patchComposition, lookupComposition } from './composition';
 import { createHash } from 'node:crypto';
 import { readDraftText, patchDraftText, lookupDraftText, requireTextSchema } from './draft-text';
@@ -763,5 +764,164 @@ describe('draft composition v1', () => {
       .rejects.toMatchObject({ status: 409 });
     await expect(select({ ...sent,id: 'email:same' })).rejects.toMatchObject({ status: 400 });
     await expect(post({ ...await command({ subject: 'no' }),target: sent })).rejects.toMatchObject({ status: 400 });
+  });
+
+  async function creation() {
+    const state = setup();
+    const { database,env,DB } = state;
+    database.exec('UPDATE workspace_schema_metadata SET schema_version=49');
+    const db = DB as unknown as D1Database;
+    const { senders } = await listCreateSenders(db,a);
+    expect(senders.map(s => s.addressId)).toEqual(['ada','team']);
+    const request = { ownerUserId: a.userId,operationId: op(),from: senders[0],to: [],cc: [],bcc: [],subject: '',body: '' };
+    const create = (changes: object = {}) => createDraft(env,a,bytes({ ...request,...changes }));
+    const lookupCreate = (data: object = request,user = a) => lookupCreation(db,user,new Headers({
+      'x-composition-operation-id': request.operationId,
+      'x-composition-request-sha256': createHash('sha256').update(bytes(data)).digest('hex') }));
+    const counts = () => database.query(`SELECT (SELECT count(*) FROM workspace_drafts WHERE id!='same') AS drafts,
+      (SELECT count(*) FROM workspace_draft_create_operations) AS receipts`).get();
+    return { ...state,create,request,lookupCreate,counts };
+  }
+
+  test('creates one empty draft under contention and reconciles by raw bytes after edit and removal', async () => {
+    const { database,create,lookupCreate,request,counts,select,session,env } = await creation();
+    await expect(lookupCreate()).rejects.toMatchObject({ status: 404 });
+    const [one,two] = await Promise.all([create(),create()]);
+    expect(one).toEqual(two);
+    expect(counts()).toEqual({ drafts: 1,receipts: 1 });
+    expect(one).toMatchObject({ action: 'create',outcome: 'committed',bodyRevision: null,attachmentRevision: 0 });
+    expect(await select({ ...target,id: one.id })).toMatchObject({ subject: '',body: '',to: [],cc: [],hasBcc: false });
+    await expect(create({ body: ' ' })).rejects.toMatchObject({ status: 409 });
+    await expect(lookupCreate({ ...request,subject: 'different' })).rejects.toMatchObject({ status: 409 });
+    await expect(lookupCreate(request,{ ...a,userId: 'foreign' })).rejects.toMatchObject({ status: 404 });
+    await expect(createDraft(env,a,bytes(' '+JSON.stringify(request)))).rejects.toMatchObject({ status: 409 });
+    await saveWorkspaceDraft(env,session,input({ draftId: one.id,expectedUpdatedAt: one.updatedAt }));
+    database.query('DELETE FROM workspace_drafts WHERE id=?').run(one.id);
+    expect(await lookupCreate()).toEqual(one);
+    expect(await create()).toEqual(one);
+    expect(counts()).toEqual({ drafts: 0,receipts: 1 });
+  });
+
+  test('stores exact whitespace and Unicode without distributing Bcc or exposing raw mail in receipts or search', async () => {
+    const { create,select,lookupCreate,request,database,receipts } = await creation();
+    const data = { ...request,to: [addr('to@example.test','读者')],cc: [addr('c@example.test')],
+      bcc: [addr('blind@example.test')],subject: ' 未命名草稿 🙂 ',body: ' \r\n é\t 中文 \n' };
+    const receipt = await create(data);
+    const selected = await select({ ...target,id: receipt.id });
+    expect(selected).toMatchObject({ subject: data.subject,body: data.body,to: data.to,cc: data.cc,hasBcc: true });
+    expect(JSON.stringify([selected,receipt])).not.toContain('blind@');
+    expect(JSON.stringify(receipt)).not.toMatch(/example|"bcc"|subject|body_object|r2_key|snapshot/u);
+    expect(await lookupCreate(data)).toEqual(receipt);
+    expect(database.query('SELECT bcc_json FROM workspace_drafts WHERE id=?').get(receipt.id))
+      .toEqual({ bcc_json: JSON.stringify(data.bcc) });
+    expect(JSON.stringify(database.query('SELECT * FROM workspace_search_documents WHERE entity_id=?').get(receipt.id)))
+      .not.toContain('blind@');
+    expect(receipts()).toEqual({ n: 0 });
+  });
+
+  test('rejects unsupported inputs, duplicate keys, bad addresses, overflows, wrong identity and expired operation', async () => {
+    const { env,create,request,counts } = await creation();
+    for (const input of [{ ownerUserId: 'foreign' },{ send: true },{ html: '' },{ attachmentIds: [] },{ target },
+      { subject: 'x\r' },{ subject: '字'.repeat(333) },{ body: 'x\0' },{ body: 'x'.repeat(1048577) },
+      { to: [addr('bad')] },{ bcc: null },{ to: [addr('a@example.test')],bcc: [addr('A@example.test')] },
+      { operationId: op(1000) },{ cc: Array.from({ length: 51 },(_,i) => addr(i+'@example.test')) },
+      { to: Array.from({ length: 25 },(_,i) => addr(i+'@example.test','字'.repeat(80))) }]) {
+      await expect(create(input)).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(createDraft(env,a,bytes(JSON.stringify(request).replace('"name":','"na\\u006de":"X","name":'))))
+      .rejects.toMatchObject({ status: 400 });
+    for (const key of ['name','email','addressId','domainId','revision']) {
+      await expect(create({ from: { ...request.from,[key]: key==='email' ? 'x@example.test' : 'f'.repeat(64) } }))
+        .rejects.toMatchObject({ status: 409 });
+    }
+    await expect(create({ operationId: op(-86401) })).rejects.toMatchObject({ status: 410 });
+    expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+  });
+
+  test('rechecks Owner, sender, session, domain and selected version in the final statement', async () => {
+    for (const sql of ["UPDATE mail_addresses SET display_name='Other'","UPDATE mail_addresses SET send_enabled=0",
+      "UPDATE mail_addresses SET owner_user_id='foreign'","UPDATE mail_domains SET enabled=0",
+      "UPDATE mail_domains SET updated_at='later'","UPDATE workspace_sessions SET revoked_at='now'",
+      'DELETE FROM workspace_owner','UPDATE workspace_schema_metadata SET schema_version=48']) {
+      const { DB,database,create,counts } = await creation();
+      DB.beforeBatch = () => database.exec(sql);
+      await expect(create()).rejects.toMatchObject({ status: 409 });
+      expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+    }
+  });
+
+  test('reserves distinct canonical objects and activates only the winner for concurrent large creates', async () => {
+    const { create,select,database,counts } = await creation();
+    const body = 'x'.repeat(1024*1024);
+    const [one,two] = await Promise.all([create({ body }),create({ body })]);
+    expect(one).toEqual(two);
+    expect(counts()).toEqual({ drafts: 1,receipts: 1 });
+    expect(await select({ ...target,id: one.id })).toMatchObject({ body });
+    expect(database.query("SELECT id FROM mail_body_objects WHERE state='active'").all()).toEqual([{ id: one.bodyRevision }]);
+    expect(database.query("SELECT * FROM mail_body_objects WHERE state='delete_pending' AND delete_after IS NULL").all()).toEqual([]);
+  });
+
+  test('rolls back draft, search and activation on receipt failure, retains pending objects on storage errors', async () => {
+    for (const stage of ['put','verify','head','activation','receipt']) {
+      const { bucket,database,create,counts,DB } = await creation();
+      if (stage==='put') bucket.put = async () => { throw new Error('offline'); };
+      if (stage==='verify') bucket.get = async () => null;
+      if (stage==='head') bucket.head = async () => null;
+      if (stage==='activation') DB.beforeBatch = () => database.exec("UPDATE mail_body_objects SET sha256='bad'");
+      if (stage==='receipt') database.exec(`CREATE TRIGGER fault BEFORE INSERT ON workspace_draft_create_operations
+        BEGIN SELECT RAISE(ABORT,'synthetic'); END`);
+      await expect(create({ body: large })).rejects.toThrow();
+      expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+      expect(database.query('SELECT state FROM mail_body_objects').all()).toEqual([{ state: 'delete_pending' }]);
+      expect(database.query("SELECT * FROM workspace_search_documents WHERE entity_kind='draft' AND entity_id!='same'").all()).toEqual([]);
+    }
+  });
+
+  test('returns unknown on lost ack with unavailable proof and later confirms without repeating a write', async () => {
+    const { create,DB,request,lookupCreate,counts } = await creation();
+    const prepare = DB.prepare.bind(DB);
+    let commits = 0;
+    DB.afterCommit = () => {
+      commits++;
+      DB.prepare = () => { throw new Error('offline'); };
+      throw new Error('lost');
+    };
+    await expect(create({ body: large })).rejects.toMatchObject({ status: 503 });
+    DB.prepare = prepare;
+    expect(await lookupCreate({ ...request,body: large })).toMatchObject({ outcome: 'committed' });
+    expect(commits).toBe(1);
+    expect(counts()).toEqual({ drafts: 1,receipts: 1 });
+  });
+
+  test('a racing different payload cannot claim a winning ID, nor can an earlier PATCH receipt', async () => {
+    const { request,create,lookupCreate,post,command,counts,database } = await creation();
+    const patch = { ...await command({ subject: 'Edited' }),operationId: request.operationId };
+    await post(patch);
+    await expect(lookupCreate(patch)).rejects.toMatchObject({ status: 404 });
+    const results = await Promise.allSettled([create({ subject: 'A' }),create({ subject: 'B' })]);
+    expect(results.filter(r => r.status==='fulfilled')).toHaveLength(1);
+    expect(results.find(r => r.status==='rejected')).toMatchObject({ reason: { status: 409 } });
+    const subject = results[0].status==='fulfilled' ? 'A' : 'B';
+    const winner = await lookupCreate({ ...request,subject });
+    expect(database.query('SELECT subject FROM workspace_drafts WHERE id=?').get(winner.id)).toEqual({ subject });
+    expect(counts()).toEqual({ drafts: 1,receipts: 1 });
+  });
+
+  test('caps live receipts, prunes only 16 and rejects missing generation or search side effects', async () => {
+    const { database,create,counts } = await creation();
+    database.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1024)
+      INSERT INTO workspace_draft_create_operations
+      SELECT printf('%047d',i),'user-1',printf('d%d',i),printf('%064d',i),'now',NULL,4102444800 FROM n`);
+    await expect(create()).rejects.toMatchObject({ status: 409 });
+    expect(counts()).toEqual({ drafts: 0,receipts: 1024 });
+    database.exec('UPDATE workspace_draft_create_operations SET expires_at=1');
+    await create();
+    expect(counts()).toEqual({ drafts: 1,receipts: 1009 });
+    for (const trigger of ['composition_draft_insert','workspace_drafts_search_ai']) {
+      const state = await creation();
+      state.database.exec('DROP TRIGGER '+trigger);
+      await expect(state.create()).rejects.toMatchObject({ status: 409 });
+      expect(state.counts()).toEqual({ drafts: 0,receipts: 0 });
+    }
   });
 });

@@ -153,6 +153,14 @@ describe('/api/readiness', () => {
     expect((await health(database)).status).toBe(503);
   });
 
+  test('requires separate create storage on 49', async () => {
+    using database = new Database(':memory:');
+    applyMigrations(database,'0049_draft_create.sql');
+    expect((await health(database)).status).toBe(200);
+    database.exec('DROP TABLE workspace_draft_create_operations');
+    expect((await health(database)).status).toBe(503);
+  });
+
   test('requires composition generations on 48 and keeps schema 47 ready', async () => {
     using database = new Database(':memory:');
     applyMigrations(database,'0047_typed_organization.sql');
