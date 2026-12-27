@@ -2536,6 +2536,40 @@ describe('typed organization v1', () => {
     expect(count('workspace_organization_operations')).toEqual({ n: 1 });
   });
 
+  test.each([
+    ['zone','alias@example.test'],['second','alias@second.test']
+  ])('filing rejects same-Owner batches mixing managed addresses in %s', async (domainId,addressEmail) => {
+    const { database,read,confirm,preview,post,count,command } = filing();
+    database.exec(`INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name)
+        VALUES('second','user-1','second.test','second','worker');
+      UPDATE workspace_messages SET is_starred=1,ai_inbox_category='updates' WHERE id='inbox-z';
+      INSERT INTO workspace_email_states(id,user_id,email_message_id,is_starred) VALUES('state','user-1','incoming-1',1);
+      INSERT INTO mail_message_labels VALUES('user-1','work','workspace','inbox-z','then'),
+        ('user-1','work','inbound','incoming-1','then')`);
+    database.query(`INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,receive_enabled,send_enabled,routing_state)
+      VALUES('alias','user-1',?,?,'alias',1,1,'active')`).run(domainId,addressEmail);
+    database.query(`UPDATE email_messages SET "to"=?,mail_address_id='alias',mail_domain_id=?,ai_inbox_category='updates'
+      WHERE id='incoming-1'`).run(addressEmail,domainId);
+    const alias = { ...inbound,addressId: 'alias',domainId };
+    const changes = () => database.query('SELECT total_changes() AS n').get();
+    const before = changes();
+    for (const q of [read('inbox',[message]), read('inbox',[message],'security','setCategory','updates'),
+      read('starred',[message]),read('label',[message],null,'trash','all','work')]) {
+      // Each selection has a genuine current revision. Combining them must still fail.
+      const other = { ...q,targets: [{ ...alias,addressEmail }] };
+      const first = await confirm(q), second = await confirm(other);
+      await expect(post({ ...first,targets: [...first.targets,...second.targets] })).rejects.toMatchObject({ status: 400 });
+      await expect(preview({ ...q,targets: [...q.targets,...other.targets] })).rejects.toMatchObject({ status: 400 });
+      expect(changes()).toEqual(before);
+      expect(count('workspace_organization_operations')).toEqual({ n: 0 });
+    }
+    // Original actions still support multi-address selections and their canonical digest.
+    const legacy = await command('unstar',[message,alias]);
+    const digest = createHash('sha256').update(JSON.stringify(['organization-v1',legacy.operationId,ownerUserId,
+      'unstar',null,null,null,legacy.targets.map(t => [t.entityKind,t.id,t.folder,t.addressId,t.domainId,t.revision])])).digest('hex');
+    expect(await post(legacy)).toMatchObject({ affected: 2,requestSha256: digest });
+  });
+
   test('filing guards the current caller, view, actor, exact membership, source and same-millisecond ABA in SQL', async () => {
     for (const sql of [
       "UPDATE workspace_sessions SET revoked_at='now'", "UPDATE workspace_sessions SET token_hash='changed'",

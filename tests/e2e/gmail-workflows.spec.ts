@@ -2700,6 +2700,12 @@ test('moves typed mail through category, atomic Trash and restore on the local W
         'private-body',a.id,a.domain_id,'managed','updates' FROM mail_addresses a,json_each(?) j WHERE a.id=?`,
       [JSON.stringify(ids),primaryAddressId]);
     const older = await review('setCategory','primary');
+    const support = senders.find((s: { addressId: string }) => s.addressId===supportAddressId);
+    const other = { ...targets[7],addressId: support.addressId,addressEmail: support.email };
+    const mixed = { ownerUserId,action: 'setCategory',category: 'primary',scope,targets: [...targets.slice(0,7),other] };
+    expect((await post(mixed,api+'/selection')).status()).toBe(400);
+    expect((await post({ ...older,operationId: op(),targets: [...older.targets.slice(0,7),
+      { ...other,revision: older.targets[7].revision }] })).status()).toBe(400);
     for (const category of ['security',null]) {
       await mutateLocal(page,'/api/workspace/mailbox/categories','PATCH',{
         ids: [targets[0].id],category,scope: { section: 'inbox',identityFilter: null,category: 'all' }

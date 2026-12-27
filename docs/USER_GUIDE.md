@@ -65,7 +65,7 @@ Inbox categories require migration `0028_inbox_categories.sql`. Apply the curren
 
 ### Review moves to Trash and Inbox category changes
 
-Clients that support these optional actions can confirm one to eight selected items together. Save edits and resolve pending uploads and sends first. Check each address, subject and source folder. A changed item stops the whole operation. Recover items from Trash to their previous folder or archive. To return to automatic classification, clear the Inbox override. If the result is unknown, check the original receipt and avoid repeating the action. The existing Web controls remain unchanged.
+Clients that support these optional actions can confirm one to eight selected items from the same managed address and domain, including in Starred and label views. Save edits and resolve pending uploads and sends first. Check each address, subject and source folder. A changed item stops the whole operation. Recover items from Trash to their previous folder or archive. To return to automatic classification, clear the Inbox override. If the result is unknown, check the original receipt and avoid repeating the action. The existing Web controls remain unchanged.
 
 ## Search
 
