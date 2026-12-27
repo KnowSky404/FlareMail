@@ -1205,6 +1205,8 @@ test('reader translation waits for consent and keeps the original readable @ci-c
 });
 
 test('AI cache invalidation removes the previous suggestion until an explicit status check succeeds', async ({ page }) => {
+  // The category application scenario leaves a manual override on the welcome message.
+  const id = 'e2e-bulk-02';
   const calls: string[] = [];
   const release = Promise.withResolvers<void>();
   await login(page);
@@ -1212,7 +1214,7 @@ test('AI cache invalidation removes the previous suggestion until an explicit st
     calls.push(route.request().method() + ' categories');
     return route.abort();
   });
-  await page.route(`**${path}*`, async (route) => {
+  await page.route(`**/api/workspace/messages/${id}/ai*`, async (route) => {
     calls.push(route.request().method());
     if (calls.length === 2) {
       await release.promise;
@@ -1225,7 +1227,7 @@ test('AI cache invalidation removes the previous suggestion until an explicit st
       suggestion: { category: 'updates', confidence: 0.92, reason: first ? '旧版建议理由' : '新建议理由' }
     } } } });
   });
-  await page.goto('/?folder=inbox&message=e2e-inbox-message', { waitUntil: 'domcontentloaded' });
+  await page.goto('/?folder=inbox&message=' + id, { waitUntil: 'domcontentloaded' });
   const panel = page.getByRole('region', { name: title });
   const toggle = panel.getByRole('button', { name: title, exact: true });
   const category = panel.getByRole('tab', { name: '分类建议' });
@@ -1239,6 +1241,11 @@ test('AI cache invalidation removes the previous suggestion until an explicit st
   await refresh.press('Enter');
   await expect(toggle).toBeFocused();
   await page.keyboard.press('Tab');
+  await expect(panel.getByRole('button', { name: '关于 AI 分析' })).toBeFocused();
+  // Chromium can add a scrollable tooltip to the tab order in a narrow reader.
+  await expect(panel.getByRole('tooltip')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel.getByRole('tooltip')).toBeHidden();
   await page.keyboard.press('Tab');
   await expect(category).toBeFocused();
   release.resolve();
