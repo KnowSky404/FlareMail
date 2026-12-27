@@ -2466,3 +2466,66 @@ test('creates typed plain text once and reconciles without a draft ID on the loc
     expect((await response.json()).result.map((r: { success: boolean }) => r.success)).toEqual([true,true,true]);
   }
 });
+
+test('manages typed draft files and reconciles on the local Worker', async ({ page,baseURL },info) => {
+  test.skip(info.project.name !== 'desktop','Synthetic local attachment contract.');
+  const origin = new URL(baseURL!).origin;
+  expect(origin).toMatch(/^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]+$/u);
+  const base = '/api/workspace/composition/v1';
+  const endpoint = base+'/attachments';
+  const { request } = page;
+  const post = (data: Buffer) => request.post(endpoint,{ headers: { origin,'content-type': 'application/octet-stream' },data });
+  expect((await post(Buffer.alloc(4))).status()).toBe(401);
+  await login(page);
+  expect((await request.post(endpoint,{ headers: { origin },data: {} })).status()).toBe(415);
+  expect((await post(Buffer.alloc(4))).status()).toBe(400);
+  const created = await mutateLocal(page,'/api/workspace/drafts','POST',{
+    subject: 'Files',body: 'Unchanged',senderAddressId: primaryAddressId,bcc: ['hidden@example.test']
+  });
+  const { id,ownerUserId } = created.data.receipt;
+  const target = { id,entityKind: 'draft',folder: 'drafts',addressId: primaryAddressId,domainId: '00000000-0000-4000-8000-000000000011' };
+  const select = async () => {
+    const response = await request.post(base+'/selection',{ headers: { origin },data: { ownerUserId,target } });
+    expect(response.status(),await response.text()).toBe(200);
+    return (await response.json()).data;
+  };
+  const sum = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+  const commit = async (change: { action: string } & Record<string,unknown>,payload = Buffer.alloc(0)) => {
+    const { revision,updatedAt,attachmentRevision,bodyRevision,attachments } = await select();
+    const operationId = Math.floor(Date.now()/1000)+'.'+crypto.randomUUID();
+    const meta = Buffer.from(JSON.stringify({ ownerUserId,target,revision,operationId,expectedUpdatedAt: updatedAt,
+      attachmentRevision,bodyRevision,attachments,change }));
+    const prefix = Buffer.alloc(4);
+    prefix.writeUInt32BE(meta.length);
+    const data = Buffer.concat([prefix,meta,payload]);
+    const lookup = () => request.get(endpoint+'?entityKind=draft&folder=drafts&id='+encodeURIComponent(id),
+      { headers: { 'x-composition-operation-id': operationId,'x-composition-request-sha256': sum(data) } });
+    expect((await lookup()).status()).toBe(404);
+    const response = await post(data);
+    expect(response.status(),await response.text()).toBe(200);
+    expect(await response.text()).not.toMatch(/hidden@example|outbound\/|filename|token_hash|sha256":/u);
+    const { operation } = (await response.json()).data;
+    expect(operation).toMatchObject({ version: 1,operationId,requestSha256: sum(data),ownerUserId,id,
+      attachmentRevision: attachmentRevision+1,bodyRevision,action: change.action,outcome: 'committed' });
+    expect((await (await lookup()).json()).data.operation).toEqual(operation);
+    expect((await (await post(data)).json()).data.operation).toEqual(operation);
+    return operation.attachmentId;
+  };
+  try {
+    const data = Buffer.from([0,255,1,128]);
+    const attachmentId = await commit({ action: 'add',filename: '合成🙂.bin',contentType: 'application/octet-stream',
+      size: data.length,sha256: sum(data) },data);
+    expect((await select()).attachments).toMatchObject([{ id: attachmentId,sha256: sum(data) }]);
+    await commit({ action: 'rename',attachmentId,filename: 'new.bin' });
+    expect((await select()).attachments).toMatchObject([{ id: attachmentId,filename: 'new.bin',sha256: sum(data) }]);
+    await commit({ action: 'remove',attachmentId });
+    expect(await select()).toMatchObject({ attachmentRevision: 3,attachments: [],hasBcc: true,body: 'Unchanged' });
+  } finally {
+    const { databaseId } = JSON.parse(readFileSync(new URL('../../cloudflare.local.json',import.meta.url),'utf8'));
+    const response = await request.post('/cdn-cgi/local/explorer/api/d1/database/'+databaseId+'/raw',
+      { data: { batch: ["DELETE FROM workspace_attachments WHERE relation_type='draft' AND message_id=?",
+        'DELETE FROM workspace_draft_file_operations WHERE draft_id=?','DELETE FROM workspace_drafts WHERE id=?']
+        .map(sql => ({ sql,params: [id] })) } });
+    expect((await response.json()).result.map((r: { success: boolean }) => r.success)).toEqual([true,true,true]);
+  }
+});

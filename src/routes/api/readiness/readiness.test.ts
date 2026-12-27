@@ -153,6 +153,16 @@ describe('/api/readiness', () => {
     expect((await health(database)).status).toBe(503);
   });
 
+  test('requires both create and attachment storage on 50', async () => {
+    for (const table of ['workspace_draft_create_operations','workspace_draft_file_operations']) {
+      using database = new Database(':memory:');
+      applyMigrations(database,'0050_draft_file_operations.sql');
+      expect((await health(database)).status).toBe(200);
+      database.exec('DROP TABLE '+table);
+      expect((await health(database)).status).toBe(503);
+    }
+  });
+
   test('requires separate create storage on 49', async () => {
     using database = new Database(':memory:');
     applyMigrations(database,'0049_draft_create.sql');

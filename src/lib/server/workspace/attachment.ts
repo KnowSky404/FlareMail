@@ -164,7 +164,7 @@ function requireOutboundKey(row: StoredAttachmentRow) {
   }
 }
 
-function attachmentKey(attachmentId: string, now = new Date()) {
+export function attachmentKey(attachmentId: string, now = new Date()) {
   const day = now.toISOString().slice(0, 10);
   return `outbound/v1/${day}/${attachmentId}/${crypto.randomUUID()}.bin`;
 }

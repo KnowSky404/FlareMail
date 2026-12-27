@@ -1,3 +1,5 @@
+import { uploadDraftAttachment, updateDraftAttachmentName, draftAttachmentSnapshot } from './attachment';
+import { changeFile, fileFrame, lookupFile } from './draft-files';
 import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { candidateDigest } from './draft-candidate';
 import { prepareBodyObject } from '$lib/server/body';
@@ -1121,5 +1123,290 @@ describe('draft composition v1', () => {
     expect(receipt.bodyRevision).toBeTruthy();
     expect(await select({ ...target,id: receipt.id })).toMatchObject({ body: draft.body,hasBcc: false });
     expect(counts()).toEqual({ drafts: 1,receipts: 1 });
+  });
+
+  const binary = new Uint8Array([0,255,3,128]);
+  const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
+  const addFile = (data = binary) => ({ action: 'add',filename: '测试🙂.bin',contentType: 'application/octet-stream',
+    size: data.length,sha256: hash(data) });
+  function frame(input: unknown,data: Uint8Array = binary) {
+    const meta = bytes(input);
+    const value = new Uint8Array(4+meta.length+data.length);
+    new DataView(value.buffer).setUint32(0,meta.length);
+    value.set(meta,4);
+    value.set(data,4+meta.length);
+    return value;
+  }
+  function fileSetup() {
+    const state = setup();
+    const { database,DB,bucket,env,editor } = state;
+    database.exec('UPDATE workspace_schema_metadata SET schema_version=50');
+    const faults = { stage: '',puts: 0,gets: 0,deletes: 0 };
+    const metadata = new Map<string,R2PutOptions>();
+    function object(key: string) {
+      const data = bucket.values.get(key)!;
+      const options = metadata.get(key)!;
+      return { key,size: data.length,version: key,checksums: { sha256: Buffer.from(hash(data),'hex') },
+        customMetadata: options.customMetadata,httpMetadata: options.httpMetadata };
+    }
+    Object.assign(bucket,{
+      async put(key: string,value: Uint8Array,options: R2PutOptions) {
+        faults.puts++;
+        expect(options.onlyIf).toEqual({ etagDoesNotMatch: '*' });
+        expect(options.sha256).toBe(hash(value));
+        expect(bucket.values.has(key)).toBe(false);
+        if (faults.stage==='put') throw new Error('unavailable');
+        bucket.values.set(key,value.slice());
+        metadata.set(key,options);
+        return object(key);
+      },
+      async head(key: string) {
+        if (!bucket.values.has(key)) return null;
+        if (faults.stage==='metadata') return { ...object(key),customMetadata: { lifecycle: 'sent' } };
+        return { ...object(key),version: faults.stage==='version' ? 'swapped' : key };
+      },
+      async get(key: string) {
+        faults.gets++;
+        if (faults.stage==='read') return null;
+        let value = bucket.values.get(key)!.slice();
+        if (faults.stage==='digest') value[0]^=1;
+        if (faults.stage==='short') value=value.slice(1);
+        if (faults.stage==='long') value=new Uint8Array(value.length+1);
+        return { ...object(key),body: new Response(value).body };
+      },
+      async delete() { faults.deletes++; }
+    });
+    const command = async (change: object = addFile()) => {
+      const { revision,updatedAt,bodyRevision,attachmentRevision,attachments } = await editor();
+      return { ownerUserId: a.userId,target,revision,operationId: op(),expectedUpdatedAt: updatedAt,bodyRevision,
+        attachmentRevision,attachments,change };
+    };
+    const submit = (input: object,data: Uint8Array = binary) => changeFile(env,a,frame(input,data));
+    const lookup = (input: Awaited<ReturnType<typeof command>>,data: Uint8Array = binary,id = 'same') =>
+      lookupFile(DB as unknown as D1Database,a,new URLSearchParams({ id,entityKind: 'draft',folder: 'drafts' }),
+        new Headers({ 'x-composition-operation-id': input.operationId,'x-composition-request-sha256': hash(frame(input,data)) }));
+    const counts = () => database.query(`SELECT
+      (SELECT count(*) FROM workspace_attachments WHERE state='ready') AS ready,
+      (SELECT count(*) FROM workspace_attachments WHERE state='delete_pending' AND delete_after IS NOT NULL) AS pending,
+      (SELECT count(*) FROM workspace_draft_file_operations WHERE updated_at IS NOT NULL) AS committed`).get();
+    return { ...state,faults,command,submit,lookup,counts };
+  }
+
+  test('file command preserves opaque fields, order and bytes with historical receipts', async () => {
+    const { command,submit,editor,lookup,counts,row,database,faults } = fileSetup();
+    const before = row();
+    const request = await command();
+    const first = await submit(request);
+    expect(first).toMatchObject({ action: 'add',id: 'same',attachmentRevision: 1,requestSha256: hash(frame(request)) });
+    expect(JSON.stringify(first)).not.toMatch(/hidden|outbound|测试|token_hash|filename/u);
+    expect(await submit(request)).toEqual(first);
+    const empty = new Uint8Array();
+    const second = await submit(await command(addFile(empty)),empty);
+    const rename = await command({ action: 'rename',attachmentId: first.attachmentId,filename: 'new.bin' });
+    await expect(submit({ ...rename,attachments: [...rename.attachments].reverse() },empty)).rejects.toMatchObject({ status: 409 });
+    const changed = await submit(rename,empty);
+    expect(await submit(rename,empty)).toEqual(changed);
+    expect((await editor()).attachments).toMatchObject([{ id: first.attachmentId,filename: 'new.bin',sha256: hash(binary) },
+      { id: second.attachmentId,size: 0 }]);
+    const remove = await command({ action: 'remove',attachmentId: first.attachmentId });
+    const removed = await submit(remove,empty);
+    expect(await lookup(remove,empty)).toEqual(removed);
+    expect((await editor()).attachments.map(f => f.id)).toEqual([second.attachmentId]);
+    expect(counts()).toEqual({ ready: 1,pending: 1,committed: 4 });
+    expect(faults).toMatchObject({ puts: 2,gets: 2,deletes: 0 });
+    expect(row()).toEqual({ ...before,updated_at: removed.updatedAt,attachment_revision: 4 });
+    database.exec('DELETE FROM workspace_drafts');
+    expect(await lookup(request)).toEqual(first);
+    await expect(lookup(request,binary,'wrong')).rejects.toMatchObject({ status: 404 });
+    await expect(lookup({ ...request,revision: '0'.repeat(64) })).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('file commands reject malformed frames, header lies, names, digest, size, keys and stale scope', async () => {
+    const { command,submit,env,counts,faults } = fileSetup();
+    const request = await command();
+    for (const filename of ['','../x','a\\b','new\n.txt','a\u202eb','e\u0301','中'.repeat(86),'\ud800']) {
+      await expect(submit({ ...request,change: { ...addFile(),filename } })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const change of [{ contentType: 'a/x;evil' },{ contentType: 'A/B' },{ contentType: 'a/'+ 'b'.repeat(126) },
+      { size: 3 },{ size: 5 },{ sha256: '0'.repeat(64) },{ action: 'copy' },{ inline: true }]) {
+      await expect(submit({ ...request,change: { ...addFile(),...change } })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const item of [{ ownerUserId: 'wrong' },{ send: true },{ target: sent },{ target: inbound }]) {
+      await expect(submit({ ...request,...item })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const item of [{ target: { ...target,addressId: 'team' } },{ target: { ...target,id: 'other' } },
+      { attachmentRevision: 1 },{ bodyRevision: 'stale' },{ expectedUpdatedAt: 'other' },{ revision: 'a'.repeat(64) }]) {
+      await expect(submit({ ...request,...item })).rejects.toMatchObject({ status: 409 });
+    }
+    await expect(submit({ ...request,operationId: '1000000000.'+crypto.randomUUID() })).rejects.toMatchObject({ status: 410 });
+    await expect(changeFile(env,a,frame('{"change":{},'+JSON.stringify(request).slice(1)))).rejects.toMatchObject({ status: 400 });
+    await expect(changeFile(env,a,frame(' '.repeat(16385)))).rejects.toMatchObject({ status: 413 });
+    const read = (length: string|null,body: Uint8Array = binary) => fileFrame(new Request('http://localhost',{
+      method: 'POST',body: new Uint8Array(body),headers: { 'content-type': 'application/octet-stream',
+        ...(length===null ? {} : { 'content-length': length }) } }));
+    for (const length of ['3','5','x']) await expect(read(length)).rejects.toMatchObject({ status: 400 });
+    await expect(read(null,new Uint8Array(8*1024*1024+16389))).rejects.toMatchObject({ status: 413 });
+    expect(await read(null)).toEqual(binary);
+    expect(faults.puts).toBe(0);
+    expect(counts()).toEqual({ ready: 0,pending: 0,committed: 0 });
+  });
+
+  test('file commands serialize same operation and competing changes without a second upload', async () => {
+    for (const same of [true,false]) {
+      const { command,submit,lookup,counts,faults } = fileSetup();
+      const request = await command();
+      const other = same ? request : await command();
+      const results = await Promise.allSettled([submit(request),submit(other)]);
+      const receipt = await lookup(request);
+      expect(results[0]).toEqual({ status: 'fulfilled',value: receipt });
+      if (results[1].status==='fulfilled') expect(results[1].value).toEqual(receipt);
+      else expect([409,503]).toContain(results[1].reason.status);
+      const changed = new Uint8Array([7,5,3,1]);
+      await expect(submit({ ...request,change: addFile(changed) },changed)).rejects.toMatchObject({ status: 409 });
+      expect(faults.puts).toBe(1);
+      expect(counts()).toEqual({ ready: 1,pending: 0,committed: 1 });
+    }
+  });
+
+  test('file reservation and activation both require exact active session, owner, identity and generation', async () => {
+    for (const phase of [1,2]) for (const sql of [
+      "UPDATE workspace_sessions SET revoked_at='now'",
+      "DELETE FROM workspace_owner",
+      "UPDATE workspace_drafts SET deleted_at='now'",
+      "UPDATE workspace_drafts SET subject='changed';UPDATE workspace_drafts SET subject='Draft'",
+      "UPDATE workspace_drafts SET attachment_revision=5",
+      "UPDATE mail_domains SET enabled=0",
+      "UPDATE mail_addresses SET display_name='Different' WHERE id='ada'",
+      "UPDATE mail_addresses SET send_enabled=0 WHERE id='ada'"
+    ]) {
+      const { database,DB,submit,command,counts,faults } = fileSetup();
+      const input = await command();
+      let step = 0;
+      DB.beforeBatch = () => { if (++step===phase) database.exec(sql); };
+      await expect(submit(input)).rejects.toMatchObject({ status: 409 });
+      expect(counts()).toEqual({ ready: 0,pending: phase-1,committed: 0 });
+      expect(faults).toMatchObject({ puts: phase-1,deletes: 0 });
+    }
+  });
+
+  test('file readback and expiry faults leave only an inert cleanup target and no retry', async () => {
+    for (const stage of ['put','read','short','long','digest','version','metadata','due','receipt']) {
+      const { database,DB,submit,command,counts,faults,lookup,row } = fileSetup();
+      const input = await command();
+      faults.stage = stage;
+      if (stage==='due') DB.afterCommit = () => database.exec("UPDATE workspace_attachments SET delete_after='2001-01-01'");
+      if (stage==='receipt') database.exec(`CREATE TRIGGER abort_receipt BEFORE UPDATE ON workspace_draft_file_operations
+        BEGIN SELECT RAISE(ABORT,'failure'); END`);
+      await expect(submit(input)).rejects.toThrow();
+      await expect(lookup(input)).rejects.toMatchObject({ status: 404 });
+      await expect(submit(input)).rejects.toMatchObject({ status: 503,retryable: false });
+      expect(faults).toMatchObject({ puts: 1,deletes: 0 });
+      expect(counts()).toEqual({ ready: 0,pending: 1,committed: 0 });
+      expect(row().attachment_revision).toBe(0);
+    }
+  });
+
+  test('file ack loss resolves by read only, including loss of the first reconciliation', async () => {
+    const { DB,command,submit,lookup,counts,faults } = fileSetup();
+    const input = await command();
+    const prepare = DB.prepare.bind(DB);
+    let n=0;
+    DB.afterCommit = () => {
+      if (++n===2) {
+        DB.prepare = sql => {
+          const stmt = prepare(sql);
+          stmt.first = async () => { throw new Error('read unavailable'); };
+          return stmt;
+        };
+        throw new Error('lost');
+      }
+    };
+    await expect(submit(input)).rejects.toMatchObject({ status: 503 });
+    DB.prepare = prepare;
+    expect(await lookup(input)).toMatchObject({ attachmentRevision: 1,operationId: input.operationId });
+    expect(faults).toMatchObject({ puts: 1,deletes: 0 });
+    expect(counts()).toEqual({ ready: 1,pending: 0,committed: 1 });
+  });
+
+  test('file limits include the exact 8 MiB, 12 MiB and ten boundaries', async () => {
+    const { submit,command,counts,faults } = fileSetup();
+    const add = async (size: number) => {
+      const value = new Uint8Array(size);
+      return submit(await command(addFile(value)),value);
+    };
+    const mib = 1024*1024;
+    await expect(add(8*mib+1)).rejects.toMatchObject({ status: 413 });
+    await add(8*mib);
+    await add(4*mib);
+    await expect(add(1)).rejects.toMatchObject({ status: 409 });
+    for (let i=0;i<8;i++) await add(0);
+    await expect(add(0)).rejects.toMatchObject({ status: 409 });
+    expect(counts()).toEqual({ ready: 10,pending: 0,committed: 10 });
+    expect(faults.puts).toBe(10);
+  });
+
+  test('file reservations cannot be restarted by legacy PUT and legacy edits fence stale typed commands', async () => {
+    const { env,session,DB,database,faults,command,submit,editor,counts } = fileSetup();
+    faults.stage = 'read';
+    await expect(submit(await command())).rejects.toMatchObject({ status: 503 });
+    const pending = database.query('SELECT id FROM workspace_attachments').get() as { id: string };
+    expect((await draftAttachmentSnapshot(DB as unknown as D1Database,a.userId,'same')).attachments).toEqual([]);
+    await expect(uploadDraftAttachment(env,session,{ ...addFile(),draftId: 'same',attachmentId: pending.id,
+      attachmentRevision: 0,body: new Response(binary).body })).rejects.toMatchObject({ status: 409 });
+    faults.stage = '';
+    const { attachmentId } = await submit(await command());
+    const remove = await command({ action: 'remove',attachmentId });
+    await updateDraftAttachmentName(env,session,{ draftId: 'same',attachmentId,attachmentRevision: 1,filename: 'legacy.bin' });
+    await expect(submit(remove,new Uint8Array())).rejects.toMatchObject({ status: 409 });
+    expect((await editor()).attachments).toMatchObject([{ id: attachmentId,filename: 'legacy.bin' }]);
+    expect(counts()).toEqual({ ready: 1,pending: 1,committed: 1 });
+    expect(faults).toMatchObject({ puts: 2,deletes: 0 });
+  });
+
+  test('file rename and retirement reject moved, shared, in-flight, stale or changed objects', async () => {
+    for (const sql of [
+      "UPDATE workspace_attachments SET user_id='foreign'",
+      "UPDATE workspace_attachments SET state='uploading'",
+      "UPDATE workspace_attachments SET filename='x'; UPDATE workspace_attachments SET filename='测试🙂.bin'",
+      "UPDATE workspace_attachments SET inline=1",
+      "UPDATE workspace_attachments SET sha256=NULL",
+      "UPDATE workspace_attachments SET relation_type='message'",
+      `INSERT INTO workspace_attachments(id,user_id,message_id,filename,r2_key)
+         SELECT 'other','foreign','unrelated','foreign',r2_key FROM workspace_attachments`,
+      'version'
+    ]) {
+      const { submit,command,DB,database,faults,row } = fileSetup();
+      const { attachmentId } = await submit(await command());
+      const input = await command({ action: 'remove',attachmentId });
+      const empty = new Uint8Array();
+      await expect(submit({ ...input,attachments: [{ ...input.attachments[0],filename: 'wrong' }] },empty))
+        .rejects.toMatchObject({ status: 409 });
+      if (sql==='version') faults.stage = sql;
+      else DB.beforeBatch = () => database.exec(sql);
+      await expect(submit(input,empty)).rejects.toMatchObject({ status: 409 });
+      expect(row().attachment_revision).toBe(1);
+      expect(faults.deletes).toBe(0);
+    }
+  });
+
+  test('file claims are bounded, expire, and reject wrong Owner and session without exposing receipts', async () => {
+    const { command,submit,lookup,database,DB,env,counts } = fileSetup();
+    const input = await command();
+    const query = new URLSearchParams({ entityKind: 'draft',folder: 'drafts',id: 'same' });
+    const headers = new Headers({ 'x-composition-operation-id': input.operationId,'x-composition-request-sha256': hash(frame(input)) });
+    await submit(input);
+    for (const actor of [{ ...a,userId: 'foreign' },{ ...a,tokenHash: 'wrong' }]) {
+      await expect(lookupFile(DB as unknown as D1Database,actor,query,headers)).rejects.toMatchObject({ status: 404 });
+      await expect(changeFile(env,actor,frame(input))).rejects.toThrow();
+    }
+    database.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1023)
+      INSERT INTO workspace_draft_file_operations(operation_id,owner_user_id,draft_id,action,attachment_id,request_sha256,expires_at)
+      SELECT printf('%047d',i),'user-1','same','add','f',printf('%064d',1),2999999999 FROM n`);
+    await expect(submit(await command())).rejects.toMatchObject({ status: 409 });
+    database.exec('UPDATE workspace_draft_file_operations SET expires_at=1');
+    await expect(lookup(input)).rejects.toMatchObject({ status: 404 });
+    await submit(await command());
+    expect(database.query('SELECT count(*) n FROM workspace_draft_file_operations').get()).toEqual({ n: 1009 });
+    expect(counts()).toMatchObject({ ready: 2 });
   });
 });
