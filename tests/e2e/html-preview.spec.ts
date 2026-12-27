@@ -702,3 +702,75 @@ test('native inline slots use authenticated local MIME, D1 and R2 without loadin
     await sql('DELETE FROM email_messages WHERE id=? AND subject=?',id,subject);
   }
 });
+
+test('attachment cards download the original inline file only on activation', async ({ page, baseURL, consoleErrors }) => {
+  expect(new URL(baseURL!).hostname).toBe('127.0.0.1');
+  await login(page);
+  const downloads: string[] = [];
+  page.on('download', (file) => downloads.push(file.url()));
+  await page.goto('/?folder=inbox&message=email%3Ae2e-html-inbox-message', { waitUntil: 'domcontentloaded' });
+  const path = '/api/workspace/messages/email%3Ae2e-html-inbox-message/attachments/e2e-html-cid';
+  const card = page.getByRole('list', { name: '邮件附件列表' });
+  const link = card.getByRole('link', { name: '下载附件 logo.png' });
+  await expect(link).toHaveAttribute('href', path);
+  await expect(link).toHaveAccessibleDescription('image/png · 68 B · 内联资源');
+  await link.focus();
+  await expect(link).toBeFocused();
+  expect(downloads).toEqual([]);
+  const [file] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]);
+  expect(downloads).toEqual([new URL(path, baseURL).href]);
+  expect(file.suggestedFilename()).toBe('logo.png');
+  const expected = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  expect(readFileSync((await file.path())!)).toEqual(expected);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('attachment cards wrap duplicate names and reject mismatched download targets at 320px', async ({ page, baseURL, consoleErrors }) => {
+  expect(new URL(baseURL!).hostname).toBe('127.0.0.1');
+  await page.setViewportSize({ width: 320, height: 720 });
+  await login(page);
+  const filename = '归档_' + 'version_'.repeat(12) + '附件.docx';
+  const contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const attempted: string[] = [];
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== new URL(baseURL!).origin || url.pathname.includes('/attachments/')) {
+      attempted.push(url.pathname);
+      return route.abort();
+    }
+    if (!url.pathname.endsWith('/email%3Ae2e-html-inbox-message/detail')) return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    const [file] = json.data.detail.attachments;
+    const path = file.downloadUrl;
+    json.data.detail.attachments = [
+      { ...file, filename, contentType, size: 0 },
+      { ...file, filename, id: undefined },
+      { ...file, filename, id: undefined },
+      { ...file, state: 'failed' },
+      ...['https://example.invalid' + path, '//example.invalid' + path, '/api/send',
+        path.replace('inbox-message', 'other-message'), path + '-other', path + '?inline=1',
+        path + '?entityKind=message&folder=inbox'].map((downloadUrl) => ({ ...file, downloadUrl }))
+    ];
+    return route.fulfill({ response, json });
+  });
+  await page.goto('/?folder=inbox&message=email%3Ae2e-html-inbox-message', { waitUntil: 'domcontentloaded' });
+  const list = page.getByRole('list', { name: '邮件附件列表' });
+  await expect(list.getByRole('link')).toHaveCount(1);
+  await expect(list.getByText('不可下载', { exact: true })).toHaveCount(10);
+  const first = list.getByRole('listitem').first();
+  await expect(first.getByRole('link')).toHaveAccessibleName('下载附件 ' + filename);
+  await expect(first.getByRole('link')).toHaveAccessibleDescription(contentType + ' · 0 B · 内联资源');
+  const layout = await first.evaluate((row) => {
+    const link = row.querySelector('a')!.getBoundingClientRect();
+    const [name, info] = row.querySelectorAll('p');
+    return {
+      fullText: [name, info].every((p) => p.clientWidth >= p.scrollWidth && p.clientHeight >= p.scrollHeight),
+      separateAction: link.top >= info.getBoundingClientRect().bottom && link.width >= 44 && link.height >= 44
+    };
+  });
+  expect(layout).toEqual({ fullText: true, separateAction: true });
+  await assertNoHorizontalOverflow(page);
+  expect(attempted).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});
