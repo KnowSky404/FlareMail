@@ -119,7 +119,7 @@ You can keep typing while a draft saves. The editor stays open if you make anoth
 
 If another tab changes a draft, load the saved version, save your text as a separate copy, or explicitly confirm an overwrite. A copy does not carry attachments. Recheck the files before sending. Restore a trashed draft and reopen it before editing. If a save or upload might have completed, keep the editor open and check Drafts in another tab before trying again.
 
-The editor supports To/Cc/Bcc recipients, attachment uploads, and autosaved drafts. Recent-contact suggestions come from mail already loaded in the current session. Desktop compose can be moved, resized, minimized, or maximized; mobile compose uses the full screen. The HTML source option starts collapsed.
+The editor supports To/Cc/Bcc recipients, attachment uploads, and autosaved drafts. Recent-contact suggestions come from mail already loaded in the current session. On desktop, you can move, resize, minimize or maximize the editor. If the window narrows while the editor is minimized, choose **Restore compose window** on the bottom bar to continue editing full screen. The HTML source option starts collapsed.
 
 In Sent, **Submission attempt** records an attempt, including a timeout or rejection. **Submitted to delivery service** confirms acceptance. **Sent** does not guarantee delivery. **Delivered** means the service reported delivery and does not prove anyone read the message. Open and click events do not change delivery status.
 

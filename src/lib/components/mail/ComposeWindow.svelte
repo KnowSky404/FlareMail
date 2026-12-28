@@ -40,10 +40,11 @@
   let minimized = $state(false);
   let maximized = $state(false);
   let mobile = $state(false);
+  const modal = $derived(mobile && !minimized);
   let drag: PointerSession | null = null;
   let resize: PointerSession | null = null;
   const panelStyle = $derived(minimized
-    ? 'right:16px;bottom:16px;width:min(320px,calc(100vw - 32px));height:auto;'
+    ? 'right:16px;bottom:max(16px,env(safe-area-inset-bottom));width:min(320px,calc(100vw - 32px));height:auto;'
     : maximized
       ? 'left:16px;top:16px;width:calc(100vw - 32px);height:calc(100dvh - 32px);'
       : `left:${bounds.x}px;top:${bounds.y}px;width:${bounds.width}px;height:${bounds.height}px;`);
@@ -150,7 +151,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (mobile && event.key === 'Tab' && element) {
+    if (modal && event.key === 'Tab' && element) {
       const focusable = [...element.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
         .filter((candidate) => candidate.getClientRects().length > 0);
       const first = focusable[0];
@@ -167,7 +168,7 @@
   onMount(() => {
     const restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     bounds = initialBounds();
-    const mobileMedia = window.matchMedia('(max-width: 640px)');
+    const mobileMedia = window.matchMedia('(width < 641px)');
     mobile = mobileMedia.matches;
     const frame = requestAnimationFrame(() => element?.querySelector<HTMLInputElement>('#compose-to')?.focus());
     const onViewportResize = () => { bounds = fitToViewport(bounds); };
@@ -194,7 +195,7 @@
   style={panelStyle}
   role="dialog"
   tabindex="-1"
-  aria-modal={mobile}
+  aria-modal={modal}
   aria-labelledby={`${id}-title`}
   aria-describedby={description && !minimized ? `${id}-description` : undefined}
   data-minimized={minimized}
@@ -206,7 +207,7 @@
       <IconButton ariaLabel={t('common.close')} title={t('common.close')} size="sm" disabled={closeDisabled} onclick={onClose}><X class="size-5" aria-hidden="true" /></IconButton>
     </div>
     <button
-      class={buttonClass('ghost', 'sm', 'resize-handle !min-w-8 !p-0 max-sm:!hidden')}
+      class={buttonClass('ghost', 'sm', 'resize-handle !min-w-8 !p-0')}
       type="button"
       aria-label={t('compose.resizeWindow')}
       title={t('compose.resizeWindowHint')}
@@ -218,7 +219,7 @@
       disabled={minimized || maximized}
     ><MoveDiagonal2 class="size-4" aria-hidden="true" /></button>
     <button
-      class={buttonClass('ghost', 'sm', 'move-handle !min-w-8 !p-0 max-sm:!hidden')}
+      class={buttonClass('ghost', 'sm', 'move-handle !min-w-8 !p-0')}
       type="button"
       aria-label={t('compose.moveWindow')}
       title={t('compose.moveWindowHint')}
@@ -238,10 +239,10 @@
       {#if minimized}
         <IconButton ariaLabel={t('compose.restoreWindow')} title={t('compose.restoreWindow')} size="sm" tooltipSide="top" onclick={toggleMinimized}><Square class="size-4" aria-hidden="true" /></IconButton>
       {:else}
-        <IconButton ariaLabel={t('compose.minimizeWindow')} title={t('compose.minimizeWindow')} size="sm" containerClass="max-sm:!hidden" class="max-sm:!hidden" onclick={toggleMinimized}><Minimize2 class="size-4" aria-hidden="true" /></IconButton>
-        <IconButton ariaLabel={maximized ? t('compose.restoreWindow') : t('compose.maximizeWindow')} title={maximized ? t('compose.restoreWindow') : t('compose.maximizeWindow')} size="sm" containerClass="max-sm:!hidden" class="max-sm:!hidden" onclick={() => (maximized = !maximized)}><Maximize2 class="size-4" aria-hidden="true" /></IconButton>
+        <IconButton ariaLabel={t('compose.minimizeWindow')} title={t('compose.minimizeWindow')} size="sm" onclick={toggleMinimized}><Minimize2 class="size-4" aria-hidden="true" /></IconButton>
+        <IconButton ariaLabel={maximized ? t('compose.restoreWindow') : t('compose.maximizeWindow')} title={maximized ? t('compose.restoreWindow') : t('compose.maximizeWindow')} size="sm" onclick={() => (maximized = !maximized)}><Maximize2 class="size-4" aria-hidden="true" /></IconButton>
       {/if}
-      <IconButton ariaLabel={t('common.close')} title={t('common.close')} size="sm" disabled={closeDisabled} onclick={onClose}><X class="size-4" aria-hidden="true" /></IconButton>
+      <IconButton ariaLabel={t('common.close')} title={t('common.close')} size="sm" tooltipSide={minimized ? 'top' : 'bottom'} disabled={closeDisabled} onclick={onClose}><X class="size-4" aria-hidden="true" /></IconButton>
     </div>
   </div>
   {#if !minimized}
@@ -281,19 +282,24 @@
   .header-heading > p:not(.mobile-status) { display: none; }
   .compose-window-body { min-height: 0; flex: 1; overflow: auto; padding: var(--space-4); }
   .compose-window-footer { flex: none; padding: var(--space-3) var(--space-4); }
-  .minimized .compose-window-header { border-bottom: 0; }
-  @media (max-width: 640px) {
-    .compose-window { inset: 0 !important; width: 100vw !important; height: 100dvh !important; border: 0; border-radius: 0; }
-    .compose-window-header { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-height: 64px; padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-3) var(--space-2); touch-action: auto; }
-    .mobile-close, .mobile-status { display: block; }
+  .compose-window.minimized { overflow: visible; border-radius: var(--radius-xl); }
+  .minimized .compose-window-header { border-bottom: 0; border-radius: inherit; }
+  @media (width < 641px) {
+    /* A minimized editor stays a non-modal strip until explicitly restored. */
+    .compose-window:not(.minimized) { inset: 0 !important; width: 100vw !important; height: 100dvh !important; border: 0; border-radius: 0; }
+    .compose-window-header .resize-handle, .compose-window-header .move-handle { display: none; }
+    .compose-window:not(.minimized) .compose-window-header { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-height: 64px; padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-3) var(--space-2); touch-action: auto; }
+    .compose-window:not(.minimized) .mobile-close, .mobile-status { display: block; }
     .header-heading { text-align: center; }
     .header-heading h2 { font-size: 1rem; }
     .header-heading > p:not(.mobile-status) { display: none; }
-    .desktop-controls { display: none; }
+    .compose-window:not(.minimized) .desktop-controls { display: none; }
     .compose-window-body { padding: 0; }
     .compose-window-footer { padding: var(--space-2) var(--space-3); }
   }
-  @media (max-height: 480px) {
+  /* Floating windows can retain both bars around a scrollable editor.
+     Below 19rem there is too little room between the bars and window insets. */
+  @media (width < 641px) and (max-height: 480px), (height < 19rem) {
     .compose-window:not(.minimized) { overflow-y: auto; }
     .compose-window-body { flex: none; overflow: visible; }
   }
