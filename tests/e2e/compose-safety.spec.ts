@@ -245,6 +245,12 @@ test('keeps a minimized draft recoverable when the window narrows', async ({ pag
   await expect(dialog.getByRole('button', { name: '调整写信窗口大小' })).toBeHidden();
   await expect(dialog.getByRole('button', { name: '抄送/密送' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toHaveCount(1);
+  await page.setViewportSize({ width: 1366, height: 320 });
+  await expect(dialog).toHaveAttribute('aria-modal', 'false');
+  await expect.poll(() => dialog.locator('.compose-window-footer').evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(320);
+  await page.setViewportSize({ width: 640, height: 720 });
+  await expect(dialog).toHaveAttribute('aria-modal', 'true');
+  await expect(to).toBeFocused();
   // Leave the recipient combobox before asking the window to handle Escape.
   await page.keyboard.press('Tab');
   await expect(dialog.getByRole('button', { name: '抄送/密送' })).toBeFocused();
