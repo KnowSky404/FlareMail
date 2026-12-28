@@ -123,6 +123,8 @@ The editor supports To/Cc/Bcc recipients, attachment uploads, and autosaved draf
 
 Choose **Add Cc** or **Add Bcc** to type directly in that field. On narrow screens, **Cc/Bcc** opens both fields and focuses Cc. Press Tab to move to Bcc.
 
+Choose **HTML compose options** in the toolbar to focus the optional HTML source. Collapsing the section keeps your HTML. Use Shift+Tab from the source field to reach the section heading, then Space to collapse it.
+
 In Sent, **Submission attempt** records an attempt, including a timeout or rejection. **Submitted to delivery service** confirms acceptance. **Sent** does not guarantee delivery. **Delivered** means the service reported delivery and does not prove anyone read the message. Open and click events do not change delivery status.
 
 If you see **No confirmed status** or **Submission unconfirmed**, use **Refresh delivery receipt** to check the saved record before considering a retry. Refreshing does not resend the message. If the login session expires, keep the compose tab open, sign in again, and review the action before retrying.
