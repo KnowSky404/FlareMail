@@ -204,3 +204,52 @@ test('cancels during attachment preparation without resuming a ghost upload', as
   expect(uploadRequests).toBe(0);
   await assertNoConsoleErrors(consoleErrors);
 });
+
+test('keeps a minimized draft recoverable when the window narrows', async ({ page, consoleErrors }) => {
+  await page.setViewportSize({ width: 960, height: 720 });
+  await login(page);
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: '新邮件' });
+  const to = dialog.locator('#compose-to');
+  await expect(to).toBeFocused();
+  await to.fill('resize@flaremail.test');
+  await to.press('Enter');
+  const subject = 'E2E Compose Safety viewport';
+  await dialog.locator('#compose-subject').fill(subject);
+  await dialog.locator('#compose-body').fill('Keep this text across breakpoints.');
+  await expect(dialog.locator('.compose-footer-meta')).toContainText('已自动保存');
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+  });
+  await dialog.getByRole('button', { name: '最小化写信窗口' }).press('Enter');
+  const restore = dialog.getByRole('button', { name: '还原写信窗口' });
+  await expect(restore).toBeFocused();
+  for (const width of [641, 640, 639, 320]) {
+    await page.setViewportSize({ width, height: 480 });
+    await expect(dialog).toHaveAttribute('aria-modal', 'false');
+    await expect(dialog.locator('#compose-body')).toHaveCount(0);
+    await expect(restore).toBeVisible();
+    await expect(restore).toBeFocused();
+    await expect(restore).toBeInViewport({ ratio: 1 });
+    expect((await dialog.boundingBox())!.height).toBeLessThan(120);
+  }
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveAttribute('aria-modal', 'true');
+  await expect(to).toBeFocused();
+  await expect(dialog.locator('.recipient-chip')).toContainText('resize@flaremail.test');
+  await expect(dialog.locator('#compose-subject')).toHaveValue(subject);
+  await expect(dialog.locator('#compose-body')).toHaveValue('Keep this text across breakpoints.');
+  await page.setViewportSize({ width: 640, height: 720 });
+  await expect(dialog.getByRole('button', { name: '移动写信窗口' })).toBeHidden();
+  await expect(dialog.getByRole('button', { name: '调整写信窗口大小' })).toBeHidden();
+  await expect(dialog.getByRole('button', { name: '抄送/密送' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toHaveCount(1);
+  // Leave the recipient combobox before asking the window to handle Escape.
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: '抄送/密送' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  expect(writes).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});

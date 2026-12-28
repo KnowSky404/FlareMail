@@ -716,7 +716,7 @@
   {closeDisabled}
   onClose={requestClose}
 >
-  <form class="compose-form flex min-h-[34rem] flex-col gap-3 max-sm:min-h-0" onsubmit={(event) => event.preventDefault()} onpaste={pastedFiles}>
+  <form class="compose-form flex min-h-[34rem] flex-col gap-3 max-[641px]:min-h-0" onsubmit={(event) => event.preventDefault()} onpaste={pastedFiles}>
 
     <div class="compose-fields grid gap-3">
       <div class="compose-from grid gap-2">
@@ -747,7 +747,7 @@
             {#each parseAddressList(input.to ?? input.toEmail ?? '') as address (address.email)}
               <RecipientChip {address} field="to" onRemove={() => removeRecipient('to', address.email)} />
             {/each}
-            <input bind:this={toInput} id="compose-to" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none max-sm:flex-[1_1_2rem] sm:min-h-0" role="combobox" aria-autocomplete="list" aria-expanded={toSuggestionsOpen && toSuggestions.length > 0} aria-controls="compose-to-suggestions" aria-activedescendant={toSuggestionsOpen && toSuggestions.length > 0 ? `compose-to-suggestion-${activeToSuggestion}` : undefined} placeholder={parseAddressList(input.to ?? input.toEmail ?? '').length ? '' : t('compose.recipientPlaceholder')} value={recipientDraft.to} oninput={(event) => updateRecipientDraft('to', event.currentTarget.value)} onfocus={() => (toSuggestionsOpen = true)} onpaste={(event) => pasteRecipients('to', event)} onkeydown={handleToKeydown} onblur={() => commitRecipient('to')} />
+            <input bind:this={toInput} id="compose-to" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none max-[641px]:flex-[1_1_2rem] min-[641px]:min-h-0" role="combobox" aria-autocomplete="list" aria-expanded={toSuggestionsOpen && toSuggestions.length > 0} aria-controls="compose-to-suggestions" aria-activedescendant={toSuggestionsOpen && toSuggestions.length > 0 ? `compose-to-suggestion-${activeToSuggestion}` : undefined} placeholder={parseAddressList(input.to ?? input.toEmail ?? '').length ? '' : t('compose.recipientPlaceholder')} value={recipientDraft.to} oninput={(event) => updateRecipientDraft('to', event.currentTarget.value)} onfocus={() => (toSuggestionsOpen = true)} onpaste={(event) => pasteRecipients('to', event)} onkeydown={handleToKeydown} onblur={() => commitRecipient('to')} />
           </div>
           {#if toSuggestionsOpen && toSuggestions.length > 0}
             <ul id="compose-to-suggestions" role="listbox" aria-label={t('compose.recipientSuggestions')} class="absolute left-0 right-0 top-full z-20 mt-1 max-h-52 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] p-1 shadow-[var(--fm-shadow-overlay)]">
@@ -763,11 +763,11 @@
       {#if !showCc || !showBcc}
         <div class="compose-ccbcc flex flex-wrap items-center gap-x-3">
           {#if !showCc && !showBcc}
-            <button class="fm-touch-target hidden min-h-11 w-full items-center justify-between text-sm text-[var(--fm-text-secondary)] max-sm:inline-flex" type="button" aria-expanded="false" onclick={() => { showCc = true; showBcc = true; }}>{t('compose.addCcBcc')}<ChevronDown class="size-4" aria-hidden="true" /></button>
+            <button class="fm-touch-target hidden min-h-11 w-full items-center justify-between text-sm text-[var(--fm-text-secondary)] max-[641px]:inline-flex" type="button" aria-expanded="false" onclick={() => { showCc = true; showBcc = true; }}>{t('compose.addCcBcc')}<ChevronDown class="size-4" aria-hidden="true" /></button>
           {/if}
           {#if !showCc}
             <button
-              class={`fm-touch-target w-fit rounded-[var(--radius-md)] px-1 py-1 text-xs font-medium text-[var(--fm-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)] ${!showBcc ? 'max-sm:hidden' : ''}`}
+              class={`fm-touch-target w-fit rounded-[var(--radius-md)] px-1 py-1 text-xs font-medium text-[var(--fm-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)] ${!showBcc ? 'max-[641px]:hidden' : ''}`}
               type="button"
               aria-expanded="false"
               onclick={() => (showCc = true)}
@@ -777,7 +777,7 @@
           {/if}
           {#if !showBcc}
             <button
-              class={`fm-touch-target w-fit rounded-[var(--radius-md)] px-1 py-1 text-xs font-medium text-[var(--fm-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)] ${!showCc ? 'max-sm:hidden' : ''}`}
+              class={`fm-touch-target w-fit rounded-[var(--radius-md)] px-1 py-1 text-xs font-medium text-[var(--fm-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)] ${!showCc ? 'max-[641px]:hidden' : ''}`}
               type="button"
               onclick={() => (showBcc = true)}
             >
@@ -794,7 +794,7 @@
             {#each parseAddressList(input.cc ?? '') as address (address.email)}
               <RecipientChip {address} field="cc" onRemove={() => removeRecipient('cc', address.email)} />
             {/each}
-            <input id="compose-cc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none sm:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.cc} oninput={(event) => updateRecipientDraft('cc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('cc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('cc'); } }} onblur={() => commitRecipient('cc')} />
+            <input id="compose-cc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none min-[641px]:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.cc} oninput={(event) => updateRecipientDraft('cc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('cc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('cc'); } }} onblur={() => commitRecipient('cc')} />
           </div>
           {#if fieldError('cc')}<p class="text-xs text-[var(--fm-danger)]">{fieldError('cc')}</p>{/if}
         </div>
@@ -807,7 +807,7 @@
             {#each parseAddressList(input.bcc ?? '') as address (address.email)}
               <RecipientChip {address} field="bcc" onRemove={() => removeRecipient('bcc', address.email)} />
             {/each}
-            <input id="compose-bcc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none sm:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.bcc} oninput={(event) => updateRecipientDraft('bcc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('bcc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('bcc'); } }} onblur={() => commitRecipient('bcc')} />
+            <input id="compose-bcc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none min-[641px]:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.bcc} oninput={(event) => updateRecipientDraft('bcc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('bcc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('bcc'); } }} onblur={() => commitRecipient('bcc')} />
           </div>
           {#if fieldError('bcc')}<p class="text-xs text-[var(--fm-danger)]">{fieldError('bcc')}</p>{/if}
         </div>
@@ -832,7 +832,7 @@
       placeholder={t('compose.bodyPlaceholder')}
       value={input.body}
       error={fieldError('body')}
-      class="min-h-[18rem] flex-1 max-sm:min-h-[12rem]"
+      class="min-h-[18rem] flex-1 max-[641px]:min-h-[12rem]"
       oninput={(event) => updateInput('body', event.currentTarget.value)}
     /></div>
 
@@ -946,9 +946,9 @@
   </form>
 
   {#snippet footer()}
-    <div class="compose-footer-layout flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div class="compose-footer-layout flex w-full flex-col gap-3 min-[641px]:flex-row min-[641px]:items-center min-[641px]:justify-between">
       <div class="compose-footer-meta flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <div class="compose-meta-tools hidden shrink-0 items-center max-sm:flex">
+        <div class="compose-meta-tools hidden shrink-0 items-center max-[641px]:flex">
           <div class="relative">
             <IconButton ariaLabel={t('compose.attachFile')} ariaDescribedBy={readyAttachmentCount ? 'compose-mobile-attachment-count' : undefined} title={t('compose.attachFile')} tooltipSide="top" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" /></IconButton>
             {#if readyAttachmentCount}
@@ -958,21 +958,21 @@
           </div>
           <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
         </div>
-        <div class="compose-save max-sm:hidden"><Button variant="ghost" size="sm" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
+        <div class="compose-save max-[641px]:hidden"><Button variant="ghost" size="sm" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
         <span class={`min-w-0 truncate text-xs ${autosaveTone}`} role="status" aria-live="polite">{unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
         <span class="compose-shortcut hidden text-[11px] text-[var(--fm-text-muted)] md:inline"><kbd class="rounded border border-[var(--fm-border)] px-1 py-0.5 font-mono">⌘/Ctrl + Enter</kbd> {t('compose.send')}</span>
       </div>
-      <div class="compose-footer-actions flex shrink-0 items-center justify-end gap-2 pb-[env(safe-area-inset-bottom)] sm:pb-0">
-        <div class="relative shrink-0 max-sm:hidden">
+      <div class="compose-footer-actions flex shrink-0 items-center justify-end gap-2 pb-[env(safe-area-inset-bottom)] min-[641px]:pb-0">
+        <div class="relative shrink-0 max-[641px]:hidden">
           <IconButton ariaLabel={t('compose.attachFile')} ariaDescribedBy={readyAttachmentCount ? 'compose-footer-attachment-count' : undefined} title={t('compose.attachFile')} tooltipSide="top" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" /></IconButton>
           {#if readyAttachmentCount}
             <span class="compose-attachment-count pointer-events-none absolute -right-1 -top-1 grid size-5 place-items-center rounded-full bg-[var(--fm-primary)] text-[10px] font-semibold text-[var(--fm-text-inverse)]" aria-hidden="true">{readyAttachmentCount}</span>
           {/if}
           <span id="compose-footer-attachment-count" class="sr-only" role="status" aria-live="polite">{readyAttachmentCount ? t('compose.addedAttachmentCount', { count: readyAttachmentCount }) : ''}</span>
         </div>
-        <div class="max-sm:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
+        <div class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
         <Button variant="outline" disabled={pending || closeDisabled} onclick={requestClose}>{t('common.cancel')}</Button>
-        <div class="hidden max-sm:block"><Button variant="outline" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
+        <div class="hidden max-[641px]:block"><Button variant="outline" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
         <Button variant="primary" class="compose-send" loading={pending || sending} disabled={sendDisabled} onclick={sendCompose}>{t('compose.sendMail')}</Button>
       </div>
     </div>
@@ -1071,6 +1071,7 @@
   }
 
   @media (max-width: 420px) {
+    .compose-advanced > summary span:last-child { white-space: normal; overflow-wrap: anywhere; }
     .compose-advanced > summary {
       align-items: flex-start;
       flex-direction: column;
@@ -1078,7 +1079,7 @@
     }
   }
 
-  @media (max-width: 640px) {
+  @media (width < 641px) {
     .compose-form, .compose-fields { gap: 0; }
     .compose-form > :global(section), .compose-advanced, .compose-form > :global(div[role="alert"]) { margin: var(--space-3); }
     .compose-from, .compose-row {
