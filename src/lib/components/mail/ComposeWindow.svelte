@@ -172,7 +172,11 @@
     mobile = mobileMedia.matches;
     const frame = requestAnimationFrame(() => element?.querySelector<HTMLInputElement>('#compose-to')?.focus());
     const onViewportResize = () => { bounds = fitToViewport(bounds); };
-    const onMobileChange = () => { mobile = mobileMedia.matches; };
+    const onMobileChange = () => {
+      mobile = mobileMedia.matches;
+      // WebKit can switch layout before the window resize updates floating bounds.
+      if (!mobile) onViewportResize();
+    };
     window.addEventListener('resize', onViewportResize);
     window.addEventListener('flaremail:restore-compose', restoreExistingCompose);
     mobileMedia.addEventListener('change', onMobileChange);
