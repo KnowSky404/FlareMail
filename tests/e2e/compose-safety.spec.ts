@@ -259,3 +259,44 @@ test('keeps a minimized draft recoverable when the window narrows', async ({ pag
   expect(writes).toEqual([]);
   await assertNoConsoleErrors(consoleErrors);
 });
+
+test('focuses the requested copy recipient when its disclosure disappears', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const compose = page.getByRole('dialog', { name: '新邮件' });
+  const to = compose.locator('#compose-to');
+  const cc = compose.getByRole('textbox', { name: '抄送', exact: true });
+  const bcc = compose.getByRole('textbox', { name: '密送', exact: true });
+  await expect(to).toBeFocused();
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+  });
+
+  await page.keyboard.press('Tab');
+  const combined = compose.getByRole('button', { name: '抄送/密送' });
+  if (await combined.isVisible()) {
+    await expect(combined).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(cc).toBeFocused();
+    await page.keyboard.press('Tab');
+  } else {
+    await expect(compose.getByRole('button', { name: '添加抄送' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(cc).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(compose.getByRole('button', { name: '添加密送' })).toBeFocused();
+    await page.keyboard.press('Space');
+  }
+
+  await expect(bcc).toBeFocused();
+  await expect(bcc).toBeInViewport();
+  await page.keyboard.type('private');
+  await bcc.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(bcc).toHaveValue('private');
+  await expect(cc).toHaveValue('');
+  await expect(to).toHaveValue('');
+  await expect(compose.locator('.recipient-chip')).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});

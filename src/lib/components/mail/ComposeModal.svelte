@@ -24,7 +24,7 @@
     type DraftAttachmentResponse
   } from '$lib/client/workspace-api';
   import { ClientApiError, fetchApiResponse } from '$lib/client/api';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { formatNumber, translateCount } from '$lib/i18n';
   import { useLocale } from '$lib/i18n/runtime.svelte';
 
@@ -147,6 +147,8 @@
   let showHtml = $state(false);
   let recipientDraft = $state({ to: '', cc: '', bcc: '' });
   let toInput = $state<HTMLInputElement>();
+  let ccInput = $state<HTMLInputElement>();
+  let bccInput = $state<HTMLInputElement>();
   let toSuggestionsOpen = $state(false);
   let activeToSuggestion = $state(0);
   let recipientCommitTimers: Partial<Record<'to' | 'cc' | 'bcc', ReturnType<typeof setTimeout>>> = {};
@@ -550,6 +552,14 @@
     void addFiles(files);
   }
 
+  async function revealCopyRecipients(field: 'cc' | 'bcc' | 'both') {
+    if (field !== 'bcc') showCc = true;
+    if (field !== 'cc') showBcc = true;
+    // The disclosure is removed. Only an explicit reveal should move focus.
+    await tick();
+    (field === 'bcc' ? bccInput : ccInput)?.focus();
+  }
+
   function clearRecipientCommitTimer(field: 'to' | 'cc' | 'bcc') {
     const timer = recipientCommitTimers[field];
     if (timer) clearTimeout(timer);
@@ -763,14 +773,14 @@
       {#if !showCc || !showBcc}
         <div class="compose-ccbcc flex flex-wrap items-center gap-x-3">
           {#if !showCc && !showBcc}
-            <button class="fm-touch-target hidden min-h-11 w-full items-center justify-between text-sm text-[var(--fm-text-secondary)] max-[641px]:inline-flex" type="button" aria-expanded="false" onclick={() => { showCc = true; showBcc = true; }}>{t('compose.addCcBcc')}<ChevronDown class="size-4" aria-hidden="true" /></button>
+            <button class="fm-touch-target hidden min-h-11 w-full items-center justify-between text-sm text-[var(--fm-text-secondary)] max-[641px]:inline-flex" type="button" aria-expanded="false" onclick={() => revealCopyRecipients('both')}>{t('compose.addCcBcc')}<ChevronDown class="size-4" aria-hidden="true" /></button>
           {/if}
           {#if !showCc}
             <button
               class={`fm-touch-target w-fit rounded-[var(--radius-md)] px-1 py-1 text-xs font-medium text-[var(--fm-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)] ${!showBcc ? 'max-[641px]:hidden' : ''}`}
               type="button"
               aria-expanded="false"
-              onclick={() => (showCc = true)}
+              onclick={() => revealCopyRecipients('cc')}
             >
               {t('compose.addCc')}
             </button>
@@ -779,7 +789,8 @@
             <button
               class={`fm-touch-target w-fit rounded-[var(--radius-md)] px-1 py-1 text-xs font-medium text-[var(--fm-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)] ${!showCc ? 'max-[641px]:hidden' : ''}`}
               type="button"
-              onclick={() => (showBcc = true)}
+              aria-expanded="false"
+              onclick={() => revealCopyRecipients('bcc')}
             >
               {t('compose.addBcc')}
             </button>
@@ -794,7 +805,7 @@
             {#each parseAddressList(input.cc ?? '') as address (address.email)}
               <RecipientChip {address} field="cc" onRemove={() => removeRecipient('cc', address.email)} />
             {/each}
-            <input id="compose-cc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none min-[641px]:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.cc} oninput={(event) => updateRecipientDraft('cc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('cc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('cc'); } }} onblur={() => commitRecipient('cc')} />
+            <input bind:this={ccInput} id="compose-cc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none min-[641px]:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.cc} oninput={(event) => updateRecipientDraft('cc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('cc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('cc'); } }} onblur={() => commitRecipient('cc')} />
           </div>
           {#if fieldError('cc')}<p class="text-xs text-[var(--fm-danger)]">{fieldError('cc')}</p>{/if}
         </div>
@@ -807,7 +818,7 @@
             {#each parseAddressList(input.bcc ?? '') as address (address.email)}
               <RecipientChip {address} field="bcc" onRemove={() => removeRecipient('bcc', address.email)} />
             {/each}
-            <input id="compose-bcc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none min-[641px]:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.bcc} oninput={(event) => updateRecipientDraft('bcc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('bcc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('bcc'); } }} onblur={() => commitRecipient('bcc')} />
+            <input bind:this={bccInput} id="compose-bcc" class="min-h-11 min-w-0 flex-[1_1_8rem] border-0 bg-transparent px-1 py-1 text-sm outline-none min-[641px]:min-h-0" placeholder={t('compose.recipientListPlaceholder')} value={recipientDraft.bcc} oninput={(event) => updateRecipientDraft('bcc', event.currentTarget.value)} onpaste={(event) => pasteRecipients('bcc', event)} onkeydown={(event) => { if (isRecipientCommitKey(event)) { event.preventDefault(); commitRecipient('bcc'); } }} onblur={() => commitRecipient('bcc')} />
           </div>
           {#if fieldError('bcc')}<p class="text-xs text-[var(--fm-danger)]">{fieldError('bcc')}</p>{/if}
         </div>

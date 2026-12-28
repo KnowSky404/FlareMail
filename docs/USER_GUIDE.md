@@ -121,6 +121,8 @@ If another tab changes a draft, load the saved version, save your text as a sepa
 
 The editor supports To/Cc/Bcc recipients, attachment uploads, and autosaved drafts. Recent-contact suggestions come from mail already loaded in the current session. On desktop, you can move, resize, minimize or maximize the editor. If the window narrows while the editor is minimized, choose **Restore compose window** on the bottom bar to continue editing full screen. The HTML source option starts collapsed.
 
+Choose **Add Cc** or **Add Bcc** to type directly in that field. On narrow screens, **Cc/Bcc** opens both fields and focuses Cc. Press Tab to move to Bcc.
+
 In Sent, **Submission attempt** records an attempt, including a timeout or rejection. **Submitted to delivery service** confirms acceptance. **Sent** does not guarantee delivery. **Delivered** means the service reported delivery and does not prove anyone read the message. Open and click events do not change delivery status.
 
 If you see **No confirmed status** or **Submission unconfirmed**, use **Refresh delivery receipt** to check the saved record before considering a retry. Refreshing does not resend the message. If the login session expires, keep the compose tab open, sign in again, and review the action before retrying.
