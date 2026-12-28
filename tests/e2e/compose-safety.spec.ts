@@ -300,3 +300,38 @@ test('focuses the requested copy recipient when its disclosure disappears', asyn
   expect(writes).toEqual([]);
   await assertNoConsoleErrors(consoleErrors);
 });
+
+test('reaches HTML source from the toolbar and keeps focus on collapse', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: '新邮件' });
+  const toggle = dialog.getByRole('button', { name: 'HTML 写信选项' });
+  const summary = dialog.locator('#compose-html-options > summary');
+  const source = dialog.getByRole('textbox', { name: 'HTML 源码（可选）', exact: true });
+  await expect(dialog.locator('#compose-to')).toBeFocused();
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+  });
+
+  await dialog.getByRole('button', { name: '添加附件', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(source).toBeFocused();
+  await expect(source).toBeInViewport();
+  await expect(dialog.locator('.compose-window-header')).toBeInViewport({ ratio: 1 });
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Shift+Tab');
+  await expect(summary).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(source).toBeHidden();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  const remainingControl = (await summary.isVisible()) ? summary : toggle;
+  await expect(remainingControl).toBeFocused();
+  await expect(remainingControl).toBeInViewport();
+  expect(writes).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});

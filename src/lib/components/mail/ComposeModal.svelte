@@ -145,6 +145,8 @@
   let showCc = $state(false);
   let showBcc = $state(false);
   let showHtml = $state(false);
+  let htmlOptions = $state<HTMLDetailsElement>();
+  let desktopHtmlTool = $state<HTMLDivElement>();
   let recipientDraft = $state({ to: '', cc: '', bcc: '' });
   let toInput = $state<HTMLInputElement>();
   let ccInput = $state<HTMLInputElement>();
@@ -665,9 +667,24 @@
     void onClose(inputWithRecipientDrafts);
   }
 
-  function toggleHtmlOptions() {
+  async function toggleHtmlOptions() {
     showHtml = !showHtml;
-    if (showHtml) requestAnimationFrame(() => document.querySelector<HTMLElement>('#compose-html-options > summary')?.scrollIntoView({ block: 'nearest' }));
+    if (!showHtml) return;
+    await tick();
+    const source = htmlOptions?.querySelector('textarea');
+    if (!source) return;
+    source.focus({ preventScroll: true });
+    source.scrollIntoView({ block: 'nearest' });
+    // WebKit can also scroll the clipped frame. Short windows scroll the frame intentionally.
+    const frame = source.closest('.compose-window');
+    if (frame?.scrollTop && getComputedStyle(frame).overflowY === 'hidden') frame.scrollTop = 0;
+  }
+
+  function handleHtmlSummaryClick(event: MouseEvent) {
+    // The collapsed summary disappears on desktop, but remains available on mobile.
+    if (htmlOptions?.open && event.currentTarget === document.activeElement && desktopHtmlTool?.getClientRects().length) {
+      desktopHtmlTool.querySelector('button')?.focus();
+    }
   }
 
   function saveAndClose() {
@@ -847,8 +864,8 @@
       oninput={(event) => updateInput('body', event.currentTarget.value)}
     /></div>
 
-    <details id="compose-html-options" class="compose-advanced" bind:open={showHtml}>
-      <summary class="fm-touch-target flex cursor-pointer list-none items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--fm-text-secondary)]">
+    <details bind:this={htmlOptions} id="compose-html-options" class="compose-advanced" bind:open={showHtml}>
+      <summary onclick={handleHtmlSummaryClick} class="fm-touch-target flex cursor-pointer list-none items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--fm-text-secondary)]">
         <span>{t('compose.htmlLabel')}</span>
         <span class="text-[11px] text-[var(--fm-text-muted)]">{t('compose.htmlHint')}</span>
       </summary>
@@ -861,7 +878,7 @@
           placeholder={t('compose.htmlPlaceholder')}
           value={input.html ?? ''}
           error={fieldError('html')}
-          class="min-h-[10rem] max-w-full font-mono text-xs"
+          class="min-h-[10rem] max-w-full scroll-mt-8 font-mono text-xs"
           oninput={(event) => updateInput('html', event.currentTarget.value)}
         />
       </div>
@@ -981,7 +998,7 @@
           {/if}
           <span id="compose-footer-attachment-count" class="sr-only" role="status" aria-live="polite">{readyAttachmentCount ? t('compose.addedAttachmentCount', { count: readyAttachmentCount }) : ''}</span>
         </div>
-        <div class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
+        <div bind:this={desktopHtmlTool} class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
         <Button variant="outline" disabled={pending || closeDisabled} onclick={requestClose}>{t('common.cancel')}</Button>
         <div class="hidden max-[641px]:block"><Button variant="outline" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
         <Button variant="primary" class="compose-send" loading={pending || sending} disabled={sendDisabled} onclick={sendCompose}>{t('compose.sendMail')}</Button>
@@ -1015,6 +1032,11 @@
   .compose-attachment-actions :global(.compose-attachment-retry:hover) { background: var(--fm-primary-soft); }
   .compose-attachment-actions :global(.compose-attachment-delete) { color: var(--fm-danger); }
   .compose-attachment-actions :global(.compose-attachment-delete:hover) { background: var(--fm-danger-soft); }
+
+  .compose-footer-layout :global(button[aria-controls="compose-html-options"][aria-pressed="true"]:not(:hover):not(:active)) {
+    color: var(--fm-primary);
+    background: var(--fm-primary-soft);
+  }
 
   .compose-advanced > summary {
     list-style: none;
