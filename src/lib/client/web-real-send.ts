@@ -110,6 +110,7 @@ export function requestWebTypedDraft(path:string,init?:RequestInit){
   const allowed=(path===selectionPath&&method==='POST')||
     (path==='/api/workspace/composition/v2/draft-lineage'&&method==='POST')||
     (path==='/api/workspace/composition/v2/create/operation'&&method==='GET')||
+    ((path===typedDraftRoot+'/preview'||path===typedDraftRoot+'/create/from-source')&&method==='POST')||
     (path===typedDraftRoot+'/create/senders'&&method==='GET')||
     (path===typedDraftRoot+'/create'&&(method==='POST'||method==='GET'))||
     (path===typedDraftRoot&&method==='PATCH')||

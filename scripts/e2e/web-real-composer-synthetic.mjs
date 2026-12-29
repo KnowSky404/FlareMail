@@ -10,8 +10,8 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
-const schema=arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56'].includes(arg)?56:55;
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const schema=arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56'].includes(arg)?56:55;
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
 const plugin=createRequire(await realpath(resolve(root,'node_modules/@cloudflare/vite-plugin/dist/index.mjs')));
@@ -73,6 +73,15 @@ try{
   await run("INSERT INTO workspace_auth_credentials VALUES(?,'syntheticowner',?,?)",owner,hash,new Date().toISOString());
   await run("INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name,enabled,resend_status,resend_sending_status,resend_checked_at) VALUES(?,?,'native.test','synthetic-zone','flaremail',1,'verified','enabled',?)",domainId,owner,new Date().toISOString());
   await run("INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,display_name,signature,receive_enabled,send_enabled,lifecycle_status,routing_state,routing_owner,is_default_sender) VALUES(?,?,?,'owner@native.test','owner','Synthetic owner','Synthetic signature',1,1,'active','active','flaremail',1)",addressId,owner,domainId);
+  if(arg==='--forward56'){
+    for(const [id,subject] of [['fwd-source-inbox','Synthetic Inbox forward'],['fwd-source-lost','Synthetic lost forward'],['fwd-source-inactive','Synthetic inactive forward']]){
+      const raw=Buffer.from(['From: Source Author <author@external.test>','To: owner@native.test, Other <other@external.test>','Cc: Team <team@external.test>','Message-ID: <'+id+'@external.test>','Subject: '+subject,'MIME-Version: 1.0','Content-Type: text/plain; charset=utf-8','','Synthetic forwarded body 中文 e\u0301',''].join('\r\n'));
+      const response=await fetch(new URL('/cdn-cgi/local/email?from=author%40external.test&to=owner%40native.test',endpoint),{method:'POST',body:raw,headers:{'content-type':'message/rfc822'},redirect:'error'});
+      assert.equal(response.status,200);assert(await first('SELECT id FROM email_messages WHERE message_id=?','<'+id+'@external.test>'));
+    }
+    // Historical Sent projection only; no provider or real mail is invoked to seed it.
+    await run("INSERT INTO workspace_messages(id,user_id,folder,direction,from_name,from_email,to_name,to_email,to_json,subject,body,text_body,sent_at,sender_address_id) VALUES(?,?,'sent','outbound','Synthetic owner','owner@native.test','Prior recipient','other@external.test',?,'Synthetic Sent forward','Synthetic Sent body','Synthetic Sent body',?,?)",'forward-sent',owner,JSON.stringify([{name:'Prior recipient',email:'other@external.test'}]),new Date().toISOString(),addressId);
+  }
   if(arg==='--reply55'||arg==='--reply56'){
     async function ingest(id,subject,replyHeader){
       const raw=Buffer.from(['From: Source Author <author@external.test>','To: owner@native.test, Other <other@external.test>','Cc: Team <team@external.test>',replyHeader,'Message-ID: <'+id+'@external.test>','Subject: '+subject,'MIME-Version: 1.0','Content-Type: text/plain; charset=utf-8','','Original synthetic reply text.',''].join('\r\n'));
@@ -98,7 +107,7 @@ try{
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900},serviceWorkers:'block'});
   let legacyCalls=0,legacyDraftWrites=0,confirmCalls=0,lookupCalls=0,browserUnexpected=0;
   let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
-  let attachmentWrites=[],trashWrites=0,releaseLateAttachment;
+  let attachmentWrites=[],trashWrites=0,releaseLateAttachment,forwardCreatePosts=0,forwardProofBeforePost=0,loseForwardAck=false;
   let typedCreates=0,typedPatches=0,typedLookups=0,typedProofsBeforeWrite=0,durableLookups=0,typedClassifies=0,releasePatchAck;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
@@ -142,6 +151,17 @@ try{
       if(req.method()==='POST'&&u.pathname==='/api/workspace/composition/v2/draft-lineage')typedClassifies++;
     }
     if(u.pathname==='/api/workspace/composition/v1/create/from-source'&&req.method()==='POST'){
+      if(arg==='--forward56'){
+        forwardCreatePosts++;
+        const body=req.postData(),command=JSON.parse(body);
+        assert.deepEqual({mode:command.mode,includeText:command.includeText,attachments:command.attachments},{mode:'forward',includeText:true,attachments:[]});
+        const stored=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k))));
+        const p=stored.find(v=>v.operationId===command.operationId);assert(p);assert.equal(p.kind,'forward-create');assert.equal(p.requestSha256,createHash('sha256').update(body).digest('hex'));
+        assert.deepEqual(Object.keys(p).sort(),['version','kind','ownerUserId','issuedSchema','draftId','addressId','domainId','operationId','requestSha256','expectedDraftSha256','attachmentRevision','previousUpdatedAt'].sort());
+        forwardProofBeforePost++;
+        if(loseForwardAck){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
+        return route.continue();
+      }
       replyCreatePosts++;
       const body=req.postData(),command=JSON.parse(body),stored=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:reply-create:v1:')).map(k=>JSON.parse(localStorage.getItem(k))));
       const p=stored.find(v=>v.operationId===command.operationId);assert(p);assert.equal(p.requestSha256,createHash('sha256').update(body).digest('hex'));
@@ -197,7 +217,49 @@ try{
     await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='查询保存结果'));
     while(await page.locator('.toast button.dismiss').count())await page.locator('.toast button.dismiss').first().click();
   }
-  if(arg==='--lifecycle56'){
+  if(arg==='--forward56'){
+    const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
+    assert.equal(fixture.status,0);assert(fixture.stdout.length>0);console.log('forward-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
+    const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
+    await context.route(fixtureUrl,r=>r.fulfill({status:200,contentType:'application/javascript',body:fixture.stdout}));
+    await page.addScriptTag({url:fixtureUrl});
+    const review=(folder,subject)=>page.evaluate(({folder,subject})=>window.__flaremailTypedSynthetic.reviewForward(folder,subject),{folder,subject});
+    const confirm=lost=>page.evaluate(lost=>window.__flaremailTypedSynthetic.createForward(lost),lost);
+    const cancel=()=>page.evaluate(()=>window.__flaremailTypedSynthetic.cancelForward());
+    const recover=active=>page.evaluate(active=>window.__flaremailTypedSynthetic.recoverForward(active),active);
+    const reload=async()=>{await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();await page.addScriptTag({url:fixtureUrl});};
+    const inbox=await review('inbox','Synthetic Inbox forward');assert(inbox.quoted.includes('Synthetic forwarded body'));
+    assert.equal(forwardCreatePosts,0);await cancel();assert.equal((await first('SELECT count(*) AS n FROM workspace_drafts')).n,0);
+    await review('inbox','Synthetic Inbox forward');const a=await confirm(false);
+    const sent=await review('sent','Synthetic Sent forward');assert(sent.quoted.includes('Synthetic Sent body'));const b=await confirm(false);assert(a.draftId!==b.draftId);
+    for(const d of [a.draftId,b.draftId]){
+      const row=await first('SELECT to_json,cc_json,bcc_json,in_reply_to,"references",attachment_revision FROM workspace_drafts WHERE id=?',d);
+      assert.deepEqual(row,{to_json:'[]',cc_json:'[]',bcc_json:'[]',in_reply_to:null,references:null,attachment_revision:0});
+      assert.equal((await first('SELECT kind FROM workspace_draft_lineage WHERE draft_id=?',d)).kind,'forward');
+    }
+    loseForwardAck=true;await review('inbox','Synthetic lost forward');const lost=await confirm(true);
+    const durable=await first('SELECT draft_id,kind FROM workspace_draft_lineage WHERE operation_id=?',lost.operationId);assert.equal(durable.kind,'forward');
+    await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',lost.operationId);
+    await reload();assert.deepEqual(await recover(true),{draftId:durable.draft_id,active:true});
+    await review('inbox','Synthetic inactive forward');const inactive=await confirm(true);
+    const tomb=await first('SELECT draft_id,kind FROM workspace_draft_lineage WHERE operation_id=?',inactive.operationId);assert.equal(tomb.kind,'forward');
+    await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',inactive.operationId);
+    await run('DELETE FROM workspace_drafts WHERE id=?',tomb.draft_id);
+    await reload();assert.deepEqual(await recover(false),{draftId:tomb.draft_id,active:false});
+    assert.equal(forwardCreatePosts,4);assert.equal(forwardProofBeforePost,4);assert.equal(durableLookups,2);
+    // Source changes after the reviewed preview. The exact write must stop
+    // at the backend, and the client's original proof stays GET-only.
+    loseForwardAck=false;await review('sent','Synthetic Sent forward');
+    await run("UPDATE workspace_messages SET subject='Changed after forward review',updated_at=? WHERE id='forward-sent'",new Date().toISOString());
+    const stale=await confirm(true);assert(stale.operationId);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_draft_lineage WHERE operation_id=?',stale.operationId)).n,0);
+    assert.equal(await page.evaluate(()=>window.__flaremailTypedSynthetic.checkForwardPending()),'lookup-only');
+    assert.equal(forwardCreatePosts,5);assert.equal(forwardProofBeforePost,5);assert.equal(durableLookups,3);assert.equal(replyCreateGets,0);assert.equal(typedCreates,0);assert.equal(typedPatches,0);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_draft_lineage')).n,4);assert.equal((await first('SELECT count(*) AS n FROM workspace_drafts')).n,3);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments')).n,0);
+    assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS actual schema56 browser Forward core: Inbox and historical Sent selection+explicit text/no recipients/files, cancel read-only, 4 exact create proofs and forward lineage, lost ACK reload durable active/inactive after transient expiry, stale source refused and exact GET-only, 0 legacy/provider/external.');
+  }else if(arg==='--lifecycle56'){
     const editor=await compose('Synthetic retired editor');
     await editor.getByLabel('选择附件').setInputFiles({name:'old.txt',mimeType:'text/plain',buffer:Buffer.from('old synthetic file')});
     await editor.locator('.compose-attachment-name').waitFor();

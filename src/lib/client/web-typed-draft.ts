@@ -112,13 +112,62 @@ function validateRoles(r:{to:MailAddress[];cc:MailAddress[];bcc:MailAddress[];re
   const all=[...r.to,...r.cc,...r.bcc];if(all.length>MAIL_LIMITS.recipients||new Set(all.map(x=>x.email)).size!==all.length||r.replyTo.length>1)invalid();
 }
 const newOperation=()=>Math.floor(Date.now()/1000)+'.'+crypto.randomUUID();
-type Plan=Readonly<{kind:'create'|'patch';ownerUserId:string;issuedSchema:number;draftId:string|null;expectedAddressId:string;expectedDomainId:string;operationId:string}>;
+type Plan=Readonly<{kind:'create'|'patch'|'forward-create';ownerUserId:string;issuedSchema:number;draftId:string|null;expectedAddressId:string;expectedDomainId:string;operationId:string}>;
 const plans=new WeakMap<Plan,{bytes:string;expected:Canonical;before?:WebTypedDraft}>();
 function contentDigest(c:Canonical){
   // Deterministic explicit field order; private data stays in memory, only
   // the commitment is retained for recovery after reload.
   const list=(a:MailAddress[])=>[String(a.length),...a.flatMap(x=>[x.name,x.email])];
   return hash(['flaremail-web-typed-draft-v1',c.from.addressId,c.from.domainId,c.from.name,c.from.email,...list(c.to),...list(c.cc),...list(c.bcc),...list(c.replyTo),c.subject,c.body,c.inReplyTo,c.references,String(c.attachments.length),...c.attachments.flatMap(f=>[f.id,f.filename,f.contentType,String(f.size),f.sha256])].map(v=>v===null?'-:':length(v)+':'+v).join(''));
+}
+// Forward uses the same durable typed draft proof, not a new store or a
+// legacy client-composed source. Only server lineage56 can later authorize
+// real send. This first tranche does not copy original attachments.
+type ForwardTarget=Readonly<{entityKind:'inbound';folder:'inbox';id:string;addressId:string;domainId:string}|{entityKind:'message';folder:'sent';id:string;addressId:string;domainId:string}>;
+export type WebForwardChoice=Readonly<{ownerUserId:string;target:ForwardTarget;revision:string;subject:string;from:Choice}>;
+export type WebForwardPreview=Readonly<{choice:WebForwardChoice;subject:string;body:string}>;
+const forwardChoices=new WeakSet<WebForwardChoice>();
+const forwardPreviews=new WeakMap<WebForwardPreview,{expected:Canonical;candidateDigest:string}>();
+function forwardOwner(mode:WebSendMode){const m=requireWebModernDraftMode(mode);if(m.schemaVersion!==56)invalid();return owner(m);}
+export async function selectWebForwardDraft(mode:WebSendMode,message:MailMessage,addresses:readonly DirectoryAddress[],api:API=requestWebTypedDraft):Promise<WebForwardChoice>{
+  const user=forwardOwner(mode);message=structuredClone(message);addresses=structuredClone(addresses);
+  const inbox=message.entityKind==='inbound'&&message.source==='inbound'&&message.folder==='inbox'&&id(message.id)&&message.id.startsWith('email:');
+  const sent=message.entityKind==='message'&&message.source==='workspace'&&message.folder==='sent'&&draftId(message.id);
+  if((!inbox&&!sent)||message.archivedAt||message.quarantinedAt||message.ownerUserId!==undefined&&message.ownerUserId!==user)invalid();
+  const a=scopedAddress(addresses,inbox?message.recipientAddressId:message.senderAddressId);
+  const target:ForwardTarget=inbox?{entityKind:'inbound',folder:'inbox',id:message.id,addressId:a.id,domainId:a.domainId}:{entityKind:'message',folder:'sent',id:message.id,addressId:a.id,domainId:a.domainId};
+  const r=await api(root+'/selection',json({ownerUserId:user,target}));
+  if(!exact(r,['version','ownerUserId','target','revision','subject','archivedAt','from','attachments'])||r.version!==1||r.ownerUserId!==user||!same(r.target,target)||!sha(r.revision)||r.archivedAt!==null||
+    !clean(r.subject,MAIL_LIMITS.subject)||/[\p{Cc}]/u.test(r.subject)||!choice(r.from)||!r.from.canSend||r.from.addressId!==a.id||r.from.domainId!==a.domainId||r.from.email!==a.email||!files(r.attachments))invalid();
+  const selected=freeze({ownerUserId:user,target,revision:r.revision,subject:r.subject,from:structuredClone(r.from)});forwardChoices.add(selected);return selected;
+}
+const forwardCommand=(choice:WebForwardChoice)=>({ownerUserId:choice.ownerUserId,target:choice.target,revision:choice.revision,mode:'forward',includeText:true,attachments:[]});
+function forwardCandidateDigest(c:WebForwardChoice,subject:string,body:string){
+  const t=c.target,f=c.from;
+  return hash(['flaremail-candidate-v1',c.ownerUserId,t.entityKind,t.id,t.folder,t.addressId,t.domainId,c.revision,'forward','1',f.addressId,f.domainId,f.name,f.email,f.canSend?'1':'0',f.canReceive?'1':'0','0','0',subject,body,null,null,'0'].map(v=>v===null?'-:':length(v)+':'+v).join(''));
+}
+/** Explicit quote preview only. No inferred recipients, RFC thread fields,
+ * original files, or automatic creation. The one-use preview is consumed
+ * by the separately confirmed plan below. */
+export async function previewWebForwardDraft(mode:WebSendMode,selected:WebForwardChoice,api:API=requestWebTypedDraft):Promise<WebForwardPreview>{
+  if(!forwardChoices.has(selected)||forwardOwner(mode)!==selected.ownerUserId)invalid();
+  const command=forwardCommand(selected),r=await api(root+'/preview',json(command));
+  if(!exact(r,['version','ownerUserId','target','revision','mode','includeText','localOnly','draft'])||r.version!==1||r.ownerUserId!==selected.ownerUserId||!same(r.target,selected.target)||r.revision!==selected.revision||r.mode!=='forward'||r.includeText!==true||r.localOnly!==true)invalid();
+  const d=r.draft,expectedSubject=selected.subject.toLowerCase().startsWith('fwd:')?selected.subject:'Fwd: '+selected.subject;
+  if(!exact(d,['from','to','cc','subject','body','inReplyTo','references','attachments'])||!same(d.from,selected.from)||!Array.isArray(d.to)||d.to.length||!Array.isArray(d.cc)||d.cc.length||
+    !clean(d.subject,MAIL_LIMITS.subject)||d.subject!==expectedSubject||!clean(d.body,1024*1024)||!d.body.startsWith('\n\n---------- Forwarded message ----------\n')||
+    d.inReplyTo!==null||d.references!==null||!Array.isArray(d.attachments)||d.attachments.length)invalid();
+  const preview=freeze({choice:selected,subject:d.subject,body:d.body});
+  const expected:Canonical={from:selected.from,to:[],cc:[],bcc:[],replyTo:[],subject:d.subject,body:d.body,attachments:[],inReplyTo:null,references:null};
+  forwardPreviews.set(preview,{expected:freeze(expected),candidateDigest:await forwardCandidateDigest(selected,d.subject,d.body)});return preview;
+}
+export function cancelWebForwardPreview(preview:WebForwardPreview){forwardPreviews.delete(preview);}
+export function prepareWebForwardCreate(mode:WebSendMode,preview:WebForwardPreview):Plan{
+  const entry=forwardPreviews.get(preview);if(!entry)invalid();forwardPreviews.delete(preview);
+  const c=preview.choice,user=forwardOwner(mode);if(c.ownerUserId!==user)invalid();
+  const operationId=newOperation(),plan=freeze({kind:'forward-create' as const,ownerUserId:user,issuedSchema:56,draftId:null,expectedAddressId:c.target.addressId,expectedDomainId:c.target.domainId,operationId});
+  const bytes=JSON.stringify({...forwardCommand(c),operationId,candidateDigest:entry.candidateDigest});
+  plans.set(plan,{bytes,expected:entry.expected});return plan;
 }
 export type WebTypedDraftPreparation={kind:'unchanged';draft:WebTypedDraft}|{kind:'planned';plan:Plan};
 /** Read-only preparation; user gesture invokes the separately one-shot write.
@@ -174,9 +223,11 @@ export async function prepareWebTypedDraft(mode:WebSendMode,intent:WebTypedDraft
   plans.set(plan,{bytes,expected,before});return {kind:'planned',plan};
 }
 
-export type WebTypedDraftProof=Readonly<{version:1;kind:'create'|'patch';ownerUserId:string;issuedSchema:number;draftId:string|null;addressId:string;domainId:string;operationId:string;requestSha256:string;expectedDraftSha256:string;attachmentRevision:number;previousUpdatedAt:string|null}>;
+export type WebTypedDraftProof=Readonly<{version:1;kind:'create'|'patch'|'forward-create';ownerUserId:string;issuedSchema:number;draftId:string|null;addressId:string;domainId:string;operationId:string;requestSha256:string;expectedDraftSha256:string;attachmentRevision:number;previousUpdatedAt:string|null}>;
 const isProof=(v:unknown):v is WebTypedDraftProof=>exact(v,['version','kind','ownerUserId','issuedSchema','draftId','addressId','domainId','operationId','requestSha256','expectedDraftSha256','attachmentRevision','previousUpdatedAt'])&&v.version===1&&id(v.ownerUserId)&&count(v.issuedSchema)&&v.issuedSchema>=53&&v.issuedSchema<=56&&id(v.addressId)&&id(v.domainId)&&op(v.operationId)&&sha(v.requestSha256)&&sha(v.expectedDraftSha256)&&count(v.attachmentRevision)&&
-  (v.kind==='create'?v.draftId===null&&v.attachmentRevision===0&&v.previousUpdatedAt===null:v.kind==='patch'&&draftId(v.draftId)&&iso(v.previousUpdatedAt));
+  (v.kind==='create'||v.kind==='forward-create'&&v.issuedSchema===56?v.draftId===null&&v.attachmentRevision===0&&v.previousUpdatedAt===null:v.kind==='patch'&&draftId(v.draftId)&&iso(v.previousUpdatedAt));
+const createKind=(kind:WebTypedDraftProof['kind'])=>kind!=='patch';
+const expectedLineage=(kind:WebTypedDraftProof['kind'])=>kind==='forward-create'?'forward':'manual';
 type StorageLike=Pick<Storage,'length'|'key'|'getItem'|'setItem'|'removeItem'>;
 const settled=new WeakSet<WebTypedDraftProof>();
 export function webTypedDraftStore(storage:StorageLike){
@@ -194,17 +245,17 @@ export function webTypedDraftStore(storage:StorageLike){
 export type WebTypedDraftResult={kind:'saved';proof:WebTypedDraftProof;draft:WebTypedDraft}|{kind:'lookup-only';proof:WebTypedDraftProof}|{kind:'committed-inactive';proof:WebTypedDraftProof;id:string};
 async function readResult(mode:WebSendMode,p:WebTypedDraftProof,response:unknown,addresses:readonly DirectoryAddress[],api:API,current:()=>boolean):Promise<WebTypedDraftResult>{
   if(!exact(response,['operation']))invalid();const r=response.operation;
-  if(!exact(r,['version','outcome','ownerUserId','entityKind','folder','attachmentRevision','operationId','requestSha256','id','updatedAt','bodyRevision','expiresAt',...(p.kind==='create'?['action']:[])])||r.version!==1||r.outcome!=='committed'||r.ownerUserId!==p.ownerUserId||r.entityKind!=='draft'||r.folder!=='drafts'||r.operationId!==p.operationId||r.requestSha256!==p.requestSha256||r.attachmentRevision!==p.attachmentRevision||!draftId(r.id)||!iso(r.updatedAt)||(r.bodyRevision!==null&&!id(r.bodyRevision))||r.expiresAt!==Number(p.operationId.slice(0,10))+86400||
-    (p.kind==='create'?(r.action!=='create'||!uuid(r.id)):(r.id!==p.draftId||Date.parse(r.updatedAt)<=Date.parse(p.previousUpdatedAt!))))invalid();
+  if(!exact(r,['version','outcome','ownerUserId','entityKind','folder','attachmentRevision','operationId','requestSha256','id','updatedAt','bodyRevision','expiresAt',...(createKind(p.kind)?['action']:[])])||r.version!==1||r.outcome!=='committed'||r.ownerUserId!==p.ownerUserId||r.entityKind!=='draft'||r.folder!=='drafts'||r.operationId!==p.operationId||r.requestSha256!==p.requestSha256||r.attachmentRevision!==p.attachmentRevision||!draftId(r.id)||!iso(r.updatedAt)||(r.bodyRevision!==null&&!id(r.bodyRevision))||r.expiresAt!==Number(p.operationId.slice(0,10))+86400||
+    (createKind(p.kind)?(r.action!=='create'||!uuid(r.id)):(r.id!==p.draftId||Date.parse(r.updatedAt)<=Date.parse(p.previousUpdatedAt!))))invalid();
   const d=await readWebTypedDraft(mode,r.id,addresses,api);
-  if(d.target.addressId!==p.addressId||d.target.domainId!==p.domainId||d.updatedAt!==r.updatedAt||d.bodyRevision!==r.bodyRevision||d.attachmentRevision!==r.attachmentRevision||await contentDigest(d.content)!==p.expectedDraftSha256||(p.kind==='create'&&p.issuedSchema===56&&d.lineage!=='manual'))invalid();
+  if(d.target.addressId!==p.addressId||d.target.domainId!==p.domainId||d.updatedAt!==r.updatedAt||d.bodyRevision!==r.bodyRevision||d.attachmentRevision!==r.attachmentRevision||await contentDigest(d.content)!==p.expectedDraftSha256||(createKind(p.kind)&&p.issuedSchema===56&&d.lineage!==expectedLineage(p.kind)))invalid();
   if(!current())invalid();settled.add(p);return {kind:'saved',proof:p,draft:d};
 }
 async function readDurableCreation(mode:WebSendMode,p:WebTypedDraftProof,response:unknown,addresses:readonly DirectoryAddress[],api:API,current:()=>boolean):Promise<WebTypedDraftResult>{
-  if(p.kind!=='create'||p.issuedSchema!==56||mode.schemaVersion!==56||
+  if(!createKind(p.kind)||p.issuedSchema!==56||mode.schemaVersion!==56||
     !exact(response,['version','action','outcome','ownerUserId','id','operationId','requestSha256','kind','draftAvailability'])||
     response.version!==1||response.action!=='draft-lineage-create'||response.outcome!=='committed'||response.ownerUserId!==p.ownerUserId||!uuid(response.id)||
-    response.operationId!==p.operationId||response.requestSha256!==p.requestSha256||response.kind!=='manual'||
+    response.operationId!==p.operationId||response.requestSha256!==p.requestSha256||response.kind!==expectedLineage(p.kind)||
     (response.draftAvailability!=='active'&&response.draftAvailability!=='not-active'))invalid();
   if(response.draftAvailability==='not-active'){
     if(!current())invalid();
@@ -213,7 +264,7 @@ async function readDurableCreation(mode:WebSendMode,p:WebTypedDraftProof,respons
     settled.add(p);return {kind:'committed-inactive',proof:p,id:response.id};
   }
   const d=await readWebTypedDraft(mode,response.id,addresses,api);
-  if(d.lineage!=='manual'||d.target.addressId!==p.addressId||d.target.domainId!==p.domainId||d.attachmentRevision!==p.attachmentRevision||
+  if(d.lineage!==expectedLineage(p.kind)||d.target.addressId!==p.addressId||d.target.domainId!==p.domainId||d.attachmentRevision!==p.attachmentRevision||
     await contentDigest(d.content)!==p.expectedDraftSha256||!current())invalid();
   settled.add(p);return {kind:'saved',proof:p,draft:d};
 }
@@ -242,7 +293,7 @@ export async function commitWebTypedDraft(mode:WebSendMode,plan:Plan,store:Pick<
   return admit('flaremail:typed-draft-write:'+encodeURIComponent(p.ownerUserId),async()=>{
     if(!current()||!store.remember(p))invalid();
     const checked:API=async(path,init)=>{if(!current())invalid();const result=await api(path,init);if(!current())invalid();return result;};
-    try{return await readResult(mode,p,await checked(plan.kind==='create'?root+'/create':root,{method:plan.kind==='create'?'POST':'PATCH',headers:{'content-type':'application/json'},body:entry.bytes}),addresses,checked,current);}
+    try{return await readResult(mode,p,await checked(plan.kind==='forward-create'?root+'/create/from-source':plan.kind==='create'?root+'/create':root,{method:createKind(plan.kind)?'POST':'PATCH',headers:{'content-type':'application/json'},body:entry.bytes}),addresses,checked,current);}
     catch{return {kind:'lookup-only',proof:p};}
   });
 }
@@ -251,8 +302,8 @@ export async function lookupWebTypedDraft(mode:WebSendMode,p:WebTypedDraftProof,
   if(!isProof(p)||owner(mode)!==p.ownerUserId||!current())invalid();
   if(p.issuedSchema===56&&mode.schemaVersion!==56)return {kind:'lookup-only',proof:p};
   const checked:API=async(path,init)=>{if(!current())invalid();const result=await api(path,init);if(!current())invalid();return result;};
-  const durable=p.kind==='create'&&p.issuedSchema===56;
-  const path=durable?lineageRoot+'/create/operation':p.kind==='create'?root+'/create':root+'?entityKind=draft&folder=drafts&id='+p.draftId;
+  const durable=createKind(p.kind)&&p.issuedSchema===56;
+  const path=durable?lineageRoot+'/create/operation':createKind(p.kind)?root+'/create':root+'?entityKind=draft&folder=drafts&id='+p.draftId;
   try{
     const result=await checked(path,{method:'GET',headers:{'x-composition-operation-id':p.operationId,'x-composition-request-sha256':p.requestSha256}});
     return await (durable?readDurableCreation:readResult)(mode,p,result,addresses,checked,current);
