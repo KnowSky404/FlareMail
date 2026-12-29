@@ -36,7 +36,7 @@
   import WebForwardDialog from '$lib/components/mail/WebForwardDialog.svelte';
   import { probeWebSendMode, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult, type WebSendMode } from '$lib/client/web-real-send';
   import { prepareWebComposerReview, WebRealComposeUnsupported } from '$lib/client/web-real-send-compose';
-  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,commitWebTypedDraft,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
+  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,commitWebTypedDraft,type WebForwardBinding,type WebForwardFileChoice,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
   import { routeWebComposeSave,pendingTypedProof,typedRecoveryAction,TypedDraftLookupRequired,TypedComposeUnavailable,type RoutedComposeSave,type ComposeSaveReason,type TypedEditorAttempt } from '$lib/client/web-compose-save-router';
   import {
     AUTH_EXPIRED_EVENT,
@@ -150,6 +150,7 @@
     type MailboxIdentityFilter,
     type MailboxMutationScope,
     type MailMessage,
+    type MailAttachmentSummary,
     type MailUserLabel,
     type MailLabelMessageKind,
     type MailboxState,
@@ -352,6 +353,15 @@
   let forwardBusy=$state(false);
   let forwardTask=0;
   let forwardOriginUrl='';
+  let forwardPreviewFiles=$state.raw<MailAttachmentSummary[]>([]);
+  // Directly observed create only. Never reconstructed from a Drafts row,
+  // local proof or historical receipt. The URL and editor generation pin
+  // ensure a reader change or authentication transition retires this grant.
+  type ForwardFileSession=Readonly<{binding:WebForwardBinding;editorId:string;generation:number;url:string;files:MailAttachmentSummary[]}>;
+  let forwardFileSession=$state.raw<ForwardFileSession|null>(null);
+  let forwardFileChoice=$state.raw<WebForwardFileChoice|null>(null);
+  let forwardCopyBusy=$state(false);
+  let forwardCopiedIds=$state.raw<string[]>([]);
 
   let realReview = $state.raw<WebRealReview|null>(null);
   let realResult = $state.raw<WebSendResult|null>(null);
@@ -363,7 +373,7 @@
   const realDraftLocked = $derived(!!composeDraftId && realProofs.some(p=>p.draftId===composeDraftId));
   const typedEditorPending=$derived(composeOpen?typedDraftProofs.find(p=>p.draftId===null||p.draftId===composeDraftId):undefined);
   const typedDraftLocked=$derived(!!typedEditorPending);
-  const realComposerLocked = $derived(realReviewPending || !!realReview || realDraftLocked || typedDraftLocked || realSaveUncertain);
+  const realComposerLocked = $derived(realReviewPending || !!realReview || realDraftLocked || typedDraftLocked || realSaveUncertain || forwardCopyBusy);
   let draftConflict = $state<DraftConflictInfo | null>(null);
   let draftConflictLocalEditedAt = $state<string | null>(null);
   let inboundDetails = $state<Record<string, InboundMessageDetail>>({});
@@ -1223,6 +1233,7 @@
     });
 
   const resetComposeState = () => {
+    clearForwardFiles();
     clearComposeAutosaveTimer();
     composeAutosave.reset();
     if(realReview)cancelWebRealReview(realReview);
@@ -2639,6 +2650,7 @@
       window.dispatchEvent(new Event('flaremail:restore-compose'));
       return;
     }
+    clearForwardFiles();
     toastController.dismissPassive();
     const senderAddressId = selectInitialComposeSenderAddressId(
       mailIdentityOptions.addresses,
@@ -2766,7 +2778,7 @@
   }
 
   async function closeCompose(latestInput?: ComposeInput) {
-    if(realReview||realReviewPending)return;
+    if(realReview||realReviewPending||forwardCopyBusy)return;
     if(realDraftLocked||typedDraftLocked||realSaveUncertain){resetComposeState();return;}
     if (composeManualPending) return;
     clearComposeAutosaveTimer();
@@ -4168,9 +4180,95 @@
     }, quotedBody));
   }
 
+  function clearForwardFiles(){
+    forwardFileSession=null;forwardFileChoice=null;forwardCopyBusy=false;forwardCopiedIds=[];
+  }
+  function forwardFilesCurrent(session:ForwardFileSession){
+    return forwardFileSession===session&&authenticated&&!authExpired&&workspaceAuthGeneration===session.generation&&
+      composeOpen&&composeSubmissionId===session.editorId&&composeMode==='forward'&&composeDraftId===session.binding.draftId&&
+      currentWorkspaceUrl.href===session.url&&!draftConflict;
+  }
+  $effect(()=>{
+    const session=forwardFileSession;
+    if(session&&!forwardFilesCurrent(session))untrack(clearForwardFiles);
+  });
+  async function reviewOriginalFile(id:string){
+    const session=forwardFileSession,file=session?.files.find(file=>file.id===id);
+    if(!session||!file||!forwardFilesCurrent(session)||realComposerLocked||composeBusy||composeAttachmentsBusy||forwardCopiedIds.includes(id))return;
+    forwardCopyBusy=true;forwardFileChoice=null;
+    try{
+      const mode=await probeWebSendMode();
+      if(!forwardFilesCurrent(session)||mode.mode!=='real-v2'||mode.schemaVersion!==56||mode.ownerUserId!==session.binding.ownerUserId)return;
+      assertDraftMutationProofs(mode.ownerUserId,session.binding.draftId);
+      const selected=await selectWebForwardFile(mode,session.binding,file);
+      if(forwardFilesCurrent(session))forwardFileChoice=selected;
+    }catch(error){
+      if(forwardFilesCurrent(session)){
+        if(!typedSaveFailure(error))notify(t('compose.originalFileVerifyFailed'),'warning',{persistent:true});
+        void refreshRealProofs();
+      }
+    }finally{if(forwardFileSession===session)forwardCopyBusy=false;}
+  }
+  async function copyOriginalFile(input:ComposeInput){
+    const session=forwardFileSession,choice=forwardFileChoice;
+    if(!session||!choice||choice.binding!==session.binding||!forwardFilesCurrent(session)||realComposerLocked||composeBusy||composeAttachmentsBusy||
+      input.draftId!==session.binding.draftId||forwardCopiedIds.includes(choice.attachment.id))return;
+    // The button explicitly saves the submitted editor contents before
+    // copying. Freeze all recipient fields, including pending chips.
+    const captured=$state.snapshot(withCurrentComposePersistence(input)),editor=composeAutosave.sequence.begin();
+    const current=()=>forwardFilesCurrent(session)&&editor.isCurrent();
+    forwardCopyBusy=true;forwardFileChoice=null;
+    clearComposeAutosaveTimer();
+    composeLiveInput=captured;
+    composeAutosaveStatus='saving';composeAutosaveMessage=t('compose.originalFileSaving');
+    try{
+      const mode=await probeWebSendMode();
+      if(!current())return;
+      if(mode.mode!=='real-v2'||mode.schemaVersion!==56||mode.ownerUserId!==session.binding.ownerUserId)throw new TypedComposeUnavailable();
+      assertDraftMutationProofs(mode.ownerUserId,session.binding.draftId);
+      const saved=await persistComposeDraft(captured,'attachment',current,mode);
+      if(!current())return;
+      if(!saved.typed||saved.typed.target.id!==session.binding.draftId||saved.typed.lineage!=='forward')throw new TypedComposeUnavailable();
+      syncComposeDraftState(saved.message,t('compose.statusSaved'),saved.bodyRevision,saved.attachments,saved.attachmentRevision,saved.typed);
+      applyComposeSaved(saved);
+      const addresses=$state.snapshot(mailIdentityOptions.addresses);
+      const plan=await prepareWebForwardCopy(mode,choice,saved.typed,addresses);
+      if(!current())return;
+      const store=webTypedDraftStore(localStorage);
+      // The typed commit owns its lock and proof admission. The other two
+      // proof lanes are freshly checked inside the same lock.
+      const writeCurrent=()=>current()&&!webReplyCreateStore(localStorage).list(mode.ownerUserId).length&&
+        !webLookupStore(localStorage).list(mode.ownerUserId).some(p=>p.draftId===session.binding.draftId);
+      const result=await commitWebTypedDraft(mode,plan,store,addresses,undefined,writeCurrent);
+      if(!current()){
+        if(authenticated&&!authExpired)void refreshRealProofs();
+        return;
+      }
+      forwardCopiedIds=[...forwardCopiedIds,choice.attachment.id];
+      if(result.kind!=='saved'){
+        typedEditorProof={editorId:session.editorId,operationId:result.proof.operationId,isCurrent:editor.isCurrent};
+        typedSaveFailure(new TypedDraftLookupRequired(result.proof,true));return;
+      }
+      // Only a verified exact attachment readback moves this editor's
+      // metadata. No local file/body or destination replacement is inferred.
+      const d=result.draft;
+      syncComposeDraftState(d.message,t('compose.statusSaved'),d.bodyRevision,d.attachments,d.attachmentRevision,d);
+      store.dismiss(result.proof);readTypedDraftProofs(mode.ownerUserId);
+      applyComposeSaved({typed:d,message:d.message,bodyRevision:d.bodyRevision,attachments:d.attachments,attachmentRevision:d.attachmentRevision});
+      notify(t('compose.originalFileCopied'),'success');
+    }catch(error){
+      if(current()){
+        if(!typedSaveFailure(error)){
+          composeAutosaveStatus='error';composeAutosaveMessage=t('compose.originalFileCopyFailed');
+          notify(composeAutosaveMessage,'warning',{persistent:true});
+        }
+        void refreshRealProofs();
+      }
+    }finally{if(forwardFileSession===session)forwardCopyBusy=false;}
+  }
   function closeForwardDialog(){
     if(forwardPreview)cancelWebForwardPreview(forwardPreview);
-    forwardPreview=null;forwardBusy=false;forwardOriginUrl='';forwardTask++;
+    forwardPreview=null;forwardPreviewFiles=[];forwardBusy=false;forwardOriginUrl='';forwardTask++;
   }
   function cancelForwardDialog(){if(!forwardBusy)closeForwardDialog();}
   async function createForwardDraft(){
@@ -4197,10 +4295,14 @@
         if(generationCurrent())void refreshRealProofs(mode.ownerUserId);
         return;
       }
+      const files=forwardPreviewFiles;
       closeForwardDialog();
       if(result.kind==='saved'){
         const d=result.draft;
         openCompose(typedComposeMode(d),typedComposeInput(d));
+        if(result.forwardBinding&&files.length&&composeOpen&&composeSubmissionId&&composeDraftId===d.target.id){
+          forwardFileSession={binding:result.forwardBinding,editorId:composeSubmissionId,generation:gen,url:currentWorkspaceUrl.href,files};
+        }
         if(composeOpen&&composeDraftId===d.target.id){try{store.dismiss(result.proof);}catch{notify(t('compose.typedStorageUnavailable'),'warning',{persistent:true});}}
         applyComposeSaved({typed:d,message:d.message,bodyRevision:d.bodyRevision,attachments:d.attachments,attachmentRevision:d.attachmentRevision});
       }else notify(t('compose.typedSaveUnknown'),'warning',{persistent:true});
@@ -4230,6 +4332,22 @@
         if(!current())return;
         const preview=await previewWebForwardDraft(mode,selected);
         if(!current()){cancelWebForwardPreview(preview);return;}
+        // Reader metadata is for explicit choice only. A separate typed
+        // source selection later proves every chosen file before copy.
+        let files:MailAttachmentSummary[]=[];
+        if(message.hasAttachments){
+          if(message.source==='inbound'){
+            if(!inboundDetails[message.id])await loadInboundDetail(message);
+            files=$state.snapshot(inboundDetails[message.id]?.attachments??[]);
+          }else{
+            if(!workspaceBodies[bodyCacheKey(message,false)])await loadWorkspaceBody(message);
+            files=$state.snapshot(workspaceBodies[bodyCacheKey(message,false)]?.attachments??[]);
+          }
+        }
+        if(!current()){cancelWebForwardPreview(preview);return;}
+        forwardPreviewFiles=files.filter(file=>!!file.id&&files.filter(candidate=>candidate.id===file.id).length===1&&file.inline===false&&file.contentId==null&&file.disposition!=='inline'&&
+          (file.state===undefined||file.state==='ready')&&Number.isSafeInteger(file.size)&&file.size>=0&&file.size<=8*1024*1024)
+          .map(({downloadUrl:_,...file})=>file);
         forwardOriginUrl=origin;forwardPreview=preview;return;
       }
     }catch(error){
@@ -5285,6 +5403,12 @@
           bodyRevision={composeLiveInput ? composeLiveInput.bodyRevision ?? null : undefined}
           initialInput={composeInitialInput}
           {recipientSuggestions}
+          originalFiles={forwardFileSession?.files}
+          originalFileChoiceId={forwardFileChoice?.attachment.id}
+          originalCopiedIds={forwardCopiedIds}
+          onReviewOriginalFile={reviewOriginalFile}
+          onCopyOriginalFile={copyOriginalFile}
+          onCancelOriginalFile={()=>{if(!forwardCopyBusy)forwardFileChoice=null;}}
           mode={composeMode}
           pending={composeBusy}
           locked={realComposerLocked}
