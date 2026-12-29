@@ -429,3 +429,32 @@ This core is not yet used by the rendered composer. Legacy42–52 behavior is
 unchanged. Rendering the modern ready-file actions is a separate batch;
 historical uploading/failed rows require separately reviewed scoped recovery
 and are not made sendable by this change.
+
+## F4B rendered modern local ready-file editor (source only)
+
+The live editor retains its own last independently verified typed saved
+snapshot, separate from locally edited recipients and body. Adding a local
+file explicitly saves the current draft (and committed valid recipient
+chips) first. Rename and remove instead apply only to that exact previously
+saved file snapshot, preserving unsaved local text. A fresh mode proof is
+required before any operation, including the attachment preparation save. A changed owner/schema/lane stops before any draft or file write; only verified legacy42–52 uses the original
+XHR/progress/cancel path. Modern53–56 uses the F4A binary operation and
+owner lock, never a legacy attachment mutation or inferred replacement
+draft. Chosen filenames must already meet the server rules, rather than
+silently changing after selection; absent/noncanonical browser MIME falls
+back to application/octet-stream.
+
+The exact verified result advances saved attachment metadata only. Uncertain ready-file recovery also merges metadata against the actual saved baseline, including text that was already dirty before admission. A
+later local edit, closed/replaced composer, changed authentication or
+other-client destination cannot adopt an old result. An admitted operation
+with lost/uncertain response keeps its exact proof and is checked only by
+the original scoped GET. It cannot be automatically retried, canceled or
+compensated by deleting a file. The local upload queue does not retain a
+retry button for an admitted add, and an unadmitted local failed item can
+be discarded without a server DELETE. After recovery the same verified
+active draft can continue editing. The existing shared proof checks also
+cover the modern attachment operations, legacy rollback path, and
+mailbox-level deletion gates.
+
+Historical unready file recovery, HTML and Reply All remain separate rollout
+gates. No hosted migration, deployment, or genuine provider activity.

@@ -24,6 +24,8 @@
     type DraftAttachmentResponse
   } from '$lib/client/workspace-api';
   import { ClientApiError, fetchApiResponse } from '$lib/client/api';
+  import { webReadyFileName,type WebReadyFileIntent } from '$lib/client/web-typed-draft';
+  import { TypedDraftLookupRequired } from '$lib/client/web-compose-save-router';
   import { onMount, tick } from 'svelte';
   import { formatNumber, translateCount } from '$lib/i18n';
   import { useLocale } from '$lib/i18n/runtime.svelte';
@@ -82,6 +84,7 @@
     manualSaving = false,
     savedAttachments,
     savedAttachmentRevision,
+    fileMode='checking',
     originalFiles = [],
     originalFileChoiceId,
     originalCopiedIds = [],
@@ -123,6 +126,7 @@
     manualSaving?: boolean;
     savedAttachments?: ComposeInput['attachments'];
     savedAttachmentRevision?: number;
+    fileMode?: 'checking'|'legacy'|'modern';
     originalFiles?: MailAttachmentSummary[];
     originalFileChoiceId?: string;
     originalCopiedIds?: string[];
@@ -140,8 +144,8 @@
     onRecipientEdit?: () => void;
     onAttachmentUncertain?: (draftId: string) => void;
     onAttachmentBusyChange?: (busy: boolean) => void;
-    onPrepareAttachments?: (input: ComposeInput) => Promise<ComposeInput>;
-    onMutateAttachment: (observed: ComposeInput, mutation: () => Promise<DraftAttachmentResponse>) => Promise<DraftAttachmentResponse>;
+    onPrepareAttachments?: (input: ComposeInput,lane:'legacy'|'modern') => Promise<ComposeInput>;
+    onMutateAttachment: (observed: ComposeInput, mutation: () => Promise<DraftAttachmentResponse>,intent?:WebReadyFileIntent) => Promise<DraftAttachmentResponse>;
     onSaveDraft: (input: ComposeInput) => void | Promise<void>;
     onSend: (input: ComposeInput) => void | Promise<void>;
     draftConflict?: Pick<MailMessage, 'id' | 'sentAt'> | null;
@@ -200,6 +204,7 @@
     state: 'queued' | 'uploading' | 'failed';
     error: string;
     cancel?: () => void;
+    typed?: boolean;
   }>>([]);
   let renameValues = $state<Record<string, string>>({});
   const readyAttachmentCount = $derived((input.attachments ?? []).filter((attachment) => !attachment.state || attachment.state === 'ready').length);
@@ -297,7 +302,7 @@
   );
   const attachmentBusy = $derived(activeAttachmentOperations > 0 || attachmentTasks.some((task) => task.state !== 'failed'));
   $effect(() => { onAttachmentBusyChange?.(attachmentBusy || forwardAttachmentImporting); });
-  const attachmentDisabled = $derived(authExpired || pending || locked || Boolean(draftConflict) || attachmentBusy);
+  const attachmentDisabled = $derived(authExpired || pending || locked || fileMode==='checking' || Boolean(draftConflict) || attachmentBusy);
   const closeDisabled = $derived(sending || forwardAttachmentImporting || attachmentBusy || (locked && !lockedCloseAllowed));
   const saveDisabled = $derived(authExpired || pending || locked || closeDisabled);
   const attachmentFailed = $derived(attachmentTasks.some((task) => task.state === 'failed'));
@@ -370,9 +375,9 @@
     attachmentTasks = attachmentTasks.map((task) => task.id === id ? { ...task, ...patch } : task);
   }
 
-  async function preparedAttachmentInput() {
+  async function preparedAttachmentInput(lane:'legacy'|'modern') {
     if (!onPrepareAttachments) throw new LocalizedError(t('compose.attachmentServiceUnavailable'));
-    const prepared = await onPrepareAttachments(inputWithRecipientDrafts);
+    const prepared = await onPrepareAttachments(inputWithRecipientDrafts,lane);
     // Keep edits made while the preparation request was in flight. Pending
     // recipient text stays in its input, rather than becoming a duplicate chip.
     input = mergePreparedComposeInput(input, prepared);
@@ -380,10 +385,28 @@
     return inputWithRecipientDrafts;
   }
 
+  let lastUploadUnresolved=false;
   async function startAttachmentUpload(id: string, file: File) {
-    if (draftConflict || attachmentUploadSessions.has(id) || cancellingAttachmentIds.includes(id)) return false;
-    if (!attachmentTasks.some((task) => task.id === id)) {
-      attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'queued', error: '' }];
+    lastUploadUnresolved=false;
+    if (draftConflict || locked || fileMode==='checking' || attachmentUploadSessions.has(id) || cancellingAttachmentIds.includes(id)) return false;
+    const lane=fileMode,typed=lane==='modern',existing=attachmentTasks.find(task=>task.id===id);
+    if(existing?.typed!==undefined&&existing.typed!==typed){
+      updateAttachmentTask(id,{state:'failed',error:t('compose.typedFileLaneChanged')});return false;
+    }
+    if (!existing) {
+      attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'queued', error: '',typed }];
+    }else updateAttachmentTask(id,{typed});
+    // The filename the user chose is the name that will be persisted.
+    // Reject path-like/noncanonical names; never silently rename a local
+    // modern file after consent.
+    if(typed&&!webReadyFileName(file.name)){
+      updateAttachmentTask(id,{state:'failed',error:t('compose.typedFileNameInvalid')});return false;
+    }
+    if(typed){
+      for(const field of ['to','cc','bcc'] as const)commitRecipient(field);
+      if(Object.values(recipientDraft).some(value=>value.trim())){
+        updateAttachmentTask(id,{state:'failed',error:t('compose.originalFileInvalidRecipients')});return false;
+      }
     }
     if (authExpired) {
       updateAttachmentTask(id, { state: 'failed', cancel: undefined, error: t('compose.authExpiredDraftPreserved') });
@@ -398,9 +421,9 @@
     activeAttachmentOperations += 1;
     updateAttachmentTask(id, { state: 'uploading', progress: 0, error: '' });
     try {
-      const prepared = await preparedAttachmentInput();
+      const prepared = await preparedAttachmentInput(lane);
       if (session.cancelled) return false;
-      if (!prepared.draftId) throw new LocalizedError(t('compose.draftUnavailable'));
+      if (!prepared.draftId||fileMode!==lane) throw new LocalizedError(t('compose.typedFileLaneChanged'));
       const result = await onMutateAttachment(prepared, async () => {
         if (session.cancelled) throw new LocalizedError(t('compose.cancelAttachmentRetry'));
         const operation = uploadDraftAttachment(
@@ -414,13 +437,22 @@
         session.cancel = operation.cancel;
         updateAttachmentTask(id, { cancel: operation.cancel });
         return operation.promise;
-      });
+      },{action:'add',file});
       if (session.cancelled) return false;
       applyAttachmentResult(result);
       attachmentTasks = attachmentTasks.filter((task) => task.id !== id);
       return true;
     } catch (error) {
       if (!session.cancelled) {
+        if(error instanceof TypedDraftLookupRequired){
+          lastUploadUnresolved=true;
+          if(error.createdHere&&error.proof.kind==='file-add'){
+            // A typed add was admitted. Its server-generated ID is unknown
+            // until GET confirms the result; never retain a Retry button or
+            // run a legacy cleanup for this local queue entry.
+            attachmentTasks=attachmentTasks.filter(task=>task.id!==id);return false;
+          }
+        }
         checkAttachmentOutcome(error);
         updateAttachmentTask(id, {
           state: 'failed',
@@ -472,7 +504,7 @@
         if (blob.size !== candidate.size) throw new LocalizedError(t('compose.forwardAttachmentSizeMismatch', { filename: candidate.filename }));
         const file = new File([blob], candidate.filename, { type: candidate.contentType || blob.type || 'application/octet-stream' });
         const id = crypto.randomUUID();
-        attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'queued', error: '' }];
+        attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'queued', error: '',typed:fileMode==='modern' }];
         if (!(await startAttachmentUpload(id, file))) {
           throw new LocalizedError(t('compose.forwardAttachmentUploadFailed', { filename: candidate.filename }));
         }
@@ -489,11 +521,11 @@
   }
 
   async function addFiles(files: File[]) {
-    if (draftConflict || pending || attachmentBusy) return;
+    if (draftConflict || pending || locked || attachmentBusy || fileMode==='checking') return;
     if (authExpired) {
       for (const file of files) {
         const id = crypto.randomUUID();
-        attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'failed', error: t('compose.authExpiredDraftPreserved') }];
+        attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'failed', error: t('compose.authExpiredDraftPreserved'),typed:fileMode==='modern' }];
       }
       if (fileInput) fileInput.value = '';
       return;
@@ -506,20 +538,28 @@
     for (const file of files) {
       if (existing + queued + acceptedCount >= 10 || file.size > 8 * 1024 * 1024 || currentBytes + acceptedBytes + file.size > 12 * 1024 * 1024) {
         const id = crypto.randomUUID();
-        attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'failed', error: t('compose.attachmentLimit') }];
+        attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'failed', error: t('compose.attachmentLimit'),typed:fileMode==='modern' }];
         continue;
       }
       acceptedBytes += file.size;
       acceptedCount += 1;
       const id = crypto.randomUUID();
-      attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'queued', error: '' }];
-      if (!await startAttachmentUpload(id, file) && draftConflict) break;
+      attachmentTasks = [...attachmentTasks, { id, file, progress: 0, state: 'queued', error: '',typed:fileMode==='modern' }];
+      if (!await startAttachmentUpload(id, file) && (draftConflict||locked||lastUploadUnresolved)) break;
     }
     if (fileInput) fileInput.value = '';
   }
 
   async function cancelAttachmentTask(task: (typeof attachmentTasks)[number]) {
     if (draftConflict || authExpired || cancellingAttachmentIds.includes(task.id)) return;
+    if(task.typed){
+      // Only an unadmitted, local queue item may be discarded. The in-flight
+      // typed binary request has one durable operation proof; no abort/delete
+      // compensation is offered.
+      if(attachmentUploadSessions.has(task.id))return;
+      attachmentTasks=attachmentTasks.filter(candidate=>candidate.id!==task.id);return;
+    }
+    if(fileMode!=='legacy')return;
     cancellingAttachmentIds = [...cancellingAttachmentIds, task.id];
     activeAttachmentOperations += 1;
     const session = attachmentUploadSessions.get(task.id);
@@ -551,7 +591,7 @@
   }
 
   function choosePersistedRetry(attachmentId: string) {
-    if (authExpired) return;
+    if (authExpired||fileMode!=='legacy') return;
     retryAttachmentId = attachmentId;
     retryFileInput?.click();
   }
@@ -568,7 +608,7 @@
     activeAttachmentOperations += 1;
     try {
       const observed = $state.snapshot(input);
-      applyAttachmentResult(await onMutateAttachment(observed, () => deleteDraftAttachment(observed.draftId!, attachmentId, observed.attachmentRevision ?? 0, observed)));
+      applyAttachmentResult(await onMutateAttachment(observed, () => deleteDraftAttachment(observed.draftId!, attachmentId, observed.attachmentRevision ?? 0, observed),{action:'remove',attachmentId}));
     } catch (error) {
       checkAttachmentOutcome(error);
       attachmentMutationError = displayError(error, t('compose.deleteAttachmentFailed'));
@@ -580,10 +620,11 @@
   async function renameAttachment(attachmentId: string) {
     if (attachmentDisabled || !input.draftId) return;
     activeAttachmentOperations += 1;
-    const filename = renameValues[attachmentId]?.trim() ?? '';
+    const filename = fileMode==='modern'?(renameValues[attachmentId]??''):(renameValues[attachmentId]?.trim()??'');
     try {
+      if(fileMode==='modern'&&!webReadyFileName(filename))throw new LocalizedError(t('compose.typedFileNameInvalid'));
       const observed = $state.snapshot(input);
-      applyAttachmentResult(await onMutateAttachment(observed, () => renameDraftAttachment(observed.draftId!, attachmentId, filename, observed.attachmentRevision ?? 0, observed)));
+      applyAttachmentResult(await onMutateAttachment(observed, () => renameDraftAttachment(observed.draftId!, attachmentId, filename, observed.attachmentRevision ?? 0, observed),{action:'rename',attachmentId,filename}));
     } catch (error) {
       checkAttachmentOutcome(error);
       attachmentMutationError = displayError(error, t('compose.renameAttachmentFailed'));
@@ -969,6 +1010,9 @@
       {#if attachmentMutationError}
         <p class="rounded-[var(--radius-md)] border border-[var(--fm-danger)]/35 bg-[var(--fm-danger-soft)] px-3 py-2 text-xs text-[var(--fm-danger)]" role="alert">{attachmentMutationError}</p>
       {/if}
+      {#if fileMode==='modern'}
+        <p class="text-xs text-[var(--fm-text-muted)]">{t('compose.typedFileSaveInfo')}</p>
+      {/if}
       {#if mode === 'forward' && originalFiles.length}
         <section class="grid gap-2 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2" aria-label={t('compose.originalFiles')}>
           <h3 class="text-sm font-medium text-[var(--fm-text)]">{t('compose.originalFiles')}</h3>
@@ -1018,9 +1062,9 @@
               <span class="compose-attachment-size shrink-0 text-[11px] text-[var(--fm-text-muted)]">{formatAttachmentSize(attachment.size)}</span>
               {#if attachment.state && attachment.state !== 'ready'}<span class="compose-attachment-state text-[11px] text-[var(--fm-danger)]">{attachment.state === 'failed' ? t('compose.uploadFailed') : t('compose.uploadIncomplete')}</span>{/if}
               <div class="compose-attachment-actions ml-auto flex items-center gap-1">
-                {#if attachment.id && attachment.state === 'failed'}<IconButton ariaLabel={t('compose.retryUpload', { filename: attachment.filename })} title={t('compose.retryUpload', { filename: attachment.filename })} size="sm" class="compose-attachment-retry" disabled={attachmentDisabled} onclick={() => choosePersistedRetry(attachment.id!)}><RefreshCw class="size-4" aria-hidden="true" /></IconButton>{/if}
+                {#if attachment.id && attachment.state === 'failed'&&fileMode==='legacy'}<IconButton ariaLabel={t('compose.retryUpload', { filename: attachment.filename })} title={t('compose.retryUpload', { filename: attachment.filename })} size="sm" class="compose-attachment-retry" disabled={attachmentDisabled} onclick={() => choosePersistedRetry(attachment.id!)}><RefreshCw class="size-4" aria-hidden="true" /></IconButton>{/if}
                 {#if attachment.id && (!attachment.state || attachment.state === 'ready')}<button class="fm-touch-target min-h-8 rounded px-2 text-xs text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled} onclick={() => void renameAttachment(attachment.id!)}>{t('compose.rename')}</button>{/if}
-                {#if attachment.id}<IconButton ariaLabel={t('compose.deleteAttachment', { filename: attachment.filename })} title={t('compose.deleteAttachment', { filename: attachment.filename })} size="sm" class="compose-attachment-delete" disabled={attachmentDisabled} onclick={() => void removeAttachment(attachment.id!)}><Trash2 class="size-4" aria-hidden="true" /></IconButton>{/if}
+                {#if attachment.id}<IconButton ariaLabel={t('compose.deleteAttachment', { filename: attachment.filename })} title={t('compose.deleteAttachment', { filename: attachment.filename })} size="sm" class="compose-attachment-delete" disabled={attachmentDisabled||fileMode==='modern'&&attachment.state!==undefined&&attachment.state!=='ready'} onclick={() => void removeAttachment(attachment.id!)}><Trash2 class="size-4" aria-hidden="true" /></IconButton>{/if}
               </div>
             </li>
           {/each}
@@ -1030,8 +1074,8 @@
         <ul class="grid gap-2" aria-label={t('compose.uploadStatus')}>
           {#each attachmentTasks as task (task.id)}
             <li class="grid gap-1 rounded-[var(--radius-md)] border border-[var(--fm-border)] px-3 py-2 text-xs">
-                <div class="flex min-w-0 items-center gap-2"><span class="min-w-0 flex-1 truncate" title={task.file.name}>{task.file.name}</span><span class="shrink-0">{task.state === 'failed' ? t('compose.failed') : `${task.progress}%`}</span>{#if task.state === 'failed'}<button class="fm-touch-target grid size-8 place-items-center rounded text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled} aria-label={t('compose.retryUpload', { filename: task.file.name })} onclick={() => void startAttachmentUpload(task.id, task.file)}><RefreshCw class="size-4" aria-hidden="true" /></button>{/if}<button class="fm-touch-target grid size-8 place-items-center rounded text-[var(--fm-danger)] hover:bg-[var(--fm-danger-soft)]" type="button" disabled={authExpired || Boolean(draftConflict) || cancellingAttachmentIds.includes(task.id)} aria-label={t('compose.cancelUpload', { filename: task.file.name })} onclick={() => void cancelAttachmentTask(task)}><X class="size-4" aria-hidden="true" /></button></div>
-              {#if task.state === 'failed'}<p class="text-[var(--fm-danger)]" role="alert">{task.error}</p>{:else}<progress class="h-1.5 w-full" max="100" value={task.progress}>{task.progress}%</progress>{/if}
+                <div class="flex min-w-0 items-center gap-2"><span class="min-w-0 flex-1 truncate" title={task.file.name}>{task.file.name}</span><span class="shrink-0">{task.state === 'failed' ? t('compose.failed') : task.typed?t('compose.typedFileWorking'):`${task.progress}%`}</span>{#if task.state === 'failed'&&(!task.typed||webReadyFileName(task.file.name))}<button class="fm-touch-target grid size-8 place-items-center rounded text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled} aria-label={t('compose.retryUpload', { filename: task.file.name })} onclick={() => void startAttachmentUpload(task.id, task.file)}><RefreshCw class="size-4" aria-hidden="true" /></button>{/if}<button class="fm-touch-target grid size-8 place-items-center rounded text-[var(--fm-danger)] hover:bg-[var(--fm-danger-soft)]" type="button" disabled={authExpired || Boolean(draftConflict) || cancellingAttachmentIds.includes(task.id)||!!task.typed&&task.state==='uploading'} aria-label={t('compose.cancelUpload', { filename: task.file.name })} onclick={() => void cancelAttachmentTask(task)}><X class="size-4" aria-hidden="true" /></button></div>
+              {#if task.state === 'failed'}<p class="text-[var(--fm-danger)]" role="alert">{task.error}</p>{:else if task.typed}<progress class="h-1.5 w-full" max="100" aria-label={t('compose.typedFileWorking')}></progress>{:else}<progress class="h-1.5 w-full" max="100" value={task.progress}>{task.progress}%</progress>{/if}
             </li>
           {/each}
         </ul>
