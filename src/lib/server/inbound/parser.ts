@@ -99,6 +99,12 @@ const safeTechnicalHeaderNames = new Set([
   'message-id', 'mime-version', 'precedence', 'received-spf', 'references', 'reply-to',
   'return-path', 'to', 'cc', 'x-forwarded-to', 'x-original-to'
 ]);
+// Historical verification may recognize exactly the ingest writer's
+// legacy technical records, never unknown or object-shaped proof markers.
+export function isLegacyTechnicalHeaderName(name: string) {
+  return safeTechnicalHeaderNames.has(name) || name===VERIFIED_UNSUBSCRIBE_HEADER;
+}
+
 const authenticationMethods = new Set(['spf', 'dkim', 'dmarc']);
 const authenticationValues = new Set(['pass', 'fail', 'softfail', 'neutral', 'none', 'temperror', 'permerror', 'policy']);
 

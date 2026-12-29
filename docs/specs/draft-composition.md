@@ -23,6 +23,19 @@ no copied roles, no file bytes and no new delivery entry point. Validate source,
 identity, visible headers, thread, revision, mode and reviewed digest again at
 the save boundary. Confirm once; unknown results permit receipt lookup only.
 
+B9-1B adds an independent historical eligibility/preview route for genuinely
+unmarked Inbox sources. Check canonical unique raw path and completed ingest
+claim with no R2 read during eligibility. Only explicit preview and save
+stream the entire native-checksum-pinned original within 25 MiB, retaining
+only its bounded top-level header for the same strict authority scanner and
+header-only MIME decode. Never repair or mark read. Pin the exact current
+row, storage version/hash and claim in an opaque proof; re-stream at save,
+use a distinct historical digest domain/frame, and compare the original
+source and claim in both guarded writes. Unknown or malformed marker is not
+absence. Unprovable history requires manual compose; no sender fallback,
+no real provider, no migration or changed legacy digest. Local raw-R2 fixtures
+are synthetic; historical account coverage and release acceptance are separate.
+
 Remaining acceptance requires separately reviewed native UI/contract integration,
 explicit new/Reply/Forward draft editing and file operations with current typed
 identity and CAS/receipt evidence; explicit source → draft file transfer using
