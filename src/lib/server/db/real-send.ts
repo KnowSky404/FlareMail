@@ -18,7 +18,7 @@ type Sent=ReturnType<typeof serializeMessageForInsert>;
 // Keep this predicate identical at capability check and inside every write
 // boundary; dropping an essential trigger or changing schema cannot race a
 // previously observed capability into authorizing a new claim or handoff.
-const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=53)
+export const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (53,54))
   AND (SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
     ('workspace_real_send_intents','workspace_send_clock','workspace_confirmed_sends',
     'workspace_composition_operations','workspace_draft_generations','workspace_real_send_results'))=6
@@ -35,6 +35,10 @@ const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_n
     'real_send_result_insert','real_send_result_update','real_send_result_delete','real_send_result_project',
     'real_send_legacy_receipt_insert','real_send_legacy_receipt_update','real_send_legacy_receipt_delete'))=39
   AND EXISTS(SELECT 1 FROM workspace_send_clock WHERE singleton=1)`;
+const submissionStorage=`${realStorage} AND EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=53)`;
+export async function hasRealSubmissionStorage(db:D1Database) {
+  return !!await db.prepare(`SELECT 1 WHERE ${submissionStorage}`).first();
+}
 export async function hasStagedRealSendStorage(db:D1Database) {
   // This is NOT normal runtime capability support.
   return !!await db.prepare(`SELECT 1 WHERE ${realStorage}`).first();
@@ -70,7 +74,7 @@ function guard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,phase:'rese
   // Correlate all absence/ownership predicates to just two bound coordinates.
   // D1 limits every statement (including individual batch statements) to 100
   // bound parameters; no exact source/identity/intent check is discarded.
-  return {sql:`${realStorage} AND ${source.sql} AND EXISTS (SELECT 1 FROM (${stagedRealIdentitySql}) WHERE pin COLLATE BINARY=?)
+  return {sql:`${submissionStorage} AND ${source.sql} AND EXISTS (SELECT 1 FROM (${stagedRealIdentitySql}) WHERE pin COLLATE BINARY=?)
     AND ${intentGuard}
     AND EXISTS(SELECT 1 FROM (SELECT ? AS draftId,? AS owner) p
       WHERE NOT EXISTS(SELECT 1 FROM workspace_confirmed_sends WHERE draft_id=p.draftId)
@@ -146,7 +150,7 @@ function sentGuard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,s:Sent,
   const files=JSON.parse(r.files).map((f:Record<string,unknown>)=>
     [f.id,f.filename,f.mime,f.size,f.sha256,f.key,f.created,intent.claimedAt]);
   const o=stage?.object;
-  return {sql:`${realStorage} AND EXISTS(SELECT 1 FROM workspace_messages m
+  return {sql:`${submissionStorage} AND EXISTS(SELECT 1 FROM workspace_messages m
     JOIN workspace_delivery_statuses d ON d.message_id=m.id AND d.user_id=m.user_id
     WHERE m.id=? AND m.user_id=? AND d.status='submitting' AND d.attempts=1 AND d.provider='resend'
       AND d.provider_message_id IS NULL AND d.submitted_at IS NULL AND d.sent_at IS NULL AND d.delivered_at IS NULL

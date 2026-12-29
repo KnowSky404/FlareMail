@@ -175,6 +175,16 @@ describe('/api/readiness', () => {
     }
   });
 
+  test('schema 54 requires all immutable delivery evidence storage without enabling any new send',async()=>{
+    for(const missing of ['DROP TRIGGER real_delivery_evidence_insert','DROP TRIGGER real_delivery_evidence_update','DROP TRIGGER real_delivery_evidence_delete','DROP TABLE workspace_real_send_delivery_evidence']){
+      using database=new Database(':memory:');
+      applyMigrations(database,'0054_real_send_delivery_evidence.sql');
+      expect((await health(database)).status).toBe(200);
+      database.exec(missing);
+      expect((await health(database)).status).toBe(503);
+    }
+  });
+
   test('requires durable send claims and identity generation on 51', async () => {
     for (const part of ['TABLE workspace_confirmed_sends','TABLE workspace_send_clock','TRIGGER confirmed_addresses_update']) {
       using database = new Database(':memory:');

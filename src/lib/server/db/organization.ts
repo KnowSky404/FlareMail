@@ -34,7 +34,7 @@ const actorSql = (stagedReal = false) => `WITH actor AS (
   JOIN workspace_sessions s ON s.user_id=u.id JOIN workspace_organization_clock c ON c.singleton=1
   WHERE o.singleton=1 AND u.id=? AND s.id=? AND s.token_hash=? AND s.auth_method=? AND s.principal_id IS ?
     AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')
-    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53':'47,48,49,50,51,52,53'})))`;
+    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53,54':'47,48,49,50,51,52,53,54'})))`;
 export const actor = actorSql();
 // Real-send uses the strict schema-53-only actor; ordinary safe operations
 // retain their explicit historical allowlist plus 53.
@@ -68,7 +68,7 @@ function itemSql(t: CollectionTarget) {
 
 
 export async function hasFilingStorage(db: D1Database) {
-  const found = await db.prepare(`SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (52,53)
+  const found = await db.prepare(`SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (52,53,54)
     AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_filing_clock')
     AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN (
       'filing_message_insert','filing_message_update','filing_message_delete',
@@ -108,7 +108,7 @@ function filingSql(t: CollectionTarget) {
     FROM original JOIN ${table} m ON m.id=${inbound?'substr(original.id,7)':'original.id'}
     JOIN workspace_filing_clock f ON f.singleton=1 JOIN workspace_send_clock c ON c.singleton=1
     ${draft?'JOIN workspace_draft_generations g ON g.draft_id=m.id':''}
-    WHERE EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (52,53))
+    WHERE EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (52,53,54))
       AND NOT EXISTS (SELECT 1 FROM workspace_attachments WHERE relation_type='${t.entityKind}' AND message_id=m.id
         AND (user_id<>m.${inbound?'owner_user_id':'user_id'} OR state IN ('uploading','failed')
           OR (state='ready' AND delete_after IS NOT NULL))) ${idle})

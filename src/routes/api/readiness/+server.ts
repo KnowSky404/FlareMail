@@ -1,4 +1,5 @@
 import { hasStagedRealSendStorage } from '$lib/server/db/real-send';
+import { hasRealDeliveryEvidenceStorage } from '$lib/server/db/real-send-delivery';
 import { hasSendStorage } from '$lib/server/db/confirmed-send';
 import { hasFileStorage } from '$lib/server/db/draft-files';
 import { hasCreateStorage } from '$lib/server/db/draft-create';
@@ -72,7 +73,8 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   if (version.schema_version >= 50 && !await hasFileStorage(db)) return false;
   if ((version.schema_version === 51 || version.schema_version === 52) && !await hasSendStorage(db)) return false;
   if (version.schema_version >= 52 && !await hasFilingStorage(db)) return false;
-  if (version.schema_version === 53 && !await hasStagedRealSendStorage(db)) return false;
+  if (version.schema_version >= 53 && !await hasStagedRealSendStorage(db)) return false;
+  if (version.schema_version === 54 && !await hasRealDeliveryEvidenceStorage(db)) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 

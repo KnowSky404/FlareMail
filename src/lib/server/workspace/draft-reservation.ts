@@ -7,7 +7,7 @@ import { ApiError } from '$lib/server/http/api';
 export async function requireUnreservedDraft(db:D1Database,owner:string,draftId:string) {
   const version=await db.prepare("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'")
     .first<{schema_version:number}>();
-  if(version?.schema_version!==53)return;
+  if(version?.schema_version!==53&&version?.schema_version!==54)return;
   if(await db.prepare('SELECT 1 FROM workspace_real_send_intents WHERE owner_user_id=? AND draft_id=?')
     .bind(owner,draftId).first()){
     throw new ApiError(409,'REAL_DRAFT_RESERVED','该草稿已存在发送操作，只能查询原操作结果。',undefined,undefined,false);

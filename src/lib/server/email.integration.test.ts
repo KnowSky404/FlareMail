@@ -161,7 +161,7 @@ const message = (bytes = fixtureBytes(), to = 'owner@example.test', declaredSize
   return { value, rejected: () => rejected };
 };
 
-const environment = (failBatch = false, actualSchema?:43|53) => {
+const environment = (failBatch = false, actualSchema?:43|53|54) => {
   const database = new Database(':memory:');
   if(actualSchema){
     const dir=new URL('../../../migrations/',import.meta.url);
@@ -303,7 +303,7 @@ describe('single Worker PRE inbound', () => {
     expect(preview.database.query('SELECT message_id FROM mail_ai_jobs').all()).toEqual([]);
   });
 
-  test.each([43,53] as const)('new inbound writer retains shared PRE routing on actual migrated schema %i without production writes',async(schema)=>{
+  test.each([43,53,54] as const)('new inbound writer retains shared PRE routing on actual migrated schema %i without production writes',async(schema)=>{
     const production=notificationEnvironment(),preview=environment(false,schema);
     addManagedAddress(preview.database,'address-pre','pre@example.test');
     const env={...production.env,PRE_INBOUND_SETTINGS:{recipient:'pre@example.test',enabled:true},
@@ -322,8 +322,9 @@ describe('single Worker PRE inbound', () => {
     expect(preview.database.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:schema});
     const raw=[...preview.BUCKET.objects.entries()].filter(([k])=>k.endsWith('/message.eml'));
     expect(raw.map(([,bytes])=>bytes)).toEqual([fixtureBytes()]);
-    if(schema===53)expect(preview.database.query('SELECT count(*) n FROM workspace_real_send_intents').get()).toEqual({n:0});
+    if(schema>=53)expect(preview.database.query('SELECT count(*) n FROM workspace_real_send_intents').get()).toEqual({n:0});
     else expect(preview.database.query("SELECT 1 FROM sqlite_master WHERE name='workspace_real_send_intents'").get()).toBeNull();
+    if(schema===54)expect(preview.database.query('SELECT count(*) n FROM workspace_real_send_delivery_evidence').get()).toEqual({n:0});
   });
 
   test('retains the local test marker while ignoring injected secret bindings', async () => {

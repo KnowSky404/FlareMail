@@ -9,8 +9,9 @@ not a delivery claim. See [durable intent and observation](real-send-v2.md).
 
 ## Runtime policy
 
-The authenticated, current singleton Owner session and exact schema-53
-storage/trigger/clock gate must pass for every call. Capability, preflight
+The authenticated, current singleton Owner session and exact real storage/trigger/clock gate must pass for every call.
+New claims and handoffs remain schema-53-only in this transitional source batch; schema 54 is receipt lookup only until the signed webhook gate is complete.
+Capability, preflight
 and confirmation additionally require all of the following **server-side**:
 
 - `REAL_V2_ENABLED` exactly `true`; `REAL_V2_PROVIDER` exactly `resend`;
@@ -24,7 +25,7 @@ and confirmation additionally require all of the following **server-side**:
 - Legacy `OUTBOUND_PROVIDER` must be absent/unconfigured; no legacy
   configurable base URL. Fake flags, auto-reply and automatic inbound mail
   notifications must be absent or exactly false. The legacy direct send and
-  retry entrypoints on schema 53 must remain unavailable; existing <=52
+  retry entrypoints on schemas 53 and 54 must remain unavailable; existing <=52
   behavior is outside this real-v2 contract. Real-only Web send parity and
   signed webhook readiness are required before changing incumbent production.
 - All mutations require same-origin `Origin`; no `Idempotency-Key`, query,
