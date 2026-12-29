@@ -131,13 +131,13 @@ export function canonicalCoordinates(row: CollectionRow) {
   return { key: row.objectKey,size: row.objectSize,sha: row.objectDigest };
 }
 
-export async function plainText(env: CloudflareEnv, row: CollectionRow) {
+export async function plainText(env: CloudflareEnv, row: CollectionRow,inspect?: (object:R2Object)=>void) {
   let body = row.selectedBody;
   let hasHtml = Boolean(row.hasHtml);
   const object = canonicalCoordinates(row);
   if (object) {
     if (!env.BUCKET) throw new ApiError(503, 'BODY_STORAGE_UNAVAILABLE', '正文存储服务暂不可用。');
-    const canonical = await readBodyObject(env.BUCKET, object.key, object.size, object.sha).catch(stale);
+    const canonical = await readBodyObject(env.BUCKET, object.key, object.size, object.sha,inspect).catch(stale);
     if (utf8ByteLength(canonical.textBody) !== row.textBytes || utf8ByteLength(canonical.htmlBody) !== row.htmlBytes) stale();
     body = canonical.textBody;
     hasHtml = canonical.htmlBody.length > 0;

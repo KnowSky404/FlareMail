@@ -93,11 +93,21 @@ export async function putBodyObject(bucket: R2Bucket, object: PreparedBodyObject
   });
 }
 
-export async function readBodyObject(bucket: R2Bucket, key: string, expectedSize: number, expectedSha256: string): Promise<CanonicalBody> {
+export async function readBodyObject(bucket: R2Bucket, key: string, expectedSize: number, expectedSha256: string,
+  inspect?: (object:R2Object)=>void): Promise<CanonicalBody> {
   const object = await bucket.get(key);
   if (!object) throw new Error('BODY_OBJECT_NOT_FOUND');
+  // Only explicitly stricter callers supply an object provenance check.
+  // Cancel the unread response on any failed metadata check.
+  if(inspect){
+    try{inspect(object);}catch(error){
+      if(object.body&&!object.body.locked)await object.body.cancel().catch(()=>{});
+      throw error;
+    }
+  }
   if (object.size !== expectedSize || object.size > BODY_LIMITS.canonicalBytes) throw new Error('BODY_OBJECT_INTEGRITY');
   const bytes = new Uint8Array(await object.arrayBuffer());
+  if(inspect&&bytes.byteLength!==expectedSize)throw new Error('BODY_OBJECT_INTEGRITY');
   const digest = hex(await crypto.subtle.digest('SHA-256', bytes));
   if (digest !== expectedSha256) throw new Error('BODY_OBJECT_INTEGRITY');
   let parsed: unknown;

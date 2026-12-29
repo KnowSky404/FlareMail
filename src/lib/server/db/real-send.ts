@@ -23,13 +23,14 @@ const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_n
     'workspace_composition_operations','workspace_draft_generations'))=5
   AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
     ('real_send_no_recreate','real_send_no_rename_to_consumed','real_send_no_replace','real_send_no_delete',
-    'real_send_one_handoff','real_send_single_attempt','real_send_attempt_identity','real_send_single_status',
+    'real_send_one_handoff','real_send_single_attempt','real_send_attempt_identity','real_send_single_attempt_delete',
+    'real_send_single_status_insert','real_send_single_status','real_send_single_status_delete',
     'real_send_reserved_draft_update','real_send_reserved_draft_delete','real_send_reserved_file_insert','real_send_reserved_file_update',
-    'real_send_reserved_file_delete','real_send_reserved_body_update','real_send_reserved_body_delete',
+    'real_send_reserved_file_delete','real_send_reserved_body_insert','real_send_reserved_body_update','real_send_reserved_body_delete',
     'confirmed_no_recreate','confirmed_addresses_insert','confirmed_addresses_update','confirmed_addresses_delete',
     'confirmed_domains_insert','confirmed_domains_update','confirmed_domains_delete',
     'composition_draft_insert','composition_draft_update','composition_draft_delete',
-    'composition_attachment_insert','composition_attachment_update','composition_attachment_delete'))=28
+    'composition_attachment_insert','composition_attachment_update','composition_attachment_delete'))=32
   AND EXISTS(SELECT 1 FROM workspace_send_clock WHERE singleton=1)`;
 export async function hasStagedRealSendStorage(db:D1Database) {
   // This is NOT normal runtime capability support.

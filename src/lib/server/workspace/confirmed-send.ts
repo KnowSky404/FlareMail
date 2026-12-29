@@ -17,7 +17,7 @@ import { FakeOutboundGateway, OutboundGatewayError, validateInput,
 import { consumeOutboundSend } from '$lib/server/outbound/rate-limit';
 import { readVerified } from './attachment-export';
 import { plainText } from './collection-detail';
-import { checkCompositionBody, compositionScope, loadComposition, parseComposition, uploadCompositionBody } from './composition';
+import { checkCompositionBody, compositionScope, loadComposition, parseComposition, uploadCompositionBody,verifyStagedRealFileObject,verifyStagedRealBodyObject } from './composition';
 import { addresses, conflict, decode, digest, identities, invalid, validRecipients } from './composition-fields';
 import { gatewayInput, startAttemptStatements, statusPayload, threadKey } from './outbound';
 import { createSentMessage, serializeMessageForInsert, serializeOutboundEventInsert, type WorkspaceContext } from './shared';
@@ -118,7 +118,8 @@ export async function freezeConfirmedDraft(env: CloudflareEnv,a: Sender,c: Freez
   if (!to.length || to[0].email!==r.recipient || serializeAddressList(cc)!==r.cc
     || JSON.stringify(bcc)!==JSON.stringify(c.bcc) || (stagedReal && (JSON.stringify(to)!==JSON.stringify(c.to) || JSON.stringify(cc)!==JSON.stringify(c.cc))) || replyTo.length>1
     || replyTo.some(v => !options.some(o => o.canReceive && o.email===v.email && o.name===v.name))) conflict();
-  const body = await plainText(env,r);
+  const body = await plainText(env,r,stagedReal && r.bodyId ?
+    o=>verifyStagedRealBodyObject(o,r.objectKey!,r.objectSize!,r.objectDigest!,observed[0]):undefined);
   // No caller-supplied Message-ID. Accept only canonical, lossless reply chains.
   if (r.parent!==null || !r.subject.trim() || !body.trim() || /[\0\p{Cs}]/u.test(body) || /[\p{Cc}\p{Cs}]/u.test(r.subject)
     || (r.refs!==null && !r.inReplyTo) || [r.inReplyTo,r.refs].some(v => v!==null &&
@@ -142,8 +143,12 @@ export async function freezeConfirmedDraft(env: CloudflareEnv,a: Sender,c: Freez
   for (const [index,f] of files.entries()) {
     if (!env.BUCKET || f.mime.length>127 || /[\p{Zl}\p{Zp}]/u.test(f.filename)) conflict();
     const o = await env.BUCKET.get(f.key).catch(conflict);
-    if (!o || o.key!==f.key || o.size!==f.size || o.version!==observed[index+(r.bodyId?1:0)]) {
-      await o?.body.cancel().catch(() => {});
+    const expectedVersion=observed[index+(r.bodyId?1:0)];
+    try {
+      if (!o || o.key!==f.key || o.size!==f.size || o.version!==expectedVersion) conflict();
+      if(stagedReal)verifyStagedRealFileObject(o,f,expectedVersion);
+    } catch {
+      if(o?.body&&!o.body.locked)await o.body.cancel().catch(()=>{});
       conflict();
     }
     providerFiles.push({ filename: f.filename,contentType: f.mime,disposition: 'attachment',

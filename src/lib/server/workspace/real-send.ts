@@ -118,6 +118,7 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
       sourceRevision:c.revision,identityRevision:preview.identityRevision,objectPinsSha256:preview.objectPinsSha256,executorSha256:sha(crypto.randomUUID()+crypto.randomUUID()),claimedAt:new Date().toISOString()};
     // The exact same immutable intent is reserved once before any claim
     // attempt. If acknowledgement is lost, do not move or consume the draft.
+    await source.recheckObjects();
     reserving=true;
     const reservation=await reserveRealIntent(env.DB,a,source.row,identity.pin,intent);
     if(!reservation.success)unknown();
@@ -132,9 +133,9 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
     if(stage){
       const reserved=await reserveRealSentBody(env.DB,a,source.row,identity.pin,intent,stage);
       if(!reserved.success||reserved.meta?.changes!==1) conflict();
-      version=await uploadCompositionBody(env,stage.object,message.body).catch(conflict);
+      version=await uploadCompositionBody(env,stage.object,message.body,true).catch(conflict);
     }
-    const checkObjects=async()=>{await source.recheckObjects();if(stage)await checkCompositionBody(env,stage.object,version);};
+    const checkObjects=async()=>{await source.recheckObjects();if(stage)await checkCompositionBody(env,stage.object,version,true);};
     await checkObjects();
     await requireStorage(env);
     const projection=projectBody(message.body);

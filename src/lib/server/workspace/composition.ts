@@ -80,12 +80,37 @@ export async function compositionHead(env: CloudflareEnv,key: string,size: numbe
   return o;
 }
 
-async function versions(env: CloudflareEnv,row: CompositionRow,files: File[]) {
+// Stage-real-only metadata proof, used for both HEAD metadata and the
+// actual GET response whose bytes are verified. Do not let a normal HEAD
+// excuse contradictory native checksum/identity/encoding on GET.
+function stagedRealObject(o:R2Object,key:string,size:number,sum:string,mime:string,version?:string) {
+  const native=o.checksums?.sha256;
+  if(o.key!==key || o.size!==size || !native || native.byteLength!==32 ||
+    Buffer.from(native).toString('hex')!==sum || typeof o.version!=='string' ||
+    !/^[\x21-\x7e]{1,256}$/u.test(o.version) || o.version.trim()!==o.version || (version!==undefined&&o.version!==version) ||
+    o.httpMetadata?.contentType!==mime || o.httpMetadata.contentEncoding!==undefined) conflict();
+}
+export function verifyStagedRealFileObject(o:R2Object,file:File,version?:string) {
+  stagedRealObject(o,file.key,file.size,file.sha256,file.mime,version);
+  const meta=o.customMetadata;
+  if(!meta || Object.keys(meta).length!==2 || meta.attachmentId!==file.id || meta.lifecycle!=='draft') conflict();
+}
+export function verifyStagedRealBodyObject(o:R2Object,key:string,size:number,sum:string,version?:string) {
+  stagedRealObject(o,key,size,sum,'application/json; charset=utf-8',version);
+  // Modern conditional composition uploads have no custom metadata: the
+  // canonical body key, DB SHA and exact native SHA/version bind the object.
+  // Legacy objects lacking that proof are not a real-send source.
+  if(Object.keys(o.customMetadata??{}).length) conflict();
+}
+
+async function versions(env: CloudflareEnv,row: CompositionRow,files: File[],stagedReal=false) {
   const result: string[] = [];
   if (row.bodyId) {
     if (!row.objectKey || !row.objectSize || !digest(row.objectDigest) ||
       !cleanupKeyHasEntityScope(row.objectKey,row.entityId,row.bodyId)) conflict();
-    result.push((await compositionHead(env,row.objectKey,row.objectSize,row.objectDigest)).version);
+    const o=await compositionHead(env,row.objectKey,row.objectSize,row.objectDigest);
+    if(stagedReal)verifyStagedRealBodyObject(o,row.objectKey,row.objectSize,row.objectDigest);
+    result.push(o.version);
   }
   let total = 0;
   for (const f of files) {
@@ -94,6 +119,7 @@ async function versions(env: CloudflareEnv,row: CompositionRow,files: File[]) {
     const o = await compositionHead(env,f.key,f.size,f.sha256);
     if (!o.checksums?.sha256 || o.customMetadata?.attachmentId !== f.id ||
       o.customMetadata?.lifecycle !== 'draft' || o.httpMetadata?.contentType !== f.mime) conflict();
+    if(stagedReal)verifyStagedRealFileObject(o,f);
     result.push(o.version);
   }
   return result;
@@ -107,13 +133,13 @@ export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionT
   const files: File[] = JSON.parse(row.files);
   const draft = t.entityKind === 'draft';
   if (draft && (!Number.isSafeInteger(row.attachmentRevision) || !Number.isFinite(Date.parse(row.updatedAt)))) conflict();
-  const observed = draft ? await versions(env,row,files) : [];
+  const observed = draft ? await versions(env,row,files,stagedReal) : [];
   // Keep previous selection hashes byte-identical for rows without the new
   // marker. Proven rows bind the added projection and must be reselected.
   const revisionFields=Object.keys(row).filter(k=>k!=='replyAuthority' || (row.replyAuthority && row.replyAuthority!=='[]'));
   const revision = sha(JSON.stringify([revisionFields.sort().map(k => row[k as keyof CompositionRow]),observed]));
   const recheckObjects = async () => {
-    if (draft && JSON.stringify(await versions(env,row,files)) !== JSON.stringify(observed)) conflict();
+    if (draft && JSON.stringify(await versions(env,row,files,stagedReal)) !== JSON.stringify(observed)) conflict();
   };
   const recheck = async () => {
     await recheckObjects();
@@ -242,18 +268,22 @@ export async function lookupComposition(db: D1Database,a: Actor,q: URLSearchPara
   return receipt;
 }
 
-export async function uploadCompositionBody(env: CloudflareEnv,staged: PreparedBodyObject,text: string) {
+export async function uploadCompositionBody(env: CloudflareEnv,staged: PreparedBodyObject,text: string,stagedReal=false) {
   if (!env.BUCKET) unknown();
   const uploaded = await env.BUCKET.put(staged.key,staged.bytes,{ onlyIf: { etagDoesNotMatch: '*' },
     sha256: staged.sha256,httpMetadata: { contentType: 'application/json; charset=utf-8' } }).catch(unknown);
   if (!uploaded || uploaded.size !== staged.sizeBytes || !uploaded.version) unknown();
-  const verified = await readBodyObject(env.BUCKET,staged.key,staged.sizeBytes,staged.sha256).catch(conflict);
+  if(stagedReal)verifyStagedRealBodyObject(uploaded,staged.key,staged.sizeBytes,staged.sha256);
+  const verified = await readBodyObject(env.BUCKET,staged.key,staged.sizeBytes,staged.sha256,stagedReal?
+    o=>verifyStagedRealBodyObject(o,staged.key,staged.sizeBytes,staged.sha256,uploaded.version):undefined).catch(conflict);
   if (verified.textBody !== text || verified.htmlBody) conflict();
   return uploaded.version;
 }
 
-export async function checkCompositionBody(env: CloudflareEnv,staged: PreparedBodyObject,version: string | undefined) {
-  if ((await compositionHead(env,staged.key,staged.sizeBytes,staged.sha256)).version !== version) conflict();
+export async function checkCompositionBody(env: CloudflareEnv,staged: PreparedBodyObject,version: string | undefined,stagedReal=false) {
+  const o=await compositionHead(env,staged.key,staged.sizeBytes,staged.sha256);
+  if(o.version!==version)conflict();
+  if(stagedReal)verifyStagedRealBodyObject(o,staged.key,staged.sizeBytes,staged.sha256,version);
 }
 
 export async function patchComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {

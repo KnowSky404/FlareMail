@@ -23,7 +23,15 @@ acceptance require a separate reviewed integration.
   signature appended to the actual plain-text body, the final subject and
   canonical recipients, owned Reply-To, generated RFC Message-ID and
   complete unique reply chain terminating in the parent. Verify full
-  attachment bytes/digest, metadata and version; source revision binds
+  attachment bytes/digest, metadata and version. In staged-real mode both
+  initial HEAD and the actual GET response must supply exact native SHA-256,
+  immutable version/key/size, the exact draft attachment identity/lifecycle
+  metadata and MIME type, with no encoding; failed unread streams are
+  cancelled. Canonical body objects require the newer conditional upload's
+  exact native SHA and version, JSON MIME, empty custom metadata and no
+  encoding; older bodies without this evidence cannot qualify. Strict HEAD
+  metadata checks repeat immediately before reservation/claim and both sides
+  of handoff CAS. Normal/fake paths keep their existing checks. Source revision binds
   selected row and ordered object observations. No user-supplied sender,
   Message-ID, delivery state, raw provider credentials or arbitrary files.
 - The reviewed pure Resend adapter preparer (S4A) supplies a frozen closure
@@ -71,7 +79,13 @@ draft under another key. On an uncertain reservation acknowledgement, query
 only; no claim. A durable receipt returned from any lookup or duplicate
 request never recovers executor authority. The reserved but unconsumed draft,
 existing ready attachments and original active canonical body are immutable
-via schema-53 candidate triggers until the atomic claim succeeds. Future
+via schema-53 candidate triggers until the atomic claim succeeds.
+Guard implicit replacement conflicts across primary and unique keys on draft,
+attachment and body rows for both INSERT and UPDATE, independent of SQLite
+recursive-trigger settings. Unknown initial status/attempt rows likewise
+reject all replacement, deletion and mutation after their single exact
+submitting/attempt-1 inserts; future terminal status/receipt transitions and
+their specific allowed updates must enter through the separately reviewed S4C integration. Future
 user-driven abandon/reconcile/copy/edit recovery must prove no execution,
 be separately reviewed and never silently delete, unlock or re-send.
 
