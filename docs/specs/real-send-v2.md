@@ -229,3 +229,25 @@ receipt recovery and the unchanged <=52 legacy contract. No shared PRE or
 production migration, provider/webhook configuration, or hosted acceptance
 is authorized by this source change. Quiesce in-flight senders before any
 actual migration; do not infer completion from a marker alone.
+
+## Local Workerd runtime compatibility regression
+
+The D1 runtime enforces an expression-depth limit of 100 even when the
+number of SQL bind parameters is within budget. The staged source guard
+materializes the exact current selected projection and compares all 50
+NULL-safe fields in a balanced conjunction; the handoff guard groups
+all existing Sent/attempt/body/attachment predicates and materializes the
+identity projection. All bindings, exact comparisons, and atomic claim/handoff
+boundaries are retained. The adapter uses manual/no-follow redirects on the
+existing compatibility date, rejects every 3xx, and does not resubmit.
+
+After a fresh local Worker build, run
+`node scripts/e2e/real-send-d1-synthetic.mjs` on isolated localhost. It applies
+only synthetic schema53 migrations and seeds only reserved `.test` addresses.
+Every Worker outbound fetch is handled in-memory by a fixed fixture callback;
+no external request is forwarded and no real credentials are used. Verify
+inline accept, a large typed canonical R2 body with 10 attachments and unknown
+provider outcome, 307 without redirect follow, exact GET receipt/replay
+with no additional provider call, and one durable attempt per draft.
+This is local runtime evidence, not hosted migration, actual Resend,
+PRE, or delivery acceptance.

@@ -2208,7 +2208,7 @@ describe('draft composition v1', () => {
         requests.push({url:String(url),key:new Headers(init?.headers).get('idempotency-key'),
           digest:hash(new TextEncoder().encode(String(init?.body)))});
         expect(String(url)).toBe('https://api.resend.com/emails');expect(init?.method).toBe('POST');
-        expect(init?.redirect).toBe('error');expect(init?.credentials).toBe('omit');
+        expect(init?.redirect).toBe('manual');expect(init?.credentials).toBe('omit');
         expect(f.database.query('SELECT handoff_at FROM workspace_real_send_intents').get()).toEqual({handoff_at:expect.any(String)});
         return respond();
       },...options});

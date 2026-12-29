@@ -135,7 +135,7 @@ async function fixture(file=true,body='Original route body',viaRegistry=false) {
   const requests:{digest:string;key:string|null}[]=[];
   let responder:()=>Promise<Response>|Response=()=>response();
   const fetch:OutboundFetch=async(url,init)=>{
-    expect(String(url)).toBe('https://api.resend.com/emails');expect(init?.method).toBe('POST');expect(init?.redirect).toBe('error');
+    expect(String(url)).toBe('https://api.resend.com/emails');expect(init?.method).toBe('POST');expect(init?.redirect).toBe('manual');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer '+key);
     expect(database.query('SELECT handoff_at FROM workspace_real_send_intents').get()).toEqual({handoff_at:expect.any(String)});
     requests.push({digest:hash(String(init?.body)),key:new Headers(init?.headers).get('idempotency-key')});

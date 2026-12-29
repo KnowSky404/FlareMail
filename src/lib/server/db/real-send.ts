@@ -74,7 +74,7 @@ function guard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,phase:'rese
   // Correlate all absence/ownership predicates to just two bound coordinates.
   // D1 limits every statement (including individual batch statements) to 100
   // bound parameters; no exact source/identity/intent check is discarded.
-  return {sql:`${submissionStorage} AND ${source.sql} AND EXISTS (SELECT 1 FROM (${stagedRealIdentitySql}) WHERE pin COLLATE BINARY=?)
+  return {sql:`${submissionStorage} AND ${source.sql} AND EXISTS (WITH real_identity AS MATERIALIZED (${stagedRealIdentitySql}) SELECT 1 FROM real_identity WHERE pin COLLATE BINARY=?)
     AND ${intentGuard}
     AND EXISTS(SELECT 1 FROM (SELECT ? AS draftId,? AS owner) p
       WHERE NOT EXISTS(SELECT 1 FROM workspace_confirmed_sends WHERE draft_id=p.draftId)
@@ -150,32 +150,39 @@ function sentGuard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,s:Sent,
   const files=JSON.parse(r.files).map((f:Record<string,unknown>)=>
     [f.id,f.filename,f.mime,f.size,f.sha256,f.key,f.created,intent.claimedAt]);
   const o=stage?.object;
+  // Group the exact predicate families, including the strict post-claim
+  // Sent/attempt/file pins, to stay within Workerd D1's depth-100 limit.
+  // Materialized identity prevents flattening a correlated projection into
+  // this already bounded comparison; all pins still participate atomically.
   return {sql:`${submissionStorage} AND EXISTS(SELECT 1 FROM workspace_messages m
     JOIN workspace_delivery_statuses d ON d.message_id=m.id AND d.user_id=m.user_id
-    WHERE m.id=? AND m.user_id=? AND d.status='submitting' AND d.attempts=1 AND d.provider='resend'
-      AND d.provider_message_id IS NULL AND d.submitted_at IS NULL AND d.sent_at IS NULL AND d.delivered_at IS NULL
-      AND EXISTS(SELECT 1 FROM workspace_delivery_attempts x WHERE x.message_id=m.id AND x.user_id=m.user_id
+    WHERE (
+      (m.id=? AND m.user_id=? AND d.status='submitting' AND d.attempts=1 AND d.provider='resend'
+        AND d.provider_message_id IS NULL AND d.submitted_at IS NULL AND d.sent_at IS NULL AND d.delivered_at IS NULL)
+      AND (EXISTS(SELECT 1 FROM workspace_delivery_attempts x WHERE x.message_id=m.id AND x.user_id=m.user_id
         AND x.attempt_number=1 AND x.status='submitting' AND x.idempotency_key=m.idempotency_key
         AND x.provider='resend' AND x.provider_message_id IS NULL AND x.completed_at IS NULL)
-      AND (SELECT count(*) FROM workspace_delivery_attempts WHERE message_id=m.id)=1
-      AND NOT EXISTS(SELECT 1 FROM workspace_outbound_receipts WHERE message_id=m.id)
-      AND NOT EXISTS(SELECT 1 FROM workspace_drafts WHERE id=m.id)
-      AND d.idempotency_key=m.idempotency_key AND m.folder='sent' AND m.direction='outbound'
-      AND m.deleted_at IS NULL AND m.archived_at IS NULL AND m.idempotency_key=?
-      AND m.to_email=? AND m.cc=? AND m.from_name=? AND m.from_email=? AND m.sender_address_id=?
-      AND m.to_json=? AND m.cc_json=? AND m.bcc_json=? AND m.reply_to_json=? AND m.subject=? AND m.body=?
-      AND m.html_body='' AND m.body_object_id IS ? AND m.message_id=? AND m.in_reply_to IS ?
-      AND m."references" IS ? AND m.thread_key IS ?
-      AND (m.body_object_id IS NULL OR EXISTS(SELECT 1 FROM mail_body_objects b WHERE b.id=m.body_object_id
+        AND (SELECT count(*) FROM workspace_delivery_attempts WHERE message_id=m.id)=1
+        AND NOT EXISTS(SELECT 1 FROM workspace_outbound_receipts WHERE message_id=m.id)
+        AND NOT EXISTS(SELECT 1 FROM workspace_drafts WHERE id=m.id))
+      AND (d.idempotency_key=m.idempotency_key AND m.folder='sent' AND m.direction='outbound'
+        AND m.deleted_at IS NULL AND m.archived_at IS NULL AND m.idempotency_key=?)
+    ) AND (
+      (m.to_email=? AND m.cc=? AND m.from_name=? AND m.from_email=? AND m.sender_address_id=?)
+      AND (m.to_json=? AND m.cc_json=? AND m.bcc_json=? AND m.reply_to_json=? AND m.subject=? AND m.body=?)
+      AND (m.html_body='' AND m.body_object_id IS ? AND m.message_id=? AND m.in_reply_to IS ?
+        AND m."references" IS ? AND m.thread_key IS ?)
+    ) AND (
+      (m.body_object_id IS NULL OR EXISTS(SELECT 1 FROM mail_body_objects b WHERE b.id=m.body_object_id
         AND b.owner_user_id=m.user_id AND b.entity_type='workspace_message' AND b.entity_id=m.id AND b.state='active'
         AND b.delete_after IS NULL AND b.r2_key=? AND b.sha256=? AND b.size_bytes=? AND b.text_bytes=? AND b.html_bytes=0))
-      AND (SELECT json_group_array(json_array(id,filename,content_type,size,sha256,r2_key,created_at,updated_at))
+      AND ((SELECT json_group_array(json_array(id,filename,content_type,size,sha256,r2_key,created_at,updated_at))
         FROM (SELECT * FROM workspace_attachments f WHERE relation_type='message' AND message_id=m.id
           AND NOT EXISTS(SELECT 1 FROM workspace_attachments x WHERE x.id<>f.id AND x.r2_key=f.r2_key)
           AND user_id=m.user_id AND state='ready' AND inline=0 AND disposition='attachment' AND content_id IS NULL
           AND delete_after IS NULL ORDER BY created_at,id LIMIT 11))=?
-      AND (SELECT count(*) FROM workspace_attachments WHERE relation_type='message' AND message_id=m.id)=?)
-      AND EXISTS(SELECT 1 FROM (${stagedRealIdentitySql}) WHERE pin COLLATE BINARY=?)`,
+        AND (SELECT count(*) FROM workspace_attachments WHERE relation_type='message' AND message_id=m.id)=?)
+    )) AND EXISTS(WITH real_identity AS MATERIALIZED (${stagedRealIdentitySql}) SELECT 1 FROM real_identity WHERE pin COLLATE BINARY=?)`,
     args:[r.id,a.userId,s.idempotencyKey,s.toEmail,s.cc,s.fromName,s.fromEmail,s.senderAddressId,s.toJson,s.ccJson,s.bccJson,
       s.replyToJson,s.subject,s.body,s.bodyObjectId,s.messageId,s.inReplyTo,s.references,s.threadKey,o?.key??null,o?.sha256??null,
       o?.sizeBytes??null,o?.textBytes??null,JSON.stringify(files),files.length,...identityArgs(a,r),pin]};

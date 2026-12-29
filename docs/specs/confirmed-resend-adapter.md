@@ -27,12 +27,16 @@ credential, release or provider interaction is introduced.
   submissions within the current process, which is not a durable lock.
 - The transport is required explicitly from trusted future runtime wiring;
   there is no default transport or environment lookup. The adapter posts
-  only to `https://api.resend.com/emails`, with redirect errors, no credentials
-  forwarding by browser cookie, the fixed operation key and exact serialized
+  only to `https://api.resend.com/emails`, with manual/no-follow redirects
+  (strict response classification rejects every 3xx), no browser-cookie
+  forwarding, the fixed operation key and exact serialized
   bytes. One call, at most 15 seconds including response consumption; the
   response is capped at 16 KiB and checked for complete, valid UTF-8 JSON.
   The request asks for `Accept-Encoding: identity`; any partial or compressed response
-  remains unknown regardless of its apparent success envelope.
+  remains unknown regardless of its apparent success envelope. Worker compatibility
+  dates before 2026-12-22 reject `redirect: "error"` before dispatch; manual
+  preserves no-follow without changing the Worker date. See official
+  [Request redirect modes](https://developers.cloudflare.com/workers/runtime-apis/request/).
 - An exact documented-shaped success with a canonical provider UUID means
   **accepted for delivery, not delivered**. A narrow, complete matching
   HTTP 422 request-validation envelope is a rejection; other attempted

@@ -193,6 +193,17 @@ export function draftFileSource(a: Actor,row: CompositionRow) {
   return { sql: `SELECT snapshot,selection FROM (${projection(row)})`,values: bindings(a,row) };
 }
 
+// Workerd D1 enforces a maximum expression depth of 100. Keep the exact
+// projection in a materialized CTE (at most one selected row), rather than
+// letting SQLite flatten its correlated expressions into 50 chained pins.
+// Binary conjunction groups preserve binding order and every NULL-safe test.
+function balancedAnd(parts:readonly string[]):string {
+  if(parts.length===0)return '1=1';
+  if(parts.length===1)return parts[0]!;
+  const mid=Math.floor(parts.length/2);
+  return `(${balancedAnd(parts.slice(0,mid))} AND ${balancedAnd(parts.slice(mid))})`;
+}
+
 // The dormant real-send kernel pins all composition fields, not just the
 // generation: compare every selected identity, role, body and file coordinate.
 export function stagedRealSource(a: Actor,row: CompositionRow) {
@@ -202,6 +213,6 @@ export function stagedRealSource(a: Actor,row: CompositionRow) {
     'sentAt','subject','isRead','starred','deliveryStatus','deliveryTime','sender','senderName','recipient','toJson','cc',
     'ccJson','replyJson','objectKind','hasHtml','inlineSource','selectedBody','catchAll','evidence','replyAuthority',
     'parent','inReplyTo','refs'] as const;
-  return {sql:`EXISTS (SELECT 1 FROM (${projection(row,true)}) WHERE ${fields.map(k=>k+' COLLATE BINARY IS ?').join(' AND ')})`,
+  return {sql:`EXISTS (WITH real_source AS MATERIALIZED (${projection(row,true)}) SELECT 1 FROM real_source WHERE ${balancedAnd(fields.map(k=>k+' COLLATE BINARY IS ?'))})`,
     args:[...bindings(a,row),...fields.map(k=>(row as unknown as Record<string,unknown>)[k]??null)]};
 }

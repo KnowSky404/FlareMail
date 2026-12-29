@@ -360,7 +360,7 @@ describe('isolated confirmed Resend adapter', () => {
       calls++;
       expect(String(url)).toBe('https://api.resend.com/emails');
       expect(init?.method).toBe('POST');
-      expect(init?.redirect).toBe('error');
+      expect(init?.redirect).toBe('manual');
       expect(init?.credentials).toBe('omit');
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+secret);
       expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json');

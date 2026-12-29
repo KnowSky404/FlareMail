@@ -180,7 +180,10 @@ async function dispatch(body: string, key: string, options: Submission, timeoutM
     try {
       if (!remaining()) return unknown(interrupted!,status);
       const response = await options.fetch(endpoint,{
-        method: 'POST',redirect: 'error',credentials: 'omit',signal: controller.signal,
+        // Existing Worker compatibility dates precede fetch_redirect_error.
+        // Manual never follows; the strict status check below rejects 3xx,
+        // so Authorization cannot be propagated to a redirect target.
+        method: 'POST',redirect: 'manual',credentials: 'omit',signal: controller.signal,
         headers: { Authorization: 'Bearer '+options.apiKey,'Content-Type': 'application/json',
           'Accept-Encoding': 'identity','Idempotency-Key': key },
         body
