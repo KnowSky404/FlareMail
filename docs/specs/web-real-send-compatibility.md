@@ -11,8 +11,8 @@ batch. The existing Web behavior on schemas 42–52 is unchanged.
 `GET /api/workspace/send-mode` requires the current authenticated Owner's exact
 D1-backed session (token, actor and current expiry checked against D1).
 Returns only `{version:1,ownerUserId,schemaVersion,mode}`: `legacy` for
-supported 42–52; `real-v2` for supported 53–56. Schemas 53/54/56 are receipt-only for real send; the separately reviewed complete
-schema55 configuration is required for new capability/preflight/confirm. Unsupported schema,
+supported 42–52; `real-v2` for supported 53–56. Schemas 53/54/55 are receipt-only for real send; the separately reviewed complete
+schema56 configuration is required for new capability/preflight/confirm. Unsupported schema,
 missing/stale session or storage does not return a mode. No key or provider
 configuration is returned. It is read-only and private no-store.
 
@@ -155,7 +155,7 @@ intercepted synthetic provider with expected Reply-To and RFC parent, and
 loses a historical create ACK then reloads/GETs its original draft without
 granted send authority. No live account, external provider or deployment.
 
-Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.
+Schema56 source-only typed origin and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission requires complete 56, immutable typed manual/single Reply/Forward origin and exact current review; unknown and Reply All cannot dispatch. Signed evidence remains independently available on 55/56. No shared PRE/production migration or deployment is approved.
 
 ## Typed Web manual draft core (F2B.1)
 
@@ -197,7 +197,16 @@ users yet; an incompatible local proof without issuedSchema fails closed.
 This core is not yet wired into the actual composer. The next source batch
 will route all explicit modern saves/attachment preparation/final review
 through it and disable silent legacy autosave in modern/unknown modes, while
-preserving legacy behavior. Actual real dispatch on schema56 remains closed
-until Stage B binds durable lineage to send claims. Old drafts with unknown lineage
+preserving legacy behavior. Stage B binds durable lineage to schema56 send claims in backend source; Web UI integration and actual rollout remain separately gated. Old drafts with unknown lineage
 cannot become manual solely because thread fields are empty. No deployment or
 actual mail is authorized by this source work.
+
+After Stage B, the default and explicit `--closed55` rendered fixtures prove
+that a new schema55 send is denied with visible draft, CC/Bcc and file intact,
+and an exact historical unknown receipt remains GET-only. `--reply55` still
+exercises authoritative draft creation, source lock, malformed/missing parent
+and lost-create-ACK recovery, but now requires **zero** new sends or old fallback.
+The prior positive 55 screenshots/results describe the pre-Stage-B source only.
+Actual positive schema56 UI send needs the separately reviewed typed editor
+integration; the backend's own actual schema56 synthetic provider harness is
+independent evidence, not physical UI or real provider acceptance.

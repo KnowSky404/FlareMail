@@ -1,3 +1,4 @@
+import { lineageForDraftSql,realDraftLineageKind } from './draft-lineage';
 import type { ConfirmedResendResult } from '$lib/server/outbound/confirmed-resend';
 import type { serializeMessageForInsert } from '$lib/server/workspace/shared';
 import { type CompositionRow,stagedRealSource } from './composition';
@@ -7,7 +8,7 @@ import { assertOneDraftChange,deleteDraft } from './drafts';
 import { markBodyObjectDeletePending } from './body';
 import { insertMessage } from './messages';
 import { transferDraftAttachmentsToMessage } from './attachments';
-import { realStorage,realDeliveryStorage as submissionStorage } from './real-send-storage';
+import { realStorage,realSubmissionStorage as submissionStorage } from './real-send-storage';
 
 export type RealIntent = {
   operationId:string; requestSha256:string; previewSha256:string; payloadSha256:string;
@@ -43,7 +44,15 @@ export function realReceipt(db:D1Database,a:Actor,operationId:string) {
     .bind(...auth(a),operationId).first<RealReceipt>();
 }
 
+function exactLineage(a:Actor,r:CompositionRow):string {
+  const kind=realDraftLineageKind(r.lineagePin,a.userId,r.id);
+  if(!kind||typeof r.lineagePin!=='string'||r.parent!==null||
+    ((kind==='manual'||kind==='forward')&&(r.inReplyTo!==null||r.refs!==null)))throw Error('Unverified real-send draft lineage.');
+  return r.lineagePin;
+}
+
 function guard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,phase:'reserve'|'stage'|'claim'='reserve') {
+  exactLineage(a,r);
   const source=stagedRealSource(a,r);
   const ledger=intentPins(a,r,intent);
   // A claim's outer UPDATE already pins the identical immutable intent and
@@ -127,6 +136,7 @@ export async function claimRealSend(db:D1Database,a:Actor,r:CompositionRow,pin:s
 // All exact post-claim Sent, delivery, body, file and identity pins are
 // observed in the SAME query as the compare-and-set for handoff.
 function sentGuard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,s:Sent,stage:Staging|null) {
+  const lineage=exactLineage(a,r);
   const files=JSON.parse(r.files).map((f:Record<string,unknown>)=>
     [f.id,f.filename,f.mime,f.size,f.sha256,f.key,f.created,intent.claimedAt]);
   const o=stage?.object;
@@ -162,10 +172,10 @@ function sentGuard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,s:Sent,
           AND user_id=m.user_id AND state='ready' AND inline=0 AND disposition='attachment' AND content_id IS NULL
           AND delete_after IS NULL ORDER BY created_at,id LIMIT 11))=?
         AND (SELECT count(*) FROM workspace_attachments WHERE relation_type='message' AND message_id=m.id)=?)
-    )) AND EXISTS(WITH real_identity AS MATERIALIZED (${stagedRealIdentitySql}) SELECT 1 FROM real_identity WHERE pin COLLATE BINARY=?)`,
+    ) AND (${lineageForDraftSql('m.id','m.user_id')} COLLATE BINARY = ?)) AND EXISTS(WITH real_identity AS MATERIALIZED (${stagedRealIdentitySql}) SELECT 1 FROM real_identity WHERE pin COLLATE BINARY=?)`,
     args:[r.id,a.userId,s.idempotencyKey,s.toEmail,s.cc,s.fromName,s.fromEmail,s.senderAddressId,s.toJson,s.ccJson,s.bccJson,
       s.replyToJson,s.subject,s.body,s.bodyObjectId,s.messageId,s.inReplyTo,s.references,s.threadKey,o?.key??null,o?.sha256??null,
-      o?.sizeBytes??null,o?.textBytes??null,JSON.stringify(files),files.length,...identityArgs(a,r),pin]};
+      o?.sizeBytes??null,o?.textBytes??null,JSON.stringify(files),files.length,lineage,...identityArgs(a,r),pin]};
 }
 function intentPins(a:Actor,r:CompositionRow,i:RealIntent) {
   return {sql:`operation_id=? AND draft_id=? AND owner_user_id=? AND request_sha256=? AND preview_sha256=?

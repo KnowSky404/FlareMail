@@ -175,7 +175,7 @@ describe('/api/readiness', () => {
     }
   });
 
-  test('production real-v2 system readiness requires complete schema55, exact owner and both separate lanes',async()=>{
+  test('production real-v2 system readiness requires complete schema56, exact owner and both separate lanes',async()=>{
     const secret=`whsec_${btoa(String.fromCharCode(...new Uint8Array(32).fill(7)))}`;
     const base={APP_ENV:'production',REAL_V2_ENABLED:'true',REAL_V2_PROVIDER:'resend',REAL_V2_OWNER_USER_ID:'owner-1',
       REAL_V2_RESEND_API_KEY:'re_synthetic_only_no_provider',REAL_V2_WEBHOOK_ENABLED:'true',REAL_V2_RESEND_WEBHOOK_SECRET:secret,
@@ -184,7 +184,7 @@ describe('/api/readiness', () => {
       using db=new Database(':memory:');applyMigrations(db,version===53?'0053_real_send_intents.sql':version===54?'0054_real_send_delivery_evidence.sql':version===55?'0055_real_delivery_expression_depth.sql':'0056_draft_lineage.sql');
       db.exec("INSERT INTO workspace_users(id,name,role,email) VALUES('owner-1','Owner','Owner','owner@example.test');INSERT INTO workspace_owner VALUES(1,'owner-1')");
       const env={...base,DB:new D1(db)},probe=(change:Record<string,unknown>={})=>GET(event({...env,...change},'real-v2-system',true,'?scope=system'));
-      const correct=await probe();expect(correct.status).toBe(version===55?200:503);
+      const correct=await probe();expect(correct.status).toBe(version===56?200:503);
       const before=db.query('SELECT total_changes() n').get();
       for(const change of [{REAL_V2_WEBHOOK_ENABLED:'false'},{REAL_V2_RESEND_WEBHOOK_SECRET:undefined},{REAL_V2_RESEND_API_KEY:'bad'},
         {REAL_V2_OWNER_USER_ID:'other'},{REAL_V2_ENABLED:'TRUE'},{RESEND_WEBHOOK_SECRET:secret.slice(6).replace(/=+$/,'')},

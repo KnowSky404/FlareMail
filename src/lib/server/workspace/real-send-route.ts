@@ -7,7 +7,7 @@ import { hasStagedRealSendStorage,hasRealSubmissionStorage } from '$lib/server/d
 import { ApiError,apiSuccess,readJsonBytes,withApiHandler } from '$lib/server/http/api';
 import { prepareConfirmedResend } from '$lib/server/outbound/confirmed-resend';
 import { realV2SubmissionPolicy } from '$lib/server/outbound/real-v2-policy';
-import { lookupRealDeliveryEvidence } from '$lib/server/db/real-send-delivery';
+import { hasRealDeliveryEvidenceStorage,lookupRealDeliveryEvidence } from '$lib/server/db/real-send-delivery';
 import type { OutboundFetch } from '$lib/server/outbound/gateway';
 import { getRequestEnv,requireWorkspaceMailboxSession } from '$lib/server/workspace-api';
 import { invalid } from './composition-fields';
@@ -38,9 +38,11 @@ async function scope(event:RequestEvent,mode:Mode) {
   // not just the previously resolved request context. No provider access here.
   const a={...session,tokenHash:await hashSessionToken(token)};
   if(!await hasStagedRealSendStorage(env.DB).catch(()=>false))throw unavailable();
-  // All new submissions require complete schema55; 53/54 existing receipts
-  // remain recoverable, and signed evidence also requires 55.
-  if(mode!=='lookup'&&!await hasRealSubmissionStorage(env.DB).catch(()=>false))throw unavailable();
+  // New dispatch requires complete schema56 plus immutable typed lineage.
+  // Historical receipt lookup remains separate; 55/56 signed evidence has
+  // its own marker-specific storage gate and never enables sending.
+  if(mode==='delivery'&&!await hasRealDeliveryEvidenceStorage(env.DB).catch(()=>false))throw unavailable();
+  if(!readOnly(mode)&&!await hasRealSubmissionStorage(env.DB).catch(()=>false))throw unavailable();
   if(!await env.DB.prepare(`${stagedRealActor} SELECT 1 FROM actor`).bind(...auth(a)).first().catch(()=>null))
     throw new ApiError(401,'AUTHENTICATION_REQUIRED','请先登录工作台。');
   return {env,a};

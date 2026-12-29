@@ -25,7 +25,7 @@ const owner='synthetic-owner', addressId='synthetic-address',domainId='synthetic
 const webhookKey=randomBytes(32);
 let providerCalls=[],unexpectedEgress=0;
 const config=convertV4MiniflareOptions({
-  host:'127.0.0.1',port:0,telemetry:{enabled:false},compatibilityDate:local.compatibilityDate,compatibilityFlags:local.compatibilityFlags,
+  host:'127.0.0.1',port:0,unsafeTriggerHandlers:true,telemetry:{enabled:false},compatibilityDate:local.compatibilityDate,compatibilityFlags:local.compatibilityFlags,
   modules:modules.map(s=>({type:'ESModule',path:resolve(dir,'bundle',s)})),modulesRoot:resolve(dir,'bundle'),name:'flaremail',
   serviceBindings:{ASSETS:()=>new Response(null,{status:404})},
   // No actual credentials; all fetches go to the fixture callback below.
@@ -43,7 +43,7 @@ const config=convertV4MiniflareOptions({
     const body=await request.json();providerCalls.push(body);
     if(body.subject==='Synthetic unknown')return new Response(null,{status:503});
     if(body.subject==='Synthetic redirect')return new Response(null,{status:307,headers:{location:'https://redirect.invalid/never'}});
-    return Response.json({id:'12345678-1234-4abc-8abc-123456789abc'});
+    return Response.json({id:providerCalls.length===1?'12345678-1234-4abc-8abc-123456789abc':randomUUID()});
   }
 });
 assert.equal(config.workers.length,1);
@@ -52,13 +52,13 @@ assert.equal(typeof config.workers[0].dev.outboundService.handler,'function');
 const mf=new Miniflare(config);
 try{
   const endpoint=await mf.ready;assert.equal(endpoint.hostname,'127.0.0.1');
-  const db=await mf.getD1Database('DB'), first=(sql,...args)=>db.prepare(sql).bind(...args).first(),run=(sql,...args)=>db.prepare(sql).bind(...args).run();
-  const migrationFiles=(await readdir(resolve(root,'migrations'))).filter(f=>/^\d+.*\.sql$/u.test(f)&&Number(f.slice(0,4))<=55).sort();
+  const db=await mf.getD1Database('DB'),bucket=await mf.getR2Bucket('BUCKET'), first=(sql,...args)=>db.prepare(sql).bind(...args).first(),run=(sql,...args)=>db.prepare(sql).bind(...args).run();
+  const migrationFiles=(await readdir(resolve(root,'migrations'))).filter(f=>/^\d+.*\.sql$/u.test(f)&&Number(f.slice(0,4))<=56).sort();
   const parser='import json,sqlite3,sys\nfor p in sys.argv[1:]:\n s="";a=[]\n for l in open(p,encoding="utf-8"):\n  s+=l\n  if sqlite3.complete_statement(s):\n   a.append(s.strip());s=""\n if s.strip() and any(x.strip() and not x.lstrip().startswith("--") for x in s.splitlines()): raise ValueError("unfinished SQL")\n print(json.dumps(a))';
   const parsed=spawnSync('python3',['-c',parser,...migrationFiles.map(f=>resolve(root,'migrations',f))],{encoding:'utf8',maxBuffer:8*1024*1024});
   assert.equal(parsed.status,0);
   for(const line of parsed.stdout.trim().split('\n')){const statements=JSON.parse(line);if(statements.length)await db.batch(statements.map(s=>db.prepare(s)));}
-  assert.equal((await first("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'")).schema_version,55);
+  assert.equal((await first("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'")).schema_version,56);
   const pass=randomBytes(24).toString('base64url'),salt=randomBytes(16);
   const hash=`scrypt-v1$65536$8$2$${salt.toString('base64url')}$${scryptSync(pass,salt,32,{N:65536,r:8,p:2,maxmem:96*1024*1024}).toString('base64url')}`;
   await run("INSERT INTO workspace_users(id,name,role,email,forwarding_enabled) VALUES(?,'Synthetic owner','Owner','owner@native.test',0)",owner);
@@ -84,6 +84,8 @@ try{
   assert.equal((await(await http('/api/readiness?scope=system')).json()).ok,true);
   assert.equal(providerCalls.length,0);
   const recipient={name:'Reader',email:'recipient@external.test'};
+  const senders=(await (await http(v1+'/create/senders')).json()).data.senders;assert.equal(senders.length,1);
+  const sender=senders[0],lineagePath='/api/workspace/composition/v2/draft-lineage',creationPath='/api/workspace/composition/v2/create/operation';
   const target=id=>({entityKind:'draft',folder:'drafts',id,addressId,domainId});
   const select=t=>data(v1+'/selection',{ownerUserId:owner,target:t});
   const pins=s=>({ownerUserId:owner,target:s.target,revision:s.revision,expectedUpdatedAt:s.updatedAt,bodyRevision:s.bodyRevision,attachmentRevision:s.attachmentRevision});
@@ -97,8 +99,12 @@ try{
     return select(s.target);
   }
   async function create(subject,body,n=0){
-    const draft=await data('/api/workspace/drafts',{senderAddressId:addressId,to:[recipient],cc:[],bcc:[],subject,body:'Initial short body',html:''});
-    let s=await select(target(draft.message.id));
+    const command={ownerUserId:owner,operationId:op(),from:sender,to:[recipient],cc:[],bcc:[],subject,body:'Initial short body'};
+    const draft=(await data(v1+'/create',command)).operation;
+    let s=await select(target(draft.id));
+    assert.equal((await data(lineagePath,{ownerUserId:owner,target:s.target,revision:s.revision})).kind,'manual');
+    const lookupHeaders={'x-composition-operation-id':command.operationId,'x-composition-request-sha256':sha(JSON.stringify(command))};
+    assert.equal((await(await http(creationPath,{headers:lookupHeaders})).json()).data.kind,'manual');
     if(body!=='Initial short body'){
       const command={...pins(s),attachmentIds:s.attachments.map(f=>f.id),operationId:op(),patch:{body}};
       await http(v1,{method:'PATCH',body:JSON.stringify(command)});s=await select(s.target);
@@ -120,9 +126,18 @@ try{
     const replay=(await(await http(v2,{method:'POST',body:bytes})).json()).data.operation;
     assert.deepEqual(replay,confirmed);assert.equal(providerCalls.length,calls);
     assert.equal(await first('SELECT id FROM workspace_drafts WHERE id=?',s.target.id),null);
+    assert(await first('SELECT kind FROM workspace_draft_lineage WHERE draft_id=?',s.target.id));
     assert.equal((await first('SELECT count(*) AS n FROM workspace_delivery_attempts WHERE message_id=?',s.target.id)).n,1);
     return confirmed;
   }
+  const denied=async s=>{
+    const command={...pins(s),operationId:'real-v1.'+randomUUID(),attachmentIds:s.attachments.map(f=>f.id),to:s.to,cc:s.cc,bcc:[]};
+    const result=await post(v2+'/preflight',command,409),problem=await result.json();assert.equal(problem.error.code,'REAL_SEND_LINEAGE_UNVERIFIED');
+    const result2=await post(v2,{...command,confirm:true,previewSha256:'0'.repeat(64)},409);assert.equal((await result2.json()).error.code,'REAL_SEND_LINEAGE_UNVERIFIED');
+  };
+  const legacy=await data('/api/workspace/drafts',{senderAddressId:addressId,to:[recipient],cc:[],bcc:[],subject:'Unknown origin',body:'Synthetic',html:''});
+  const unknown=await select(target(legacy.message.id));await denied(unknown);
+  assert.equal(await first('SELECT kind FROM workspace_draft_lineage WHERE draft_id=?',unknown.target.id),null);
   const stale=await create('Synthetic stale','Initial short body');
   const staleCommand={...pins(stale),operationId:'real-v1.'+randomUUID(),attachmentIds:[],to:stale.to,cc:stale.cc,bcc:[]};
   const stalePreview=(await data(v2+'/preflight',staleCommand)).preview;
@@ -154,6 +169,94 @@ try{
   const redirect=await create('Synthetic redirect','Initial short body');
   const redir=await send(redirect,'unknown');assert.equal(redir.remoteStatus,307);assert.equal(providerCalls.length,3);
   assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_results')).n,3);
+  // Real local email() ingress -> exact typed source review -> immutable origin
+  // -> current explicit draft recipient/text review -> one synthetic provider.
+  const external='author@external.test',replyTo='reply@external.test',attachment=Buffer.from('Synthetic original file.\n');
+  const sourceMime=(subject,withParent)=>Buffer.from([
+    'From: Author <'+external+'>','To: owner@native.test, Reader <recipient@external.test>',
+    'Cc: Team <team@external.test>','Reply-To: Support <'+replyTo+'>',
+    ...(withParent?['Message-ID: <canonical-parent@external.test>']:[]),
+    'Date: Tue, 29 Dec 2026 12:00:00 +0000','Subject: '+subject,
+    'MIME-Version: 1.0','Content-Type: multipart/mixed; boundary="synthetic-boundary"','','--synthetic-boundary',
+    'Content-Type: text/plain; charset=utf-8','','Quoted synthetic body.','--synthetic-boundary',
+    'Content-Type: text/plain; name="original.txt"','Content-Disposition: attachment; filename="original.txt"',
+    'Content-Transfer-Encoding: base64','',attachment.toString('base64'),'--synthetic-boundary--',''].join('\r\n'));
+  async function ingest(subject,withParent){
+    const raw=sourceMime(subject,withParent);assert(withParent);
+    await http('/cdn-cgi/local/email?from='+encodeURIComponent(external)+'&to='+encodeURIComponent('owner@native.test'),
+      {method:'POST',auth:false,body:raw,headers:{'content-type':'message/rfc822'}});
+    const row=await first('SELECT id,message_id,raw_key,headers_json FROM email_messages WHERE subject=?',subject);
+    assert(row&&JSON.parse(row.headers_json).some(h=>h.kind==='flaremail-reply-authority-v1'));
+    const t={entityKind:'inbound',folder:'inbox',id:'email:'+row.id,addressId,domainId};
+    return {target:t,revision:(await select(t)).revision,row};
+  }
+  // The locked Miniflare entry handler rejects missing Message-ID *before*
+  // invoking the Worker. Exercise that explicit limitation, then reconstruct
+  // a separate synthetic historical storage fixture with genuine no-parent raw
+  // bytes, complete raw SHA/R2 metadata and exact completed ingest coordinates.
+  // The actual Worker historical proof route must derive authority itself.
+  async function historicalNoParent(subject) {
+    const raw=Buffer.from(['From: Author <'+external+'>','To: owner@native.test','Reply-To: Support <'+replyTo+'>',
+      'Subject: '+subject,'Content-Type: text/plain; charset=utf-8','','Quoted synthetic body.',''].join('\r\n'));
+    await http('/cdn-cgi/local/email?from='+encodeURIComponent(external)+'&to='+encodeURIComponent('owner@native.test'),
+      {method:'POST',auth:false,body:raw,headers:{'content-type':'message/rfc822'},status:400});
+    const id=randomBytes(16).toString('hex'),stamp=new Date().toISOString(),rawKey='inbound/'+stamp.slice(0,10)+'/'+id+'/message.eml',
+      dedupe='sha256:'+createHash('sha256').update(raw).digest('base64url')+':to:owner@native.test';
+    await bucket.put(rawKey,raw,{sha256:sha(raw),httpMetadata:{contentType:'message/rfc822'},customMetadata:{messageId:id}});
+    await run(`INSERT INTO email_messages(id,"from","to",subject,"timestamp",raw_key,raw_size,text_body,owner_user_id,
+      mail_address_id,mail_domain_id,recipient_status,dedupe_key,idempotency_key,to_json,reply_to_json,headers_json)
+      VALUES(?,?,?,?,?,?,?,'Quoted synthetic body.',?,?,?,'managed',?,?,?,?,'[]')`,
+      id,'Author <'+external+'>','owner@native.test',subject,stamp,rawKey,raw.length,owner,addressId,domainId,dedupe,dedupe,
+      JSON.stringify([{name:'',email:'owner@native.test'}]),JSON.stringify([{name:'Support',email:replyTo}]));
+    await run("INSERT INTO workspace_inbound_ingest_claims VALUES(?,?,?,?,'completed',?,?,?)",dedupe,id,randomUUID(),rawKey,stamp,stamp,stamp);
+    const t={entityKind:'inbound',folder:'inbox',id:'email:'+id,addressId,domainId};
+    return {target:t,revision:(await select(t)).revision,historical:true};
+  }
+  const frames=values=>sha(Buffer.concat(values.map(v=>v===null?Buffer.from('-:'):Buffer.from(Buffer.byteLength(v)+':'+v))));
+  const list=values=>[String(values.length),...values.flatMap(v=>[v.name,v.email])];
+  function candidateDigest(c,d){
+    const t=c.target,f=d.from;
+    return frames([c.historicalProof?'flaremail-candidate-historical-v1':'flaremail-candidate-v1',c.ownerUserId,t.entityKind,t.id,t.folder,t.addressId,t.domainId,c.revision,c.mode,c.includeText?'1':'0',
+      f.addressId,f.domainId,f.name,f.email,f.canSend?'1':'0',f.canReceive?'1':'0',
+      ...list(d.to),...list(d.cc),d.subject,d.body,d.inReplyTo,d.references,'0',...(c.historicalProof?[c.historicalProof]:[])]);
+  }
+  async function derive(source,mode){
+    const c={ownerUserId:owner,target:source.target,revision:source.revision,mode,includeText:true,attachments:[]};
+    const p=await data(v1+(source.historical?'/reply/historical/preview':'/preview'),c),d=p.draft;assert.equal(p.mode,mode);
+    const reviewed={...c,...(source.historical?{historicalProof:p.historicalProof}:{})};
+    const made=(await data(v1+'/create/from-source',{...reviewed,operationId:op(),candidateDigest:candidateDigest(reviewed,d)})).operation;
+    const s=await select(target(made.id));
+    assert.equal((await data(lineagePath,{ownerUserId:owner,target:s.target,revision:s.revision})).kind,mode);
+    return s;
+  }
+  const withParent=await ingest('Synthetic canonical',true),withoutParent=await historicalNoParent('Synthetic no parent');
+  const sourceFiles=await db.prepare("SELECT id,r2_key,sha256 FROM workspace_attachments WHERE relation_type='inbound' ORDER BY id").all();
+  const sourceObjects=await Promise.all(sourceFiles.results.map(async f=>({id:f.id,key:f.r2_key,digest:sha(Buffer.from(await (await bucket.get(f.r2_key)).arrayBuffer()))})));
+  const all=await derive(withParent,'replyAll');await denied(all);
+  const reply=await derive(withParent,'reply');assert.deepEqual(reply.to.map(x=>x.email),[replyTo]);
+  const replyReceipt=await send(reply,'accepted');assert.equal(providerCalls.length,4);assert(replyReceipt.providerMessageId);
+  assert.equal(providerCalls[3].headers['In-Reply-To'],'<canonical-parent@external.test>');
+  assert.equal(providerCalls[3].headers.References,'<canonical-parent@external.test>');
+  const noParent=await derive(withoutParent,'reply');await send(noParent,'accepted');assert.equal(providerCalls.length,5);
+  assert(!providerCalls[4].headers['In-Reply-To']);assert(!providerCalls[4].headers.References);
+  let forward=await derive(withParent,'forward');assert.deepEqual(forward.to,[]);
+  await http(v1,{method:'PATCH',body:JSON.stringify({...pins(forward),attachmentIds:[],operationId:op(),patch:{to:[recipient]}})});
+  forward=await select(forward.target);
+  const detail=(await (await http('/api/workspace/messages/'+encodeURIComponent(withParent.target.id)+'/detail?attachmentScope=inbox-v3')).json()).data.detail;
+  const original=detail.attachments.find(f=>f.filename==='original.txt');assert(original);
+  const choice=await data(v1+'/attachments/copy/selection',{ownerUserId:owner,target:withParent.target,revision:withParent.revision,attachmentId:original.id});
+  await data(v1+'/attachments/copy',{...pins(forward),attachments:forward.attachments,
+    source:{target:choice.target,revision:choice.revision,attachment:choice.attachment,copyRevision:choice.copyRevision},operationId:op(),confirm:true});
+  forward=await select(forward.target);assert.equal(forward.attachments.length,1);
+  await send(forward,'accepted');assert.equal(providerCalls.length,6);
+  assert.deepEqual(providerCalls[5].attachments.map(f=>[f.filename,f.content]),[['original.txt',attachment.toString('base64')]]);
+  assert(!providerCalls[5].headers['In-Reply-To']);assert(!providerCalls[5].headers.References);
+  for(const o of sourceObjects)assert.equal(sha(Buffer.from(await (await bucket.get(o.key)).arrayBuffer())),o.digest);
+  assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_results')).n,6);
+  assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_intents')).n,6);
+  assert.equal((await first("SELECT count(*) AS n FROM workspace_draft_lineage WHERE kind='replyAll'")).n,1);
+  console.log('PASS schema56 typed manual/reply with RFC parent / historical no-parent exact raw proof / forward with original attachment; unknown/ReplyAll denied; exact origin survives consume.');
+
   assert.equal(unexpectedEgress,0);
-  console.log('PASS actual Workerd D1 reservation/claim/handoff/result/GET/replay: inline accepted + exact signed individual-recipient evidence; large typed body and 10 R2 attachments unknown; 3 synthetic calls incl redirect denied, 0 external egress.');
+  console.log('PASS actual Workerd D1 reservation/claim/handoff/result/GET/replay: inline accepted + exact signed individual-recipient evidence; large typed body and 10 R2 attachments unknown; 6 synthetic calls incl typed source lineage and redirect denied, 0 external egress.');
 }finally{await mf.dispose();}

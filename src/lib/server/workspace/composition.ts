@@ -1,3 +1,4 @@
+import { realDraftLineageKind } from '$lib/server/db/draft-lineage';
 import { requireUnreservedDraft } from './draft-reservation';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -130,6 +131,11 @@ export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionT
   if (stagedReal && t.entityKind!=='draft') conflict();
   const row = await compositionRow(env.DB,a,t,stagedReal);
   if (!row) conflict();
+  if(stagedReal){
+    const kind=realDraftLineageKind(row.lineagePin,a.userId,row.entityId);
+    if(!kind||((kind==='manual'||kind==='forward')&&(row.parent!==null||row.inReplyTo!==null||row.refs!==null)))
+      throw new ApiError(409,'REAL_SEND_LINEAGE_UNVERIFIED','草稿来源暂不可验证，请重新选择明确支持的新建、单人回复或转发草稿。',undefined,undefined,false);
+  }
   identities(row);
   const files: File[] = JSON.parse(row.files);
   const draft = t.entityKind === 'draft';
@@ -137,7 +143,7 @@ export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionT
   const observed = draft ? await versions(env,row,files,stagedReal) : [];
   // Keep previous selection hashes byte-identical for rows without the new
   // marker. Proven rows bind the added projection and must be reselected.
-  const revisionFields=Object.keys(row).filter(k=>k!=='replyAuthority' || (row.replyAuthority && row.replyAuthority!=='[]'));
+  const revisionFields=Object.keys(row).filter(k=>k!=='lineagePin' && (k!=='replyAuthority' || (row.replyAuthority && row.replyAuthority!=='[]')));
   const revision = sha(JSON.stringify([revisionFields.sort().map(k => row[k as keyof CompositionRow]),observed]));
   const recheckObjects = async () => {
     if (draft && JSON.stringify(await versions(env,row,files,stagedReal)) !== JSON.stringify(observed)) conflict();

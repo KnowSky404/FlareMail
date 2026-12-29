@@ -78,7 +78,7 @@ async function frozen<P extends PreparedRealPayload>(env:CloudflareEnv,a:Confirm
   let prepared:P;
   try{prepared=prepare(f.payload);}catch{conflict();}
   if(!prepared||!Object.isFrozen(prepared)||prepared.provider!=='resend'||prepared.idempotencyKey!==f.key||!exactDigest(prepared.payloadSha256)) conflict();
-  const objectPinsSha256=sha(JSON.stringify([f.source.row.bodyId,f.source.row.objectDigest,f.source.row.objectSize,
+  const objectPinsSha256=sha(JSON.stringify(['real-send-object-pins-lineage-v1',f.source.row.lineagePin,f.source.row.bodyId,f.source.row.objectDigest,f.source.row.objectSize,
     f.source.observed,f.source.files.map(x=>[x.id,x.sha256,x.size,x.key,x.mime,x.filename])]));
   const {version:_,simulation:__,previewSha256:___,...preview}=f.preview;
   const payloadSha256=prepared.payloadSha256;
