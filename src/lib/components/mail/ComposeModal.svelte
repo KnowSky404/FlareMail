@@ -73,6 +73,9 @@
     recipientSuggestions = [],
     authExpired = false,
     pending = false,
+    locked = false,
+    lockedCloseAllowed = false,
+    saveOutcomeUnknown = false,
     manualSaving = false,
     savedAttachments,
     savedAttachmentRevision,
@@ -101,6 +104,9 @@
     recipientSuggestions?: MailAddress[];
     authExpired?: boolean;
     pending?: boolean;
+    locked?: boolean;
+    lockedCloseAllowed?: boolean;
+    saveOutcomeUnknown?: boolean;
     manualSaving?: boolean;
     savedAttachments?: ComposeInput['attachments'];
     savedAttachmentRevision?: number;
@@ -142,6 +148,7 @@
   let touched = $state<Record<string, boolean>>({});
   let attempted = $state(false);
   let sending = $state(false);
+  let recoveryCopyStatus = $state<'idle'|'copied'|'failed'>('idle');
   let showCc = $state(false);
   let showBcc = $state(false);
   let showHtml = $state(false);
@@ -269,12 +276,12 @@
   );
   const attachmentBusy = $derived(activeAttachmentOperations > 0 || attachmentTasks.some((task) => task.state !== 'failed'));
   $effect(() => { onAttachmentBusyChange?.(attachmentBusy || forwardAttachmentImporting); });
-  const attachmentDisabled = $derived(authExpired || pending || Boolean(draftConflict) || attachmentBusy);
-  const closeDisabled = $derived(sending || forwardAttachmentImporting || attachmentBusy);
-  const saveDisabled = $derived(authExpired || pending || closeDisabled);
+  const attachmentDisabled = $derived(authExpired || pending || locked || Boolean(draftConflict) || attachmentBusy);
+  const closeDisabled = $derived(sending || forwardAttachmentImporting || attachmentBusy || (locked && !lockedCloseAllowed));
+  const saveDisabled = $derived(authExpired || pending || locked || closeDisabled);
   const attachmentFailed = $derived(attachmentTasks.some((task) => task.state === 'failed'));
   const persistedAttachmentBlocked = $derived((input.attachments ?? []).some((attachment) => attachment.state && attachment.state !== 'ready'));
-  const sendDisabled = $derived(authExpired || pending || sending || showCloseConfirm || Boolean(draftConflict) || forwardAttachmentImporting || attachmentBusy || attachmentFailed || persistedAttachmentBlocked || !validation.ok || !selectedSender || selectedSenderBlockReason !== null);
+  const sendDisabled = $derived(authExpired || pending || locked || sending || showCloseConfirm || Boolean(draftConflict) || forwardAttachmentImporting || attachmentBusy || attachmentFailed || persistedAttachmentBlocked || !validation.ok || !selectedSender || selectedSenderBlockReason !== null);
   const unsavedRecipient = $derived(hasPendingRecipient && autosaveStatus === 'saved');
   const autosaveTone = $derived(
     autosaveStatus === 'error'
@@ -660,6 +667,10 @@
 
   function requestClose() {
     if (showCloseConfirm || closeDisabled) return;
+    if(locked && lockedCloseAllowed){
+      if(saveOutcomeUnknown){recoveryCopyStatus='idle';showCloseConfirm=true;return;}
+      void onClose(inputWithRecipientDrafts);return;
+    }
     if (isDirty) {
       showCloseConfirm = true;
       return;
@@ -743,7 +754,7 @@
   {closeDisabled}
   onClose={requestClose}
 >
-  <form class="compose-form flex min-h-[34rem] flex-col gap-3 max-[641px]:min-h-0" onsubmit={(event) => event.preventDefault()} onpaste={pastedFiles}>
+  <form inert={locked} class="compose-form flex min-h-[34rem] flex-col gap-3 max-[641px]:min-h-0" onsubmit={(event) => event.preventDefault()} onpaste={pastedFiles}>
 
     <div class="compose-fields grid gap-3">
       <div class="compose-from grid gap-2">
@@ -984,7 +995,7 @@
             {/if}
             <span id="compose-mobile-attachment-count" class="sr-only" role="status" aria-live="polite">{readyAttachmentCount ? t('compose.addedAttachmentCount', { count: readyAttachmentCount }) : ''}</span>
           </div>
-          <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
+          <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
         </div>
         <div class="compose-save max-[641px]:hidden"><Button variant="ghost" size="sm" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
         <span class={`min-w-0 truncate text-xs ${autosaveTone}`} role="status" aria-live="polite">{unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
@@ -998,8 +1009,8 @@
           {/if}
           <span id="compose-footer-attachment-count" class="sr-only" role="status" aria-live="polite">{readyAttachmentCount ? t('compose.addedAttachmentCount', { count: readyAttachmentCount }) : ''}</span>
         </div>
-        <div bind:this={desktopHtmlTool} class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
-        <Button variant="outline" disabled={pending || closeDisabled} onclick={requestClose}>{t('common.cancel')}</Button>
+        <div bind:this={desktopHtmlTool} class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
+        <Button variant="outline" disabled={(pending&&!lockedCloseAllowed) || closeDisabled} onclick={requestClose}>{t(lockedCloseAllowed?'common.close':'common.cancel')}</Button>
         <div class="hidden max-[641px]:block"><Button variant="outline" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
         <Button variant="primary" class="compose-send" loading={pending || sending} disabled={sendDisabled} onclick={sendCompose}>{t('compose.sendMail')}</Button>
       </div>
@@ -1011,17 +1022,25 @@
   <Dialog
     id="compose-close-dialog"
     open
-    title={t('compose.unsavedTitle')}
-    description={t('compose.unsavedDescription')}
+    title={t(saveOutcomeUnknown?'compose.realSaveUnknownCloseTitle':'compose.unsavedTitle')}
+    description={t(saveOutcomeUnknown?'compose.realSaveUnknownCloseDescription':'compose.unsavedDescription')}
     size="sm"
     onClose={() => (showCloseConfirm = false)}
   >
-    <p class="text-sm leading-6 text-[var(--fm-text-secondary)]">{t('compose.unsavedBody')}</p>
+    {#if saveOutcomeUnknown}
+      <p class="text-sm leading-6 text-[var(--fm-text-secondary)]">{t('compose.realSaveUnknown')}</p>
+      <Button variant="outline" class="mt-3" onclick={async()=>{try{await navigator.clipboard.writeText(inputWithRecipientDrafts.subject+'\n\n'+inputWithRecipientDrafts.body);recoveryCopyStatus='copied';}catch{recoveryCopyStatus='failed';}}}>{t('compose.realCopyText')}</Button>
+      {#if recoveryCopyStatus!=='idle'}<p class="mt-2 text-xs" role="status">{t(recoveryCopyStatus==='copied'?'compose.realTextCopied':'compose.realCopyFailed')}</p>{/if}
+    {:else}<p class="text-sm leading-6 text-[var(--fm-text-secondary)]">{t('compose.unsavedBody')}</p>{/if}
     {#snippet footer()}
       <div class="flex w-full flex-wrap justify-end gap-2">
         <Button variant="ghost" onclick={() => (showCloseConfirm = false)}>{t('compose.continueEditing')}</Button>
-        <Button variant="outline" disabled={authExpired || closeDisabled || manualSaving} onclick={saveAndClose}>{t('compose.saveAndClose')}</Button>
-        <Button variant="danger" disabled={closeDisabled} onclick={discardAndClose}>{t('compose.discardChanges')}</Button>
+        {#if saveOutcomeUnknown}
+          <Button variant="outline" disabled={closeDisabled} onclick={()=>{showCloseConfirm=false;void onClose(inputWithRecipientDrafts);}}>{t('compose.realCloseWithoutSave')}</Button>
+        {:else}
+          <Button variant="outline" disabled={authExpired || closeDisabled || manualSaving} onclick={saveAndClose}>{t('compose.saveAndClose')}</Button>
+          <Button variant="danger" disabled={closeDisabled} onclick={discardAndClose}>{t('compose.discardChanges')}</Button>
+        {/if}
       </div>
     {/snippet}
   </Dialog>

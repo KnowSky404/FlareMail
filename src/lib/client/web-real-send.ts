@@ -142,6 +142,12 @@ async function requireRealCapability(api:Requester){
     ||v.simulation!==false||v.available!==true)unavailable();
 }
 
+/** Check the dedicated capability before any preparatory draft write. */
+export async function ensureWebRealCapability(mode:WebSendMode,api:Requester=request){
+  if(parseMode(mode).mode!=='real-v2')unavailable();
+  await requireRealCapability(api);
+}
+
 export type WebSendTarget=Readonly<{entityKind:'draft';id:string;folder:'drafts';addressId:string;domainId:string}>;
 type FilePin={id:string;filename:string;contentType:string;size:number;sha256:string};
 function file(v:unknown):v is FilePin{
@@ -192,6 +198,14 @@ async function selectSaved(d:VisibleWebDraft,api:Requester):Promise<Selection>{
     ||s.updatedAt!==d.expectedUpdatedAt||s.bodyRevision!==d.bodyRevision||s.attachmentRevision!==d.attachmentRevision
     ||!files(s.attachments)||!same(s.attachments,d.attachments))invalid();
   return {revision:s.revision,attachments:s.attachments.map(f=>({...f}))};
+}
+
+/** Verify an incomplete existing saved snapshot before editing it. Selection
+ * binds its owner, identity, body and visible recipient roles; no send grant. */
+export async function verifyWebSavedDraft(mode:WebSendMode,d:VisibleWebDraft,api:Requester=request){
+  const m=parseMode(mode);
+  if(m.mode!=='real-v2'||m.ownerUserId!==d.ownerUserId)unavailable();
+  await selectSaved(d,api);
 }
 
 export type WebRealPreview=Readonly<{

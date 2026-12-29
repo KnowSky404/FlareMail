@@ -80,11 +80,33 @@ and the existing backend receipt route.
 
 ## Remaining rollout gates
 
-The real-Web UI hook remains a separate source tranche: coordinate the
-current compose autosave and attachment mutations, exact saved draft,
-explicit accessible review UI, persistent lookup-only recovery after
-reload/reauth, accepted-versus-delivered presentation and no legacy retry.
-Typed original-source Reply/Reply All/Forward and rich HTML support must
+The manual plain-text Web compose flow now checks the authenticated mode at
+actual Send and legacy Retry; only an explicit legacy mode (42–52) permits the
+original direct API. For real-v2 the current composer freezes its visible
+input and waits for any in-progress autosave, checks the dedicated capability
+before a preparatory write, and validates the same active draft and exact
+revision, body, ordered files and identity through typed selection. Unchanged
+saved drafts are not rewritten. For manual new/edited plain text only, a
+legacy **draft-save** (not legacy send) can be used; exact readback and typed
+selection precede review. Uncertain save stops automatic save/submit and retains the editor, directing
+the owner to Drafts rather than a repeated create. Explicit close warns that
+no more save occurs, and offers local subject/text copy. Every send mode
+(including legacy after schema rollback), and legacy Retry, re-reads the
+current Owner’s local proof for the effective draft ID immediately before
+submission; matching proof denies any send and offers lookup only, even
+if a storage event has not arrived. Existing nonempty Bcc cannot be changed via this preparatory legacy
+save: V1 returns presence only; unchanged visible Bcc is checked against the
+full saved list at V2 preflight. The review dialog displays the final body,
+signature and roles, visible Bcc, Reply-To and ordered attachments. Cancel
+retires the in-memory grant without posting. Confirm writes minimal proof
+before exact once POST. Accepted is not delivered; unknown and missing
+receipt remain visibly pending and allow only explicit scoped GET, including
+after reload. Browser storage is origin-specific and Owner-partitioned; a
+storage failure denies confirmation. Source-only local fixture tests use
+synthetic Workerd and a disposable browser, no real provider traffic.
+
+Typed original-source Reply/Reply All/Forward, rich HTML, verified large
+body rewrite and complete Bcc editing support must
 preserve the existing user workflow without reducing privacy or silently
 downgrading content. No claim of Web send parity until those gates and
 isolated synthetic PRE/physical browser acceptance are complete. Actual
