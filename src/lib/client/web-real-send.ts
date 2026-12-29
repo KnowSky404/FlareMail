@@ -114,6 +114,7 @@ export function requestWebTypedDraft(path:string,init?:RequestInit){
     (path==='/api/workspace/composition/v2/create/operation'&&method==='GET')||
     ((path===typedDraftRoot+'/preview'||path===typedDraftRoot+'/create/from-source')&&method==='POST')||
     ((path===typedDraftRoot+'/attachments/copy/selection'||path===typedDraftRoot+'/attachments/copy')&&method==='POST')||
+    ((path===typedDraftRoot+'/attachments/recovery/selection'||path===typedDraftRoot+'/attachments/recovery/abandon')&&method==='POST'&&typeof init?.body==='string'&&length(init.body)<=8192&&new Headers(init.headers).get('content-type')==='application/json')||
     (path===typedDraftRoot+'/attachments'&&method==='POST'&&init?.body instanceof ArrayBuffer&&init.body.byteLength>=4&&init.body.byteLength<=4+16*1024+8*1024*1024&&new Headers(init.headers).get('content-type')==='application/octet-stream')||
     (method==='GET'&&/^\/api\/workspace\/composition\/v1\/attachments\?entityKind=draft&folder=drafts&id=(?!\.{1,2}$)(?![eE][mM][aA][iI][lL]:)[A-Za-z0-9:._-]{1,128}$/u.exec(path)?.[0]===path)||
     (path===typedDraftRoot+'/create/senders'&&method==='GET')||

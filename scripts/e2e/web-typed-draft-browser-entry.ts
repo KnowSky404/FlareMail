@@ -1,7 +1,7 @@
 /** Local synthetic browser fixture entry (never imported by the app). */
 import { probeWebSendMode,requestWebReply } from '../../src/lib/client/web-real-send';
 import { fetchMailboxPage,fetchInboundDetail,fetchMessageBody } from '../../src/lib/client/workspace-api';
-import { cancelWebForwardPreview,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,prepareWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,readWebTypedDraft,webTypedDraftStore,type WebTypedDraft,type WebForwardPreview,type WebForwardBinding,type WebForwardFileChoice,type WebReadyFileChange } from '../../src/lib/client/web-typed-draft';
+import { cancelWebForwardPreview,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,selectWebFailedFileRecovery,prepareWebFailedFileAbandon,commitWebFailedFileAbandon,lookupWebFailedFileAbandon,prepareWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,readWebTypedDraft,webTypedDraftStore,type WebTypedDraft,type WebForwardPreview,type WebForwardBinding,type WebForwardFileChoice,type WebReadyFileChange,type WebFailedFileRecovery } from '../../src/lib/client/web-typed-draft';
 import type { ComposeInput,WorkspaceSnapshot } from '../../src/lib/domain/mail';
 const owner='synthetic-owner',addressId='synthetic-address',domainId='synthetic-domain';
 const directory=[{id:addressId,domainId,email:'owner@native.test',displayName:'Synthetic owner',lifecycleStatus:'active',sendEnabled:true,isDefaultSender:true,domainEnabled:true,resendStatus:'verified',resendSendingStatus:'enabled',resendCheckedAt:'2026-12-29T00:00:00.000Z',resendCheckFailed:false,sendReady:true}] as const satisfies WorkspaceSnapshot['mailIdentityOptions']['addresses'];
@@ -190,4 +190,25 @@ async function recoverReadyChange(active:boolean){
   if(r.kind!=='saved')throw Error('file operation not received');
   currentReadyDraft=r.draft;store().dismiss(r.proof);return {draftId:r.draft.target.id,revision:r.draft.attachmentRevision,files:r.draft.content.attachments};
 }
-Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable,reviewForward,cancelForward,createForward,recoverForward,checkForwardPending,seedExistingReplyAll,reviewCopy,createCopy,recoverCopy,checkCopyPending,startReadyDraft,observeReadyDraft,prepareReadyChange,commitReadyChange,recoverReadyChange}});
+let failedSelection:WebFailedFileRecovery|null=null;
+async function reviewFailedRecovery(id:string){
+  const mode=await probeWebSendMode(),{page}=await fetchMailboxPage(new URLSearchParams({folder:'drafts',section:'drafts',limit:'40'}));
+  const message=page.messages.find(m=>m.id===id);if(!message)throw Error('Current Drafts selection not found');
+  failedSelection=await selectWebFailedFileRecovery(mode,message,directory);return failedSelection;
+}
+async function abandonFailedRecovery(attachmentId:string,lost:boolean){
+  const mode=await probeWebSendMode(),s=failedSelection;if(!s)throw Error('Missing verified recovery choice');
+  const plan=prepareWebFailedFileAbandon(mode,s,attachmentId);failedSelection=null;
+  const r=await commitWebFailedFileAbandon(mode,plan,store());
+  if(lost){assert(r.kind==='lookup-only');return {kind:r.kind,operationId:r.proof.operationId};}
+  if(r.kind!=='recovered')throw Error('Not verified');failedSelection=r.selection;store().dismiss(r.proof);return r.selection;
+}
+async function recoverFailedAbandon(active:boolean){
+  const mode=await probeWebSendMode(),pending=store().list(owner);assert(pending.length===1&&pending[0].kind==='failed-abandon');
+  // A metadata-only recovery must never go through a generic draft lookup.
+  assert((await lookupWebTypedDraft(mode,pending[0],directory)).kind==='lookup-only');
+  const r=await lookupWebFailedFileAbandon(mode,pending[0]);
+  if(!active){assert(r.kind==='lookup-only');return r.kind;}
+  if(r.kind!=='recovered')throw Error('Not recovered');failedSelection=r.selection;store().dismiss(r.proof);return r.selection;
+}
+Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable,reviewForward,cancelForward,createForward,recoverForward,checkForwardPending,seedExistingReplyAll,reviewCopy,createCopy,recoverCopy,checkCopyPending,startReadyDraft,observeReadyDraft,prepareReadyChange,commitReadyChange,recoverReadyChange,reviewFailedRecovery,abandonFailedRecovery,recoverFailedAbandon}});
