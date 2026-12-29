@@ -161,6 +161,8 @@ function parseMode(value:unknown):WebSendMode{
     ||value.mode!==(value.schemaVersion>=53?'real-v2':'legacy'))return unavailable();
   return Object.freeze({version:1,ownerUserId:value.ownerUserId,schemaVersion:value.schemaVersion,mode:value.schemaVersion>=53?'real-v2':'legacy'});
 }
+export function validateWebSendMode(mode:unknown):WebSendMode{return parseMode(mode);}
+
 /** No fallback from a missing endpoint, disabled V2, auth or network error. */
 export async function probeWebSendMode(api:Requester=request){return parseMode(await api(modePath,{...noCache,method:'GET'}));}
 async function requireRealCapability(api:Requester){

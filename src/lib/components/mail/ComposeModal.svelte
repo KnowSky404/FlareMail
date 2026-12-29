@@ -76,6 +76,8 @@
     locked = false,
     lockedCloseAllowed = false,
     saveOutcomeUnknown = false,
+    onCheckSave,
+    checkSavePending = false,
     verifiedSingleReply = false,
     manualSaving = false,
     savedAttachments,
@@ -87,6 +89,7 @@
     onInputChange,
     onRecipientEdit,
     onPrepareAttachments,
+    onMutateAttachment,
     onAttachmentBusyChange,
     onAttachmentUncertain,
     onSaveDraft,
@@ -108,6 +111,8 @@
     locked?: boolean;
     lockedCloseAllowed?: boolean;
     saveOutcomeUnknown?: boolean;
+    onCheckSave?:()=>void|Promise<void>;
+    checkSavePending?:boolean;
     verifiedSingleReply?: boolean;
     manualSaving?: boolean;
     savedAttachments?: ComposeInput['attachments'];
@@ -124,6 +129,7 @@
     onAttachmentUncertain?: (draftId: string) => void;
     onAttachmentBusyChange?: (busy: boolean) => void;
     onPrepareAttachments?: (input: ComposeInput) => Promise<ComposeInput>;
+    onMutateAttachment: (observed: ComposeInput, mutation: () => Promise<DraftAttachmentResponse>) => Promise<DraftAttachmentResponse>;
     onSaveDraft: (input: ComposeInput) => void | Promise<void>;
     onSend: (input: ComposeInput) => void | Promise<void>;
     draftConflict?: Pick<MailMessage, 'id' | 'sentAt'> | null;
@@ -382,17 +388,20 @@
       const prepared = await preparedAttachmentInput();
       if (session.cancelled) return false;
       if (!prepared.draftId) throw new LocalizedError(t('compose.draftUnavailable'));
-      const operation = uploadDraftAttachment(
-        prepared.draftId,
-        id,
-        file,
-        prepared.attachmentRevision ?? 0,
-        (progress) => updateAttachmentTask(id, { progress }),
-        prepared
-      );
-      session.cancel = operation.cancel;
-      updateAttachmentTask(id, { cancel: operation.cancel });
-      const result = await operation.promise;
+      const result = await onMutateAttachment(prepared, async () => {
+        if (session.cancelled) throw new LocalizedError(t('compose.cancelAttachmentRetry'));
+        const operation = uploadDraftAttachment(
+          prepared.draftId!,
+          id,
+          file,
+          prepared.attachmentRevision ?? 0,
+          (progress) => updateAttachmentTask(id, { progress }),
+          prepared
+        );
+        session.cancel = operation.cancel;
+        updateAttachmentTask(id, { cancel: operation.cancel });
+        return operation.promise;
+      });
       if (session.cancelled) return false;
       applyAttachmentResult(result);
       attachmentTasks = attachmentTasks.filter((task) => task.id !== id);
@@ -500,7 +509,8 @@
       await session?.finished;
       const draftId = input.draftId;
       if (draftId && !draftConflict) {
-        applyAttachmentResult(await deleteDraftAttachment(draftId, task.id, input.attachmentRevision ?? 0, input));
+        const observed = $state.snapshot(input);
+        applyAttachmentResult(await onMutateAttachment(observed, () => deleteDraftAttachment(draftId, task.id, observed.attachmentRevision ?? 0, observed)));
       }
       attachmentTasks = attachmentTasks.filter((candidate) => candidate.id !== task.id);
     } catch (error) {
@@ -533,7 +543,8 @@
     if (attachmentDisabled || !input.draftId) return;
     activeAttachmentOperations += 1;
     try {
-      applyAttachmentResult(await deleteDraftAttachment(input.draftId, attachmentId, input.attachmentRevision ?? 0, input));
+      const observed = $state.snapshot(input);
+      applyAttachmentResult(await onMutateAttachment(observed, () => deleteDraftAttachment(observed.draftId!, attachmentId, observed.attachmentRevision ?? 0, observed)));
     } catch (error) {
       checkAttachmentOutcome(error);
       attachmentMutationError = displayError(error, t('compose.deleteAttachmentFailed'));
@@ -547,7 +558,8 @@
     activeAttachmentOperations += 1;
     const filename = renameValues[attachmentId]?.trim() ?? '';
     try {
-      applyAttachmentResult(await renameDraftAttachment(input.draftId, attachmentId, filename, input.attachmentRevision ?? 0, input));
+      const observed = $state.snapshot(input);
+      applyAttachmentResult(await onMutateAttachment(observed, () => renameDraftAttachment(observed.draftId!, attachmentId, filename, observed.attachmentRevision ?? 0, observed)));
     } catch (error) {
       checkAttachmentOutcome(error);
       attachmentMutationError = displayError(error, t('compose.renameAttachmentFailed'));
@@ -988,8 +1000,8 @@
           {#if draftConflict.id}
             <Button variant="outline" size="sm" disabled={saveDisabled} onclick={() => onLoadServerDraft?.()}>{t('compose.loadServerDraft')}</Button>
           {/if}
-          <Button variant="outline" size="sm" disabled={saveDisabled} onclick={() => onSaveDraftCopy?.()}>{t('compose.saveDraftCopy')}</Button>
-          {#if draftConflict.sentAt}
+          {#if onSaveDraftCopy}<Button variant="outline" size="sm" disabled={saveDisabled} onclick={() => onSaveDraftCopy?.()}>{t('compose.saveDraftCopy')}</Button>{/if}
+          {#if draftConflict.sentAt&&onOverwriteServerDraft}
             <Button variant="primary" size="sm" disabled={saveDisabled} onclick={() => onOverwriteServerDraft?.()}>{t('compose.overwriteDraft')}</Button>
           {/if}
         </div>
@@ -1000,6 +1012,7 @@
   {#snippet footer()}
     <div class="compose-footer-layout flex w-full flex-col gap-3 min-[641px]:flex-row min-[641px]:items-center min-[641px]:justify-between">
       <div class="compose-footer-meta flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        {#if onCheckSave}<Button variant="outline" size="sm" disabled={authExpired||checkSavePending} loading={checkSavePending} onclick={()=>void onCheckSave?.()}>{t('compose.typedCheckDraft')}</Button>{/if}
         <div class="compose-meta-tools hidden shrink-0 items-center max-[641px]:flex">
           <div class="relative">
             <IconButton ariaLabel={t('compose.attachFile')} ariaDescribedBy={readyAttachmentCount ? 'compose-mobile-attachment-count' : undefined} title={t('compose.attachFile')} tooltipSide="top" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" /></IconButton>

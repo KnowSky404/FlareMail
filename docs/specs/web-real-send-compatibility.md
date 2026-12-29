@@ -210,3 +210,60 @@ The prior positive 55 screenshots/results describe the pre-Stage-B source only.
 Actual positive schema56 UI send needs the separately reviewed typed editor
 integration; the backend's own actual schema56 synthetic provider harness is
 independent evidence, not physical UI or real provider acceptance.
+
+## Explicit typed saves in the Web composer (F2B.2, source only)
+
+The existing New Compose and Drafts editor reads a fresh authenticated send
+mode. Schemas 42–52 retain legacy autosave and explicit actions; unknown mode
+does not authorize any automatic save. On 53–56, autosave is disabled and
+Save, Save and Close, explicit attachment preparation and an enabled Send
+review use only the typed draft client. New manual creation requires both
+the actual New Compose editor and explicit manual-new intent. An existing
+saved draft uses the current strict typed selection/active detail; rich HTML,
+legacy source without a saved typed draft, and copy/overwrite shortcuts do
+not silently downgrade or create another draft. Modern original-source
+Forward and Reply All remain separate reviewed features.
+
+Every mutation rechecks current editor/session and minimal stored proof for
+the effective/original draft. Where Web Locks are supported, legacy rollback
+writes and modern confirmation also use the same immediate owner mutation
+lock as typed save. New typed operations require this lock. A pending typed
+create/patch never becomes permission to use legacy send. A legacy browser
+without Web Locks cannot start new typed operations; existing old workflows
+still read proof before any write. Actual attachment upload, rename, remove
+and cancellation cleanup run under the same owner lock, recheck exact
+editor/draft revision and fresh persisted typed/reply/send proof immediately
+before the request. A preparatory save alone is not admission. Single
+mailbox trash/permanent removal checks exact protected draft or Sent ID;
+unbounded thread/empty-trash removal is deferred when pending proof could
+cover an affected item. Source reply creation uses the same owner lock.
+
+The existing footer/pending strip offers only exact original receipt lookup
+for uncertain typed save, with saved state verified by current canonical
+selection. A positive own-editor recovery adopts exact saved metadata;
+if later keystrokes happened it merges only persisted coordinates and keeps
+the newer unsaved values. A different editor or tab never loses its local
+text because an unrelated draft was recovered. Lookup never sends. A durable
+inactive create receipt requires explicit acknowledgment, not reopening or
+recreating. No invented mailbox metrics: typed writes refresh actual mailbox
+state.
+
+On schema56 an enabled real review checks server lineage: manual for
+New/manual draft, reply for the same verified single-reply editor only.
+Reopened source and unknown/Reply All stay closed to real send until their
+own lineage-aware editor is reviewed. The final current typed readback,
+explicit recipients including Bcc, exact text/attachment pins and independent
+V2 preview/confirmation remain authoritative and distinct from delivery.
+The backend derives its exact lineage pin, never a client-supplied kind.
+Source-only local synthetic UI verification is not external mail acceptance.
+
+Hosted shared PRE/production migrations and deployments remain blocked until
+the full compatibility/rollout gates are proven. Rich HTML, authoritative
+forward and original-file copy, reopened source editors, and physical native
+acceptance remain separate work; no claim of full production Web parity.
+Modern attachment retry/cancel within the current editor does not imply
+reopened pending/failed attachment recovery: the typed readback accepts only
+ready file pins, so this case must remain visibly unavailable until an exact
+scoped recovery flow is reviewed. The backend still enforces schema and
+revision at write time; changing hosted schema under an active old Web
+session is not an accepted rollout plan.
