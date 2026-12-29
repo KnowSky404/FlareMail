@@ -1,12 +1,12 @@
-# Native real send v2 · S4B/C staged durable intent and outcome (source-only)
+# Native real send v2 · durable intent and outcome (source-only)
 
 Schema 53 is now registered **in source** as the formal append-only
 [migration 0053](../../migrations/0053_real_send_intents.sql), with matching
 schema.sql table/trigger definitions and explicit runtime compatibility.
-This is not a deployment, enabled real send route, live migration,
+This is not a deployment, enabled real send runtime, live migration,
 or evidence that any hosted database is at 53. Existing storage schemas
 42–52 remain supported (including the shared PRE schema43); only real
-storage at 53 is eligible for the dormant kernel. Fixture tests apply the
+storage at 53 is eligible for the real kernel. Fixture tests apply the
 actual migration from 52 and follow the full historical chain from 43.
 The actual hosted production/PRE inventory and physical native/Web
 acceptance remain separately gated.
@@ -21,10 +21,11 @@ Web write/send behavior by migrating it to reviewed V2 or another independently
 approved compatible path. Legacy direct send/retry is explicitly blocked on
 53 before rate/claim/provider access; simulation V1 remains 51–52 only.
 Neither normal readiness nor schema version alone enables any new dispatch.
-The separate real V2 API/config, signed provider event handling and
-user-driven recovery are not activated by this migration.
+The [default-closed real V2 API/config source](real-send-v2-http.md) is
+separate from formal schema compatibility; signed provider event handling,
+user-driven recovery and deployment remain separately gated.
 
-## Current kernel (internal, no HTTP route)
+## Current kernel (internal, gated HTTP integration)
 
 - `preflightStagedRealSend` accepts a bounded exact current Owner/session,
   typed draft identity, operation `real-v1.<lowercase UUIDv4>`, full current
@@ -51,10 +52,11 @@ user-driven recovery are not activated by this migration.
 - The reviewed pure Resend adapter preparer (S4A) supplies a frozen closure
   with exact provider (resend), key
   `flaremail:confirmed:real-v1.<UUID>`, exact serialized request SHA-256.
-  The claim kernel only consumes its tuple. The S4C dormant orchestrator
+  The claim kernel only consumes its tuple. The S4C orchestrator
   passes the same prepared closure from its live grant to the adapter once
   only after positively observed handoff. Tests inject synthetic transport;
-  no route or live configuration enables dispatch.
+  the real-v2 HTTP route requires explicit dedicated Owner/provider
+  configuration, absent by default. No live configuration has enabled it.
   Synthetic tests use a pure preparer; a separate exact adapter test uses the actual
   `prepareConfirmedResend` serializer and verifies identical SHA and closure identity, with network forbidden.
 - Distinct digest domain `flaremail-confirmed-real-v2`: existing confirmed
@@ -173,8 +175,9 @@ contains outcome, reservedAt, nullable claimedAt, draftConsumed, nullable
 messageId, handoffObserved, nullable observedAt/reason/remoteStatus/providerMessageId
 and retryAllowed:false, plus correlation fields. No observation means
 observedAt=null, which differs from an explicit unknown observation.
-No recipient, body, key, fence or adapter closure is exposed. No route
-currently exports it. Existing legacy/fake paths cannot use the real schema
+No recipient, body, key, fence or adapter closure is exposed. The
+[real-v2 GET route](real-send-v2-http.md) permits only scoped lookup,
+including after the dedicated provider flag or key is removed. Existing legacy/fake paths cannot use the real schema
 or keys; ordinary retry already blocks the entire `flaremail:confirmed:`
 namespace. Tombstones and one-attempt guards are permanent even after Sent cleanup.
 
@@ -187,9 +190,9 @@ namespace. Tombstones and one-attempt guards are permanent even after Sent clean
 | Typed scope (`db/organization.ts`, `db/composition.ts`, `workspace/composition.ts`, `db/confirmed-send.ts`) | Existing safe typed scopes include 53; real selector remains 53-only and fake send 51–52 only | Keep actual V2 config/read/dispatch boundaries separate |
 | Draft create/file/text (`db/draft-create.ts`, `db/draft-files.ts`, `workspace/draft-text.ts`) | 53 enabled for ordinary unreserved drafts; mutation precheck avoids staging on reserved drafts; transaction triggers remain authoritative | UI recovery explicit, no compensating delete or re-create |
 | Filing/labels/collection/trash (`db/organization.ts`, `workspace/organization.ts`, `workspace/collection-detail.ts`, `workspace/trash-restore.ts`, `db/inline.ts`) | Explicit safe selectors include 53; original proof scopes/unknown delivery freezes unchanged | Hosted performance, UI and privacy acceptance; preserve immutable receipt and no retry |
-| Legacy send/delivery/retry/webhooks | Legacy direct and retry fail closed on 53; old 42–52 preserved; real status/receipt writes protected | Web send parity is a hard rollout gate; wire mutually exclusive V2 policy and scoped receipt; separately allow verified exact-provider-ID event projections |
+| Legacy send/delivery/retry/webhooks | Legacy direct and retry fail closed on 53; old 42–52 preserved; real status/receipt writes protected | Web send parity is a hard rollout gate; V2 dedicated HTTP policy and scoped receipt are source complete; separately allow verified exact-provider-ID event projections |
 | Scripts (`mail-identity-backfill-core.ts` and schema-dependent deploy/migration/readiness scripts) | Formal latest source version 53; S5A local fake HTTP harness explicitly pins migrations through 52 | Actual maintenance/deploy/backfill requires separately approved compatibility plan; no remote command |
-| Native iPhone/iPad | No new wire route, no TestFlight | Exact explicit user confirmation and current owner/draft scope; no legacy fallback; test unknown reservation/claim and manual verified recovery |
+| Native iPhone/iPad | Exact real-v2 wire route defined, no TestFlight | Exact explicit user confirmation and current owner/draft scope; no legacy fallback; test unknown reservation/claim and manual verified recovery |
 
 Use `rg -n 'FLAREMAIL_SCHEMA_VERSION|schema_version.*52' src scripts` as
 the minimum inventory for the future active migration. The current scan had

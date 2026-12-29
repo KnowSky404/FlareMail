@@ -212,6 +212,8 @@ try {
   await data('',{...ids(active),operationId:op(),patch:{to:[{name:'Reader',email:'reader@external.test'}]}},{method:'PATCH'});
   stage('attachment','typed source read; copy, add, rename, export digest+bytes, remove, stale denial; copied original retained');
   if(schema===52){
+    const unavailable=await http('/api/workspace/composition/v2/send/preflight',{status:503});
+    assert.equal((await unavailable.json()).error.code,'REAL_SEND_UNAVAILABLE');
     const preflight=async t=>{const s=await selection(t), c={...ids(s),operationId:`confirmed-v1.${randomUUID()}`,bcc:[]};
       const p=(await data('/send/preflight',c)).preview;assert.equal(p.simulation,true);assert.equal(sendDigest(p,[]),p.previewSha256);
       return {...c,confirm:true,previewSha256:p.previewSha256};};
@@ -241,7 +243,7 @@ try {
     assert.equal((await first('SELECT count(*) AS n FROM workspace_confirmed_sends')).n,2);
     stage('confirmed fake send','cancelled preview had no claim; legacy routes reject confirmed keys; one accepted/submitted not delivered; one injected finish failure unknown, no retry; mismatched receipt denied');
   }else{
-    // Formal migration does not authorize an actual V2 route or provider.
+    // Formal migration and source route do not authorize a real provider.
     const selected=await selection(forward), c={...ids(selected),operationId:`confirmed-v1.${randomUUID()}`,bcc:[]};
     await data('/send/preflight',c,{status:503});
     await data('/send',{...c,previewSha256:'0'.repeat(64),confirm:true},{status:503});
@@ -251,10 +253,27 @@ try {
         headers:{'Idempotency-Key':'synthetic-legacy-on-53'},status:503});
       assert.equal((await legacy.json()).error.code,'LEGACY_SEND_UNAVAILABLE');
     }
+    const real='/api/workspace/composition/v2/send';
+    const realPins={...ids(selected),operationId:`real-v1.${randomUUID()}`,
+      to:[{name:'Reader',email:'reader@external.test'}],cc:[],bcc:[]};
+    const confirm={...realPins,previewSha256:'0'.repeat(64),confirm:true};
+    await http(real+'/preflight',{auth:false,status:401});
+    for(const [path,options] of [
+      [real+'/preflight',{}],
+      [real+'/preflight',{method:'POST',body:encode(realPins)}],
+      [real,{method:'POST',body:encode(confirm)}]
+    ]){
+      const denial=await http(path,{...options,status:503});
+      const error=(await denial.json()).error;
+      assert.equal(error.code,'REAL_SEND_UNAVAILABLE');assert.equal(error.retryable,false);
+    }
+    const absent=await http(real+query(forward.id),{headers:receiptHeaders(realPins.operationId,encode(confirm)),status:404});
+    assert.equal((await absent.json()).error.code,'REAL_SEND_UNCONFIRMED');
+    await http(real,{method:'POST',body:encode(confirm),headers:{origin:'http://untrusted.test'},status:403});
     assert(await first('SELECT id FROM workspace_drafts WHERE id=?',forward.id));
     for(const table of ['workspace_confirmed_sends','workspace_delivery_attempts','workspace_real_send_intents','workspace_real_send_results',
       'workspace_outbound_rate_limits','workspace_outbound_receipts'])assert.equal((await first('SELECT count(*) AS n FROM '+table)).n,0);
-    stage('schema53 send denial','formal real storage present, safe compose/reply/forward/file operations work; V1 fake and legacy direct denied; no intent, receipt, attempt, rate write or provider call');
+    stage('schema53 send denial','formal real storage present, safe compose/reply/forward/file operations work; V1 fake and legacy direct denied; V2 capability/confirm default closed, empty scoped receipt lookup remains available; no intent, receipt, attempt, rate write or provider call');
   }
   assert.deepEqual(await rows('SELECT * FROM email_messages ORDER BY id'),before);
   assert.deepEqual(await rows("SELECT * FROM workspace_attachments WHERE relation_type='inbound' ORDER BY id"),beforeFiles);
