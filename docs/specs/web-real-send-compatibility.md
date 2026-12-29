@@ -267,3 +267,29 @@ ready file pins, so this case must remain visibly unavailable until an exact
 scoped recovery flow is reviewed. The backend still enforces schema and
 revision at write time; changing hosted schema under an active old Web
 session is not an accepted rollout plan.
+
+## F3B.1 typed text-only Forward core (source only)
+
+Schema56 provides a distinct typed Forward path for the current exact active
+Inbox or Sent row and its managed recipient/sender identity. Selection is
+read-only, then the explicit Forward text preview is verified against the
+same revision and identity. It carries **no recipients, RFC reply thread or
+original files**. The one-use preview builds the existing forward candidate
+digest and a separate confirmed typed create plan. No legacy compose or send
+is reachable from this core.
+
+A `forward-create` typed proof reuses the existing durable owner-scoped store
+and mutation lock, containing only the operation/request and expected content
+commitments and draft/identity coordinates, without source text or recipients.
+Only schema56 can issue or recover this proof. Recovery is the exact durable
+create receipt GET and fresh canonical active draft selection/classifier of
+`forward` (or a non-adoptable inactive tombstone); no fallback to manual,
+legacy save, another create or a provider call. Prior manual/PATCH proof wire
+and behavior are unchanged. A closed or stale proof does not authorize
+another write.
+
+The core is not yet wired into the rendered Forward action. The next bounded
+UI tranche will require explicit recipient input and fresh server lineage
+review, including reopened drafts; original-file copy and pending attachment
+recovery remain separate. Hosted schema changes, actual delivery and full
+Web parity remain outside this source tranche.

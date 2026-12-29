@@ -1,6 +1,7 @@
 /** Local synthetic browser fixture entry (never imported by the app). */
 import { probeWebSendMode } from '../../src/lib/client/web-real-send';
-import { prepareWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,readWebTypedDraft,webTypedDraftStore,type WebTypedDraft } from '../../src/lib/client/web-typed-draft';
+import { fetchMailboxPage } from '../../src/lib/client/workspace-api';
+import { cancelWebForwardPreview,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,prepareWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,readWebTypedDraft,webTypedDraftStore,type WebTypedDraft,type WebForwardPreview } from '../../src/lib/client/web-typed-draft';
 import type { ComposeInput,WorkspaceSnapshot } from '../../src/lib/domain/mail';
 const owner='synthetic-owner',addressId='synthetic-address',domainId='synthetic-domain';
 const directory=[{id:addressId,domainId,email:'owner@native.test',displayName:'Synthetic owner',lifecycleStatus:'active',sendEnabled:true,isDefaultSender:true,domainEnabled:true,resendStatus:'verified',resendSendingStatus:'enabled',resendCheckedAt:'2026-12-29T00:00:00.000Z',resendCheckFailed:false,sendReady:true}] as const satisfies WorkspaceSnapshot['mailIdentityOptions']['addresses'];
@@ -64,4 +65,50 @@ async function recoverDurable(active:boolean){
   if(r.kind!=='committed-inactive')throw Error('durable inactive create did not return tombstone');
   store().dismiss(r.proof);return {draftId:r.id,active:false};
 }
-Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable}});
+let pendingForward:WebForwardPreview|null=null;
+async function reviewForward(folder:'inbox'|'sent',subject:string){
+  const mode=await probeWebSendMode();assert(mode.schemaVersion===56);
+  const {page}=await fetchMailboxPage(new URLSearchParams({folder,section:folder,limit:'40'}));
+  const source=page.messages.find(m=>m.subject===subject);if(!source)throw Error('Synthetic forward source missing');
+  const selected=await selectWebForwardDraft(mode,source,directory);
+  pendingForward=await previewWebForwardDraft(mode,selected);
+  assert(pendingForward.subject==='Fwd: '+subject&&pendingForward.body.startsWith('\n\n---------- Forwarded message ----------\n'));
+  return {subject:pendingForward.subject,quoted:pendingForward.body};
+}
+function cancelForward(){if(!pendingForward)throw Error('no preview');cancelWebForwardPreview(pendingForward);pendingForward=null;}
+async function createForward(lost:boolean){
+  const mode=await probeWebSendMode(),preview=pendingForward;if(!preview)throw Error('no preview');pendingForward=null;
+  const plan=prepareWebForwardCreate(mode,preview);
+  const r=await commitWebTypedDraft(mode,plan,store(),directory);
+  if(lost){
+    if(r.kind!=='lookup-only')throw Error('expected uncertain forward create');
+    assert(r.proof.kind==='forward-create'&&r.proof.draftId===null&&r.proof.issuedSchema===56);
+    return {operationId:r.proof.operationId};
+  }
+  if(r.kind!=='saved')throw Error('forward create not verified');
+  assert(r.draft.lineage==='forward'&&r.draft.content.subject===preview.subject&&r.draft.content.body===preview.body);
+  assert([r.draft.content.to,r.draft.content.cc,r.draft.content.bcc,r.draft.content.replyTo,r.draft.content.attachments].every(v=>v.length===0));
+  assert(r.draft.content.inReplyTo===null&&r.draft.content.references===null);
+  store().dismiss(r.proof);
+  return {draftId:r.draft.target.id};
+}
+async function recoverForward(active:boolean){
+  const mode=await probeWebSendMode(),pending=store().list(owner);
+  assert(mode.schemaVersion===56&&pending.length===1&&pending[0].kind==='forward-create');
+  const r=await lookupWebTypedDraft(mode,pending[0],directory);
+  if(active){
+    if(r.kind!=='saved')throw Error('forward durable active not recovered');
+    assert(r.draft.lineage==='forward'&&r.draft.content.to.length===0&&r.draft.content.cc.length===0&&r.draft.content.bcc.length===0&&r.draft.content.attachments.length===0&&r.draft.content.inReplyTo===null&&r.draft.content.references===null);
+    store().dismiss(r.proof);return {draftId:r.draft.target.id,active:true};
+  }
+  if(r.kind!=='committed-inactive')throw Error('forward durable inactive not returned');
+  store().dismiss(r.proof);return {draftId:r.id,active:false};
+}
+async function checkForwardPending(){
+  const mode=await probeWebSendMode(),pending=store().list(owner);
+  assert(pending.length===1&&pending[0].kind==='forward-create');
+  const result=await lookupWebTypedDraft(mode,pending[0],directory);
+  assert(result.kind==='lookup-only'&&store().list(owner).length===1);
+  return result.kind;
+}
+Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable,reviewForward,cancelForward,createForward,recoverForward,checkForwardPending}});
