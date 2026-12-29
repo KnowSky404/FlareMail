@@ -10,12 +10,13 @@ import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { commitComposition, compositionReceipt, compositionRow, hasCompositionStorage, reserveComposition,
   type CompositionRow } from '$lib/server/db/composition';
 import { draftGuardFailed } from '$lib/server/db/drafts';
+import { hasCreateStorage } from '$lib/server/db/draft-create';
 import type { Actor } from '$lib/server/db/organization';
 import { ApiError } from '$lib/server/http/api';
 import { getRequestEnv, requireWorkspaceMailboxSession } from '$lib/server/workspace-api';
 import { attachmentExport } from './attachment-export';
 import { plainText } from './collection-detail';
-import { changedFields, composeLocal, conflict, decode, digest, editable, exact, identifier, identities, invalid } from './composition-fields';
+import { changedFields, composeLocal, conflict, decode, digest, editable, exact, identifier, identities, invalid, sourceMode, verifyThread } from './composition-fields';
 import { nextDraftTime } from './draft-version';
 import { cleanupKeyHasEntityScope } from './r2-cleanup';
 
@@ -130,16 +131,45 @@ export async function selectComposition(env: CloudflareEnv,a: Actor,bytes: Uint8
     attachmentRevision: row.attachmentRevision,attachments: files.map(fileInfo) };
 }
 
+async function requireReplyStorage(env: CloudflareEnv) {
+  if (!await hasCreateStorage(env.DB)) {
+    throw new ApiError(503,'COMPOSITION_UNAVAILABLE','当前版本不支持单人回复草稿。',undefined,undefined,false);
+  }
+}
+
+export async function replyAvailability(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
+  if (bytes[0]===0xef && bytes[1]===0xbb && bytes[2]===0xbf) invalid();
+  const { input,t } = parseComposition(a,bytes,['revision']);
+  const { revision } = input;
+  if (t.entityKind !== 'inbound' || t.folder !== 'inbox' || !digest(revision)) invalid();
+  await requireReplyStorage(env);
+  const source = await loadComposition(env,a,t);
+  if (revision !== source.revision || source.row.archivedAt !== null) conflict();
+  verifyThread(source.row);
+  composeLocal(source.row,'reply',null);
+  await source.recheck();
+  await requireReplyStorage(env);
+  return { version: 1,ownerUserId: a.userId,target: t,revision,mode: 'reply' as const,available: true };
+}
+
 export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
   const { input,t } = parseComposition(a,bytes,['revision','mode','includeText','attachments']);
   const { revision,mode,includeText,attachments } = input;
-  if (t.entityKind === 'draft' || !digest(revision) || (mode !== 'replyAll' && mode !== 'forward')
+  if (t.entityKind === 'draft' || !digest(revision) || !sourceMode(mode) || (mode === 'reply' && (t.entityKind !== 'inbound' || t.folder !== 'inbox'))
     || typeof includeText !== 'boolean' || !Array.isArray(attachments) || attachments.length>3
-    || (mode === 'replyAll' && attachments.length) || (mode === 'forward' && !includeText && !attachments.length)) invalid();
+    || (mode !== 'forward' && attachments.length) || (mode === 'forward' && !includeText && !attachments.length)) invalid();
+  if (mode === 'reply') {
+    if (bytes[0]===0xef && bytes[1]===0xbb && bytes[2]===0xbf) invalid();
+    await requireReplyStorage(env);
+  }
   const source = await loadComposition(env,a,t);
   if (revision !== source.revision) conflict();
+  if (mode === 'reply') {
+    if (source.row.archivedAt !== null) conflict();
+    verifyThread(source.row);
+  }
   const quote = includeText ? await plainText(env,source.row) : null;
-  const draft = composeLocal(source.row,mode === 'replyAll',quote);
+  const draft = composeLocal(source.row,mode,quote);
   const chosen = [];
   const seen = new Set<string>();
   for (const pin of attachments) {
@@ -161,6 +191,7 @@ export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint
     chosen.push({ ...fileInfo(f),exportRevision: pin.exportRevision,inboxRevision: pin.inboxRevision });
   }
   await source.recheck();
+  if (mode === 'reply') await requireReplyStorage(env);
   return { version: 1,ownerUserId: a.userId,target: t,revision,mode,includeText,localOnly: true,
     draft: { ...draft,attachments: chosen } };
 }

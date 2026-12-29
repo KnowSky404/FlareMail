@@ -931,6 +931,43 @@ verify HEAD metadata without transferring file contents. Removal schedules
 delayed cleanup. No synchronous R2 deletion occurs. Object checks cannot
 lock R2 against a later external change.
 
+### Discover and build a single-recipient Reply (schemas 49–52)
+
+After the ordinary active Inbox selection, optionally check
+`POST /api/workspace/composition/v1/reply/availability` with exactly
+`{ownerUserId,target,revision}`, where `target` is the current typed inbound
+Inbox selection. Use the same authenticated same-origin JSON request,
+at most 8192 bytes, without BOM, query or receipt headers. Successful `data` has
+exactly `{version:1,ownerUserId,target,revision,mode:"reply",available:true}`.
+This is a read-only eligibility observation, not confirmation; it does not
+return message content or download body or attachment objects. The selected
+source revision still pins stored row and file metadata. Require the exact
+Owner, target and revision. A missing route (old server), unavailable storage,
+unauthenticated, stale or unsafe selection cannot enable Reply and is never
+a reason to fall back to Reply All or legacy send.
+
+Only the nonarchived active inbound Inbox source qualifies. The service
+requires exactly one unambiguous valid visible From header matching the stored
+sender; missing header or transport-envelope fallback is not authority. When
+Reply-To is present, exactly one header with exactly one valid mailbox must
+agree with the canonical stored Reply-To; an empty, duplicated, malformed or
+mismatched header fails closed, without falling back to From. When absent,
+the stored Reply-To must be empty and the verified visible From is used.
+Exclude owned identities, including retired aliases, plus variants, profile
+and login email, and local catch-all domains. Neither original To/Cc/Bcc nor
+envelope recipients are used. Unsupported header syntax is refused rather
+than reconstructed; this uses stored canonical evidence, not raw RFC recovery.
+
+Use the ordinary selection-bound POST `/preview` below with
+`mode:"reply"`, `attachments:[]`, and explicit `includeText: true|false`.
+The server independently regenerates the single external recipient and
+normalized thread: exactly one To, empty Cc, no files, Re subject and optional
+verified plain-text quote. Strict normalized thread validation applies to the
+availability check, preview and saved draft. No Sent or archived sources;
+invalid input is 400, an unsafe or changed source is 409, unavailable schema
+or create storage is 503. The existing schema 43 and legacy client contracts
+are unchanged. No schema migration is required. No send or automatic read.
+
 ### Build an unsaved reply-all or forward
 
 POST `/preview` with exactly `{ownerUserId,target,revision,mode,includeText,attachments}`
@@ -964,8 +1001,9 @@ draft creation, mark-read, HTML loading, file download, upload or send.
 
 ### Save a confirmed Reply All or Forward preview (schemas 49–52)
 
-Use the existing selection and preview above. Only unarchived, active
-Inbox or Sent sources with an exact current managed identity qualify. Review
+Use the existing selection and preview above, including the separately
+negotiated single-recipient Reply mode. Only unarchived, active Inbox or
+Sent sources with an exact current managed identity qualify. Review
 the complete preview including the sender, visible participants, threading
 and quote. Require explicit confirmation of **this unchanged preview**.
 If any file is selected, stop. Never silently strip file references.
@@ -990,10 +1028,12 @@ file references, message IDs, source content or delivery options are accepted.
 ```
 
 Copy `target`, `revision`, `mode` and `includeText` exactly from the confirmed
-preview. Both modes require an empty attachment array. For `forward` require
-`includeText:true`, no recipients and no thread. For `replyAll` allow either
-quote choice. Only validated visible roles and the normalized reply chain
-from the preview are retained. No parent means no thread. Partial or
+preview. All three modes require an empty attachment array. For `forward` require
+`includeText:true`, no recipients and no thread. For `replyAll` and `reply`
+allow either quote choice. Single `reply` additionally requires an active
+unarchived typed inbound Inbox source and independently checks exactly one
+actual recipient with empty Cc; no client-side cropping of Reply All. Only
+validated visible roles and the normalized reply chain from the preview are retained. No parent means no thread. Partial or
 unsupported message ID chains are rejected. Each References or In-Reply-To
 field must use all bare IDs or all angle-bracketed IDs in ASCII. Mixed
 formats or non-ASCII IDs return 409 before staging. The new draft has no copied
@@ -1027,6 +1067,8 @@ JSON escapes denote the decoded scalars including the decomposed accent.
 ```
 
 Expected digest is `81b83151e2f536d2e6487560b2f9ea101a89527fdf36902444a84ee55ad95433`.
+With only the literal mode changed to `reply`, the expected digest is
+`80240150208c89b3e7b26868cbedee7409c99c54fb3adbe00495a13bdac72f95`.
 This digest checks client/server agreement. The server independently
 regenerates the candidate and checks its source inside the draft insert.
 Quoted object bytes must match the stored SHA-256. Object versions are

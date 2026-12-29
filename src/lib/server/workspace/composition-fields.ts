@@ -144,50 +144,127 @@ export function changedFields(row: CompositionRow, patch: Record<string,unknown>
   return fields;
 }
 
-export function composeLocal(row: CompositionRow, reply: boolean, quote: string | null) {
+export type SourceMode = 'reply' | 'replyAll' | 'forward';
+
+export function sourceMode(value: unknown): value is SourceMode {
+  return value === 'reply' || value === 'replyAll' || value === 'forward';
+}
+
+// The general address-list parser intentionally tolerates separators and
+// empty tokens. For authoritative single Reply, reject those ambiguities
+// before parsing the one mailbox, including unbalanced quoting or brackets.
+function singleMailbox(value: string): MailAddress {
+  if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)) conflict();
+  let quoted = false, escaped = false, angled = false, closed = false;
+  for (const char of value) {
+    if (escaped) {
+      if (char !== '"' && char !== '\\') conflict();
+      escaped = false;
+    } else if (quoted) {
+      if (char === '\\') escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') {
+      if (angled || closed) conflict();
+      quoted = true;
+    } else if (char === '<') {
+      if (angled || closed) conflict();
+      angled = true;
+    } else if (char === '>') {
+      if (!angled || closed) conflict();
+      angled = false;
+      closed = true;
+    } else if (/[,;，；()\\]/u.test(char) || (closed && char !== ' ')) conflict();
+  }
+  if (quoted || escaped || angled) conflict();
+  const trimmed = value.trim();
+  if (closed) {
+    const name = trimmed.slice(0,trimmed.indexOf('<')).trim();
+    if (name.includes('"') && !/^"(?:[^"\\]|\\["\\])*"$/u.test(name)) conflict();
+  } else if (trimmed.includes('"')) conflict();
+  const parsed = inspectAddressList(value);
+  if (parsed.length !== 1 || !parsed[0].address) conflict();
+  try { return address(parsed[0].address); } catch { conflict(); }
+}
+
+// A single Reply must never be synthesized by taking the first recipient
+// from Reply All: the authoritative header itself must identify one person.
+function singleReplyRecipient(row: CompositionRow): MailAddress {
+  if (row.entityKind !== 'inbound' || row.folder !== 'inbox' || row.archivedAt !== null) conflict();
+  const replyTo = stored(row.replyJson);
+  if (!replyTo || replyTo.length > 1) conflict();
+  let headers: unknown;
+  try { headers = JSON.parse(row.evidence); } catch { conflict(); }
+  if (!Array.isArray(headers) || headers.some(h => !h || typeof h.name !== 'string' ||
+    typeof h.value !== 'string' || /[\r\n\0]/u.test(h.value))) conflict();
+  const matching = (name: string) => headers.filter(h => h.name.toLowerCase() === name);
+  const from = matching('from');
+  // A valid visible From must exist even with Reply-To. Never treat the
+  // SMTP envelope fallback, duplicated header or lossy stored list as authority.
+  if (from.length !== 1) conflict();
+  const storedFrom = singleMailbox(row.sender);
+  if (singleMailbox(from[0].value).email !== storedFrom.email) conflict();
+  const declared = matching('reply-to');
+  // A malformed, empty or duplicated explicit Reply-To must not silently
+  // fall back to From, even when ingest stored an empty canonical list.
+  if (declared.length !== Number(replyTo.length > 0)) conflict();
+  if (!replyTo.length) return storedFrom;
+  if (singleMailbox(declared[0].value).email !== replyTo[0].email) conflict();
+  return replyTo[0];
+}
+
+// Retain the historical Reply All/Forward semantics; only direct Reply uses
+// the newly strict single-recipient authority check.
+export function composeLocal(row: CompositionRow, mode: SourceMode, quote: string | null) {
+  const reply = mode !== 'forward';
   const { from,own } = identities(row);
   const seen = new Set<string>();
   const to: MailAddress[] = [], cc: MailAddress[] = [];
   let inReplyTo: string | null = null, references: string | null = null;
   if (reply) {
-    const visible = stored(row.toJson,row.entityKind === 'message' ? row.recipient : '');
-    const copies = stored(row.ccJson);
-    const replyTo = stored(row.replyJson);
-    if (!visible || !copies || !replyTo || (!copies.length && row.cc.trim())) conflict();
-    if (row.entityKind === 'inbound') {
-      // Ingest can fall back to SMTP MAIL FROM when the visible From header
-      // is missing. Never turn that transport fallback into a recipient.
-      const headers: { name: string; value: string }[] | null = JSON.parse(row.evidence);
-      if (!headers || headers.some(h => typeof h.value !== 'string' || /[\r\n\0]/u.test(h.value))) conflict();
-      const matching = (name: string) => headers.filter(h => h.name.toLowerCase() === name);
-      const declared = matching('reply-to');
-      if (declared.length !== Number(replyTo.length>0)) conflict();
-      const source = replyTo.length ? declared : matching('from');
-      if (source.length !== 1) conflict();
-      const parsed = inspectAddressList(source[0].value);
-      const expected = replyTo.length ? replyTo : inspectAddressList(row.sender).map(v => v.address);
-      if (!expected.length || parsed.length !== expected.length ||
-        parsed.some((v,i) => !v.address || v.address.email !== expected[i]?.email)) conflict();
-    }
-    const add = (list: MailAddress[], values: MailAddress[]) => {
-      for (const value of values) {
-        if (own(value.email) || seen.has(value.email)) continue;
-        seen.add(value.email);
-        list.push(value);
+    if (mode === 'reply') {
+      const recipient = singleReplyRecipient(row);
+      if (own(recipient.email)) conflict();
+      to.push(recipient);
+    } else {
+      const visible = stored(row.toJson,row.entityKind === 'message' ? row.recipient : '');
+      const copies = stored(row.ccJson);
+      const replyTo = stored(row.replyJson);
+      if (!visible || !copies || !replyTo || (!copies.length && row.cc.trim())) conflict();
+      if (row.entityKind === 'inbound') {
+        // Ingest can fall back to SMTP MAIL FROM when the visible From header
+        // is missing. Never turn that transport fallback into a recipient.
+        const headers: { name: string; value: string }[] | null = JSON.parse(row.evidence);
+        if (!headers || headers.some(h => typeof h.value !== 'string' || /[\r\n\0]/u.test(h.value))) conflict();
+        const matching = (name: string) => headers.filter(h => h.name.toLowerCase() === name);
+        const declared = matching('reply-to');
+        if (declared.length !== Number(replyTo.length>0)) conflict();
+        const source = replyTo.length ? declared : matching('from');
+        if (source.length !== 1) conflict();
+        const parsed = inspectAddressList(source[0].value);
+        const expected = replyTo.length ? replyTo : inspectAddressList(row.sender).map(v => v.address);
+        if (!expected.length || parsed.length !== expected.length ||
+          parsed.some((v,i) => !v.address || v.address.email !== expected[i]?.email)) conflict();
       }
-    };
-    if (row.folder === 'sent') add(to,visible);
-    else {
-      if (replyTo.length) add(to,replyTo);
-      else if (row.senderName !== null) add(to,[address({ name: row.senderName,email: row.sender })]);
+      const add = (list: MailAddress[], values: MailAddress[]) => {
+        for (const value of values) {
+          if (own(value.email) || seen.has(value.email)) continue;
+          seen.add(value.email);
+          list.push(value);
+        }
+      };
+      if (row.folder === 'sent') add(to,visible);
       else {
-        const parsed = inspectAddressList(row.sender);
-        if (parsed.length !== 1 || !parsed[0].address || /[\r\n\0]/u.test(row.sender)) conflict();
-        add(to,[address(parsed[0].address)]);
+        if (replyTo.length) add(to,replyTo);
+        else if (row.senderName !== null) add(to,[address({ name: row.senderName,email: row.sender })]);
+        else {
+          const parsed = inspectAddressList(row.sender);
+          if (parsed.length !== 1 || !parsed[0].address || /[\r\n\0]/u.test(row.sender)) conflict();
+          add(to,[address(parsed[0].address)]);
+        }
+        add(cc,visible);
       }
-      add(cc,visible);
+      add(cc,copies);
     }
-    add(cc,copies);
     if (!to.length) conflict();
     validRecipients(addresses(to),addresses(cc),[]);
     const parent = row.parent && normalizeMessageId(row.parent);
@@ -202,5 +279,27 @@ export function composeLocal(row: CompositionRow, reply: boolean, quote: string 
   const subject = row.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? row.subject : prefix+' '+row.subject;
   if (/[\p{Cc}\p{Cs}]/u.test(subject) || utf8ByteLength(subject)>MAIL_LIMITS.subject) conflict();
   const body = quote === null ? '' : reply ? '\n\n> '+quote.replaceAll('\n','\n> ') : '\n\n---------- Forwarded message ----------\n'+quote;
+  if (mode === 'reply' && (utf8ByteLength(body)>1024*1024 || /[\0\p{Cs}]/u.test(body) ||
+    utf8ByteLength((inReplyTo ?? '')+(references ?? ''))>8192)) conflict();
   return { from,to,cc,subject,body,inReplyTo,references };
+}
+
+// Legacy Reply All preview tolerates malformed chains by dropping invalid
+// tokens. Durable replies and single Reply preview require the complete chain.
+export function verifyThread(row: CompositionRow) {
+  if (!row.parent && (row.refs || row.inReplyTo)) conflict();
+  for (const [i,raw] of [row.parent,row.inReplyTo,row.refs].entries()) {
+    if (raw === null || raw === '') continue;
+    // The preview parser ignores bare IDs whenever a bracketed ID is
+    // present. Reject mixed fields and check ASCII before case folding.
+    if (/[^\x20-\x7e]/u.test(raw)) conflict();
+    const ids = raw.split(/ +/u);
+    if (i===0 && ids.length!==1) conflict();
+    const bracketed = raw.startsWith('<');
+    for (const token of ids) {
+      const normalized = normalizeMessageId(token);
+      if (!normalized || token.toLowerCase()!==(bracketed ? '<'+normalized+'>' : normalized)
+        || !/^[a-z0-9_+%!-]+(?:\.[a-z0-9_+%!-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/u.test(normalized)) conflict();
+    }
+  }
 }
