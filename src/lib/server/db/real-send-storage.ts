@@ -1,3 +1,4 @@
+import { draftLineageStorage } from './draft-lineage';
 // Real observations and historic receipts share the exact prior immutable ledger.
 export const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (53,54,55,56))
   AND (SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
@@ -34,7 +35,14 @@ export const historicalRealDeliveryStorage=`${evidenceLedger} AND EXISTS(SELECT 
       WHEN 54 THEN 'real_delivery_evidence_insert' WHEN 55 THEN 'real_delivery_evidence_insert_v55'
       ELSE 'real_delivery_evidence_insert_v56' END))`;
 
-// Keep the hot reserve/claim/handoff/evidence predicate bounded and exact.
+// Delivery notifications and scoped lookup remain available for historical
+// accepted operations on 55, and the corrected marker-specific 56 ledger.
+// The distinct new-submission lane requires 56 plus its immutable lineage.
 export const realDeliveryStorage=`${evidenceLedger}
-  AND EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=55)
-  AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='real_delivery_evidence_insert_v55')`;
+  AND EXISTS(SELECT 1 FROM workspace_schema_metadata m WHERE m.schema_name='flaremail' AND m.schema_version IN (55,56)
+    AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=CASE m.schema_version
+      WHEN 55 THEN 'real_delivery_evidence_insert_v55' ELSE 'real_delivery_evidence_insert_v56' END))`;
+export const realSubmissionStorage=`(${evidenceLedger})
+  AND EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=56)
+  AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='real_delivery_evidence_insert_v56')
+  AND (${draftLineageStorage})`;

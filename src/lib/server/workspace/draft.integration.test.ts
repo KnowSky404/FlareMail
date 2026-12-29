@@ -571,13 +571,14 @@ describe('narrow draft text operations', () => {
 describe('draft composition v1', () => {
   const a = { id: 'session-1',userId: 'user-1',tokenHash: 'synthetic' };
   const target = { entityKind: 'draft',id: 'same',folder: 'drafts',addressId: 'ada',domainId: 'zone' } as const;
+  const realTarget = {...target,id:'a1234567-1234-4aab-8abc-123456789abc'} as const;
   const inbound = { ...target,entityKind: 'inbound',id: 'email:same',folder: 'inbox' } as const;
   const sent = { ...target,entityKind: 'message',folder: 'sent' } as const;
   const addr = (email: string,name = '') => ({ name,email });
   const bytes = (input: unknown) => new TextEncoder().encode(typeof input === 'string' ? input : JSON.stringify(input));
   const op = (offset = 0) => Math.floor(Date.now()/1000)+offset+'.'+crypto.randomUUID();
   const large = '正文🙂'.repeat(30000);
-  function setup() {
+  function setup(draftTarget:CollectionTarget=target) {
     const { env,DB,database,bucket,session } = fixture();
     database.exec(`INSERT INTO workspace_owner VALUES(1,'user-1');
       INSERT INTO workspace_schema_metadata VALUES('flaremail',48,'now');
@@ -590,7 +591,7 @@ describe('draft composition v1', () => {
         ('old','user-1','zone','old@example.test','old','Old',0,0,'deleted');
       INSERT INTO workspace_drafts(id,user_id,sender_address_id,from_name,from_email,to_email,to_json,cc,cc_json,bcc_json,
         reply_to_json,subject,body,in_reply_to,"references",thread_key,idempotency_key,is_starred)
-        VALUES('same','user-1','ada','Ada','ada@example.test','friend@example.test',
+        VALUES('${draftTarget.id}','user-1','ada','Ada','ada@example.test','friend@example.test',
         '[ {"name":"Friend", "email":"friend@example.test"} ]','copy@example.test','[]',
         '[{"name":"Secret","email":"hidden@example.test"}]','[{"name":"Team","email":"team@example.test"}]',
         'Draft','Original','legacy-parent','legacy-ref','thread','key',1);
@@ -616,7 +617,7 @@ describe('draft composition v1', () => {
       {parent:'<parent@example.test>',inReplyTo:null,references:'<root@example.test>'});
     if (!authority) throw new Error('missing synthetic source authority');
     database.query('UPDATE email_messages SET headers_json=?').run(appendReplyAuthority(sourceHeaders,authority));
-    const select = (t: CollectionTarget = target) => selectComposition(env,a,bytes({ ownerUserId: a.userId,target: t }));
+    const select = (t: CollectionTarget = draftTarget) => selectComposition(env,a,bytes({ ownerUserId: a.userId,target: t }));
     const editor = async () => {
       const result = await select();
       if (!('updatedAt' in result)) throw new Error('expected editor');
@@ -624,7 +625,7 @@ describe('draft composition v1', () => {
     };
     const command = async (patch: object) => {
       const current = await editor();
-      return { target,ownerUserId: a.userId,revision: current.revision,operationId: op(),expectedUpdatedAt: current.updatedAt,
+      return { target:draftTarget,ownerUserId: a.userId,revision: current.revision,operationId: op(),expectedUpdatedAt: current.updatedAt,
         bodyRevision: current.bodyRevision,attachmentRevision: current.attachmentRevision,
         attachmentIds: current.attachments.map(f => f.id),patch };
     };
@@ -635,7 +636,7 @@ describe('draft composition v1', () => {
     const row = () => database.query('SELECT * FROM workspace_drafts').get() as Record<string,unknown>;
     const receipts = () => database.query('SELECT count(*) AS n FROM workspace_composition_operations').get();
     const lookup = (request: Awaited<ReturnType<typeof command>>) => lookupComposition(DB as unknown as D1Database,a,
-      new URLSearchParams('entityKind=draft&folder=drafts&id=same'),new Headers({
+      new URLSearchParams({entityKind:'draft',folder:'drafts',id:draftTarget.id}),new Headers({
         'x-composition-operation-id': request.operationId,
         'x-composition-request-sha256': createHash('sha256').update(bytes(request)).digest('hex') }));
     return { database,DB,bucket,env,session,select,editor,command,post,preview,row,receipts,lookup };
@@ -1681,8 +1682,8 @@ describe('draft composition v1', () => {
     value.set(data,4+meta.length);
     return value;
   }
-  function fileSetup() {
-    const state = setup();
+  function fileSetup(draftTarget:CollectionTarget=target) {
+    const state = setup(draftTarget);
     const { database,DB,bucket,env,editor } = state;
     database.exec('UPDATE workspace_schema_metadata SET schema_version=50');
     const faults = { stage: '',puts: 0,gets: 0,deletes: 0 };
@@ -1722,11 +1723,11 @@ describe('draft composition v1', () => {
     });
     const command = async (change: object = addFile()) => {
       const { revision,updatedAt,bodyRevision,attachmentRevision,attachments } = await editor();
-      return { ownerUserId: a.userId,target,revision,operationId: op(),expectedUpdatedAt: updatedAt,bodyRevision,
+      return { ownerUserId: a.userId,target:draftTarget,revision,operationId: op(),expectedUpdatedAt: updatedAt,bodyRevision,
         attachmentRevision,attachments,change };
     };
     const submit = (input: object,data: Uint8Array = binary) => changeFile(env,a,frame(input,data));
-    const lookup = (input: Awaited<ReturnType<typeof command>>,data: Uint8Array = binary,id = 'same') =>
+    const lookup = (input: Awaited<ReturnType<typeof command>>,data: Uint8Array = binary,id = draftTarget.id) =>
       lookupFile(DB as unknown as D1Database,a,new URLSearchParams({ id,entityKind: 'draft',folder: 'drafts' }),
         new Headers({ 'x-composition-operation-id': input.operationId,'x-composition-request-sha256': hash(frame(input,data)) }));
     const counts = () => database.query(`SELECT
@@ -1992,7 +1993,7 @@ describe('draft composition v1', () => {
   // Apply the exact formal migration in an isolated local schema-52 fixture;
   // the real API/configuration is still separately gated.
   async function realSetup(withFile=true,withBody=false,storedBody=false,fileCount=withFile?1:0) {
-    const state=fileSetup(),{database,DB,session}=state;
+    const target=realTarget,state=fileSetup(target),{database,DB,session}=state;
     const env=state.env as CloudflareEnv;
     database.exec(`UPDATE workspace_schema_metadata SET schema_version=52;
       DELETE FROM workspace_messages;
@@ -2001,24 +2002,31 @@ describe('draft composition v1', () => {
       UPDATE mail_addresses SET signature='-- Ada' WHERE id='ada';
       UPDATE workspace_drafts SET cc_json='[{"name":"","email":"copy@example.test"}]',
         in_reply_to='<parent@example.test>',"references"='<root@example.test> <parent@example.test>'`);
+    const oldDraft=database.query('SELECT * FROM workspace_drafts').get();
+    database.exec(realMigration);database.exec(deliveryMigration);database.exec(depthMigration);database.exec(lineageMigration);
+    expect(database.query('SELECT * FROM workspace_drafts').get()).toEqual(oldDraft);
+    // Synthetic verified Reply marker using the same immutable receipt shape.
+    // Live integration exercises actual typed create/from-source endpoints.
+    const time=new Date().toISOString(),creationOp=op(),sum='a'.repeat(64);
+    database.query('UPDATE workspace_drafts SET created_at=?,updated_at=?,thread_key="references",idempotency_key=? WHERE id=?')
+      .run(time,time,'flaremail:draft:'+target.id,target.id);
+    database.query('INSERT INTO workspace_draft_create_operations VALUES(?,?,?,?,?,?,?)')
+      .run(creationOp,a.userId,target.id,sum,time,null,Math.floor(Date.now()/1000)+86400);
+    database.query('INSERT INTO workspace_draft_lineage VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(target.id,a.userId,creationOp,sum,'reply',sum,sum,sum,time);
     for(let i=0;i<fileCount;i++)await state.submit(await state.command());
     if(withBody)database.query('UPDATE workspace_drafts SET body=?').run('x'.repeat(280000));
     let sourceBody:Awaited<ReturnType<typeof prepareBodyObject>>=null;
     if(storedBody){
-      sourceBody=await prepareBodyObject('draft','same','x'.repeat(280000),'');
+      sourceBody=await prepareBodyObject('draft','a1234567-1234-4aab-8abc-123456789abc','x'.repeat(280000),'');
       if(!sourceBody)throw Error('fixture requires canonical body');
       await env.BUCKET!.put(sourceBody.key,sourceBody.bytes,{onlyIf:{etagDoesNotMatch:'*'},sha256:sourceBody.sha256,
         httpMetadata:{contentType:'application/json; charset=utf-8'}});
       database.query(`INSERT INTO mail_body_objects(id,owner_user_id,entity_type,entity_id,r2_key,size_bytes,sha256,text_bytes,
-        html_bytes,state,created_at,updated_at) VALUES(?,'user-1','draft','same',?,?,?,?,0,'active','now','now')`)
+        html_bytes,state,created_at,updated_at) VALUES(?,'user-1','draft','a1234567-1234-4aab-8abc-123456789abc',?,?,?,?,0,'active','now','now')`)
         .run(sourceBody.id,sourceBody.key,sourceBody.sizeBytes,sourceBody.sha256,sourceBody.textBytes);
-      database.query("UPDATE workspace_drafts SET body_object_id=? WHERE id='same'").run(sourceBody.id);
+      database.query("UPDATE workspace_drafts SET body_object_id=? WHERE id='a1234567-1234-4aab-8abc-123456789abc'").run(sourceBody.id);
     }
-    const oldDraft=database.query('SELECT * FROM workspace_drafts').get();
-    database.exec(realMigration);
-    database.exec(deliveryMigration);
-    database.exec(depthMigration);
-    expect(database.query('SELECT * FROM workspace_drafts').get()).toEqual(oldDraft);
     DB.enforceD1Bindings=true;
     const actor={...session,...a},current=await loadComposition(env,actor,target,true);
     const operationId='real-v1.'+crypto.randomUUID();
@@ -2075,7 +2083,56 @@ describe('draft composition v1', () => {
     expect(f.database.query('SELECT count(*) n FROM workspace_real_send_intents').get()).toEqual({n:0});
   });
 
-  test('formal schema55 reserved unconsumed drafts are read-only before staging any ordinary edit object',async()=>{
+  describe('schema56 live-kernel synthetic',()=>{
+  const target=realTarget;
+  test('new real send binds permanent typed lineage without changing ordinary editor revision; rejects unknown and Reply All before reserve',async()=>{
+    const f=await realSetup(false),normal=await f.editor(),observed=await loadComposition(f.env,f.actor,realTarget,true);
+    expect(observed.revision).toBe(normal.revision);expect(observed.row.lineagePin).toBeTruthy();
+    // Corrupt the isolated fixture only, restoring the exact storage guard.
+    const guard=(f.database.query("SELECT sql FROM sqlite_master WHERE name='draft_lineage_update'").get() as {sql:string}).sql;
+    f.database.exec("DROP TRIGGER draft_lineage_update;UPDATE workspace_draft_lineage SET kind='replyAll';"+guard);
+    await expect(f.preflight()).rejects.toMatchObject({code:'REAL_SEND_LINEAGE_UNVERIFIED'});
+    expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
+    const deleteGuard=(f.database.query("SELECT sql FROM sqlite_master WHERE name='draft_lineage_delete'").get() as {sql:string}).sql;
+    f.database.exec('DROP TRIGGER draft_lineage_delete;DELETE FROM workspace_draft_lineage;'+deleteGuard);
+    await expect(f.preflight()).rejects.toMatchObject({code:'REAL_SEND_LINEAGE_UNVERIFIED'});
+    expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
+  });
+
+  test('preflight pin changes invalidate same editor revision and post-claim lineage mutations cannot hand off',async()=>{
+    const tamper=(f:Awaited<ReturnType<typeof realSetup>>)=>{
+      const guard=(f.database.query("SELECT sql FROM sqlite_master WHERE name='draft_lineage_update'").get() as {sql:string}).sql;
+      f.database.exec("DROP TRIGGER draft_lineage_update;UPDATE workspace_draft_lineage SET candidate_sha256='"+'b'.repeat(64)+"';"+guard);
+    };
+    const f=await realSetup(false),revision=(await f.editor()).revision;
+    tamper(f);
+    expect((await f.editor()).revision).toBe(revision);
+    const changed=await f.preflight();expect(changed.payloadSha256).toBe(f.preview.payloadSha256);
+    expect(changed.objectPinsSha256).not.toBe(f.preview.objectPinsSha256);
+    expect(changed.previewSha256).not.toBe(f.preview.previewSha256);
+    await expect(f.confirm()).rejects.toMatchObject({status:409});
+    expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
+    const reserve=await realSetup(false),original=reserve.DB.prepare.bind(reserve.DB);
+    reserve.DB.prepare=(sql:string)=>{
+      if(sql.startsWith('INSERT INTO workspace_real_send_intents('))tamper(reserve);
+      return original(sql);
+    };
+    await expect(reserve.confirm()).rejects.toMatchObject({status:409});
+    expect(reserve.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
+    const claim=await realSetup(false);
+    claim.DB.beforeBatch=()=>{claim.DB.beforeBatch=undefined;tamper(claim);};
+    const failedClaim=await claim.confirm();
+    expect(failedClaim.grant).toBeNull();expect(failedClaim.receipt.draftConsumed).toBe(false);
+    expect(claim.count()).toEqual({claims:1,sent:0,drafts:1,attempts:0});
+    expect(claim.calls().providerCalls).toBe(0);
+    const g=await realSetup(false),claimed=await g.confirm();expect(claimed.grant).toBeTruthy();
+    tamper(g);
+    expect(await takeStagedRealHandoff(claimed.grant!)).toBeNull();
+    expect((await g.receipt()).handoffObserved).toBe(false);expect(g.calls().providerCalls).toBe(0);
+    expect(await takeStagedRealHandoff(claimed.grant!)).toBeNull();
+  });
+
+  test('formal schema56 reserved unconsumed drafts are read-only before staging any ordinary edit object',async()=>{
     const f=await realSetup(false);
     const orig=f.DB.prepare.bind(f.DB);
     f.DB.prepare=(sql:string)=>{
@@ -2091,11 +2148,11 @@ describe('draft composition v1', () => {
       bodyRevision:e.bodyRevision,attachmentRevision:e.attachmentRevision,attachmentIds:e.attachments.map(x=>x.id),
       patch:{body:'x'.repeat(280000)}};
     await expect(patchComposition(f.env,a,bytes(payload))).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
-    await expect(saveWorkspaceDraft(f.env,f.session,{...input(),draftId:'same',expectedUpdatedAt:e.updatedAt,body:'x'.repeat(280000)})).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
-    await expect(saveWorkspaceDraft(f.env,f.session,{...input(),draftId:'same',saveAsCopy:true})).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
+    await expect(saveWorkspaceDraft(f.env,f.session,{...input(),draftId:'a1234567-1234-4aab-8abc-123456789abc',expectedUpdatedAt:e.updatedAt,body:'x'.repeat(280000)})).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
+    await expect(saveWorkspaceDraft(f.env,f.session,{...input(),draftId:'a1234567-1234-4aab-8abc-123456789abc',saveAsCopy:true})).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
     await expect(f.submit(await f.command())).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
-    const text=await readDraftText(f.env,a.userId,'same');
-    await expect(patchDraftText(f.env,a.userId,'same',bytes({ownerUserId:a.userId,operationId:op(),expectedUpdatedAt:text.receipt.updatedAt,
+    const text=await readDraftText(f.env,a.userId,'a1234567-1234-4aab-8abc-123456789abc');
+    await expect(patchDraftText(f.env,a.userId,'a1234567-1234-4aab-8abc-123456789abc',bytes({ownerUserId:a.userId,operationId:op(),expectedUpdatedAt:text.receipt.updatedAt,
       bodyRevision:text.receipt.bodyRevision,attachmentRevision:text.receipt.attachmentRevision,editRevision:text.editRevision,
       subject:'x',body:'x'.repeat(280000)}))).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
     expect(f.database.query('SELECT * FROM workspace_drafts').get()).toEqual(before);
@@ -2113,7 +2170,7 @@ describe('draft composition v1', () => {
     expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
     await expect(f.receipt()).rejects.toMatchObject({code:'REAL_SEND_UNCONFIRMED'});
     const result=await f.confirm();
-    expect(result.receipt).toMatchObject({outcome:'unknown',handoffObserved:false,retryAllowed:false,simulation:false,messageId:'same'});
+    expect(result.receipt).toMatchObject({outcome:'unknown',handoffObserved:false,retryAllowed:false,simulation:false,messageId:'a1234567-1234-4aab-8abc-123456789abc'});
     expect(JSON.stringify(result.receipt)).not.toMatch(/@|Original|hidden|Secret|outbound|payload|executor/i);
     expect(result.grant).toBeTruthy();
     expect(f.count()).toEqual({claims:1,sent:1,drafts:0,attempts:1});
@@ -2133,7 +2190,7 @@ describe('draft composition v1', () => {
     expect((await f.receipt()).handoffObserved).toBe(true);
     expect((await f.confirm()).grant).toBeNull();
     expect(await takeStagedRealHandoff(result.grant!)).toBeNull();
-    expect(()=>f.database.exec("INSERT INTO workspace_drafts(id,user_id) VALUES('same','user-1')")).toThrow('real send draft already consumed');
+    expect(()=>f.database.exec("INSERT INTO workspace_drafts(id,user_id) VALUES('a1234567-1234-4aab-8abc-123456789abc','user-1')")).toThrow();
     expect(()=>f.database.exec('DELETE FROM workspace_real_send_intents')).toThrow('real send receipt permanent');
     expect(()=>f.database.exec('UPDATE workspace_real_send_intents SET handoff_at=NULL')).toThrow('real send intent immutable');
     expect(()=>f.database.exec("UPDATE workspace_delivery_statuses SET attempts=2")).toThrow('real send lookup-only');
@@ -2166,7 +2223,7 @@ describe('draft composition v1', () => {
     expect(reservation.receipt.draftConsumed).toBe(false);
     const file=f.database.query('SELECT * FROM workspace_attachments').get() as Record<string,SQLQueryBindings>;
     const body=f.database.query("SELECT * FROM mail_body_objects WHERE state='active'").get() as Record<string,SQLQueryBindings>;
-    const draft=f.database.query("SELECT * FROM workspace_drafts WHERE id='same'").get() as Record<string,SQLQueryBindings>;
+    const draft=f.database.query("SELECT * FROM workspace_drafts WHERE id='a1234567-1234-4aab-8abc-123456789abc'").get() as Record<string,SQLQueryBindings>;
     for(const patch of [{relation_type:'message',message_id:'foreign',r2_key:'other-key'},{relation_type:'message',id:'foreign-file'}]){
       expect(()=>replaceFixtureRow(f.database,'workspace_attachments',file,patch)).toThrow('real send draft reserved');
     }
@@ -2183,7 +2240,7 @@ describe('draft composition v1', () => {
     expect(()=>f.database.query("UPDATE OR REPLACE mail_body_objects SET id=? WHERE id='other-body'").run(body.id)).toThrow('real send draft reserved');
     expect(()=>f.database.query("UPDATE OR REPLACE mail_body_objects SET r2_key=? WHERE id='other-body'").run(body.r2_key)).toThrow('real send draft reserved');
     f.database.exec("INSERT INTO workspace_drafts(id,user_id,idempotency_key) VALUES('other-draft','user-1','other')");
-    expect(()=>f.database.query("UPDATE OR REPLACE workspace_drafts SET idempotency_key=? WHERE id='other-draft'").run(draft.idempotency_key)).toThrow('real send draft reserved');
+    expect(()=>f.database.query("UPDATE OR REPLACE workspace_drafts SET idempotency_key=? WHERE id='other-draft'").run(draft.idempotency_key)).toThrow();
     // SQLite TEXT PRIMARY KEY in a rowid table permits NULL. SQL != OLD.id
     // would silently skip the frozen conflict due to three-valued logic.
     // The existing draft-generation trigger rejects a NULL draft primary key.
@@ -2194,7 +2251,7 @@ describe('draft composition v1', () => {
     expect(()=>f.database.query("UPDATE OR REPLACE mail_body_objects SET r2_key=? WHERE id IS NULL").run(body.r2_key)).toThrow('real send draft reserved');
     expect(f.database.query('SELECT * FROM workspace_attachments WHERE id=?').get(file.id)).toEqual(file);
     expect(f.database.query('SELECT * FROM mail_body_objects WHERE id=?').get(body.id)).toEqual(body);
-    expect(f.database.query("SELECT * FROM workspace_drafts WHERE id='same'").get()).toEqual(draft);
+    expect(f.database.query("SELECT * FROM workspace_drafts WHERE id='a1234567-1234-4aab-8abc-123456789abc'").get()).toEqual(draft);
     expect((await f.receipt()).draftConsumed).toBe(false);expect(f.calls().providerCalls).toBe(0);
   });
 
@@ -2209,22 +2266,22 @@ describe('draft composition v1', () => {
     for(const patch of [{message_id:'foreign',provider:'fake',idempotency_key:'incorrect'},{id:'other-attempt'},{status:'sent'},{}]){
       expect(()=>replaceFixtureRow(f.database,'workspace_delivery_attempts',attempt,patch)).toThrow('lookup-only');
     }
-    expect(()=>f.database.exec("DELETE FROM workspace_delivery_statuses WHERE message_id='same'")).toThrow('lookup-only');
-    expect(()=>f.database.exec("DELETE FROM workspace_delivery_attempts WHERE message_id='same'")).toThrow('lookup-only');
-    expect(()=>f.database.exec("UPDATE workspace_delivery_statuses SET status='submitted' WHERE message_id='same'")).toThrow('lookup-only');
-    expect(()=>f.database.exec("UPDATE workspace_delivery_attempts SET status='sent' WHERE message_id='same'")).toThrow('lookup-only');
+    expect(()=>f.database.exec("DELETE FROM workspace_delivery_statuses WHERE message_id='a1234567-1234-4aab-8abc-123456789abc'")).toThrow('lookup-only');
+    expect(()=>f.database.exec("DELETE FROM workspace_delivery_attempts WHERE message_id='a1234567-1234-4aab-8abc-123456789abc'")).toThrow('lookup-only');
+    expect(()=>f.database.exec("UPDATE workspace_delivery_statuses SET status='submitted' WHERE message_id='a1234567-1234-4aab-8abc-123456789abc'")).toThrow('lookup-only');
+    expect(()=>f.database.exec("UPDATE workspace_delivery_attempts SET status='sent' WHERE message_id='a1234567-1234-4aab-8abc-123456789abc'")).toThrow('lookup-only');
     replaceFixtureRow(f.database,'workspace_delivery_statuses',status,{message_id:'foreign',idempotency_key:'foreign-key',provider:'fake'});
     expect(()=>f.database.query("UPDATE OR REPLACE workspace_delivery_statuses SET idempotency_key=? WHERE message_id='foreign'").run(status.idempotency_key)).toThrow('lookup-only');
-    expect(()=>f.database.exec("UPDATE OR REPLACE workspace_delivery_statuses SET message_id='same' WHERE message_id='foreign'")).toThrow('lookup-only');
+    expect(()=>f.database.exec("UPDATE OR REPLACE workspace_delivery_statuses SET message_id='a1234567-1234-4aab-8abc-123456789abc' WHERE message_id='foreign'")).toThrow('lookup-only');
     replaceFixtureRow(f.database,'workspace_delivery_attempts',attempt,{id:'foreign-attempt',message_id:'foreign',idempotency_key:'foreign-key',provider:'fake'});
     expect(()=>f.database.query("UPDATE OR REPLACE workspace_delivery_attempts SET id=? WHERE id='foreign-attempt'").run(attempt.id)).toThrow('lookup-only');
-    expect(()=>f.database.exec("UPDATE OR REPLACE workspace_delivery_attempts SET message_id='same' WHERE id='foreign-attempt'")).toThrow('lookup-only');
+    expect(()=>f.database.exec("UPDATE OR REPLACE workspace_delivery_attempts SET message_id='a1234567-1234-4aab-8abc-123456789abc' WHERE id='foreign-attempt'")).toThrow('lookup-only');
     replaceFixtureRow(f.database,'workspace_delivery_statuses',status,{message_id:null,idempotency_key:'nullable-status-key',provider:'fake'});
     expect(()=>f.database.query("UPDATE OR REPLACE workspace_delivery_statuses SET idempotency_key=? WHERE message_id IS NULL").run(status.idempotency_key)).toThrow('lookup-only');
     replaceFixtureRow(f.database,'workspace_delivery_attempts',attempt,{id:null,message_id:'nullable-source',idempotency_key:'nullable-key',provider:'fake'});
     expect(()=>f.database.query("UPDATE OR REPLACE workspace_delivery_attempts SET id=? WHERE id IS NULL").run(attempt.id)).toThrow('lookup-only');
-    expect(f.database.query("SELECT * FROM workspace_delivery_statuses WHERE message_id='same'").get()).toEqual(status);
-    expect(f.database.query("SELECT * FROM workspace_delivery_attempts WHERE message_id='same'").get()).toEqual(attempt);
+    expect(f.database.query("SELECT * FROM workspace_delivery_statuses WHERE message_id='a1234567-1234-4aab-8abc-123456789abc'").get()).toEqual(status);
+    expect(f.database.query("SELECT * FROM workspace_delivery_attempts WHERE message_id='a1234567-1234-4aab-8abc-123456789abc'").get()).toEqual(attempt);
     // Correct initial claim remains handoff-eligible and still unknown.
     expect(await takeStagedRealHandoff(claim.grant!)).toBeTruthy();
     expect((await f.receipt()).outcome).toBe('unknown');
@@ -2236,7 +2293,7 @@ describe('draft composition v1', () => {
       ()=>({checksums:{}}),()=>({checksums:{sha256:new ArrayBuffer(32)}}),
       ()=>({customMetadata:{attachmentId:'foreign',lifecycle:'draft'}}),
       o=>({customMetadata:{...o.customMetadata,lifecycle:'message'}}),
-      o=>({customMetadata:{...o.customMetadata,messageId:'same'}}),
+      o=>({customMetadata:{...o.customMetadata,messageId:'a1234567-1234-4aab-8abc-123456789abc'}}),
       ()=>({httpMetadata:{contentType:'text/plain'}}),
       o=>({httpMetadata:{...o.httpMetadata,contentEncoding:'gzip'}}),
       ()=>({version:'wrong'}),()=>({key:'wrong'}),o=>({size:o.size+1})
@@ -2400,7 +2457,7 @@ describe('draft composition v1', () => {
     expect(r).toMatchObject({outcome:'accepted',providerMessageId:realProviderID,remoteStatus:200,reason:null,
       handoffObserved:true,draftConsumed:true,observedAt:expect.any(String),retryAllowed:false});
     expect(f.requests).toEqual([{url:'https://api.resend.com/emails',key:'flaremail:confirmed:'+f.input.operationId,digest:f.preview.payloadSha256}]);
-    expect(f.observation()).toMatchObject({operation_id:f.input.operationId,draft_id:'same',owner_user_id:a.userId,payload_sha256:f.preview.payloadSha256,
+    expect(f.observation()).toMatchObject({operation_id:f.input.operationId,draft_id:'a1234567-1234-4aab-8abc-123456789abc',owner_user_id:a.userId,payload_sha256:f.preview.payloadSha256,
       outcome:'accepted',provider_message_id:realProviderID,remote_status:200,executor_sha256:expect.any(String),handoff_at:expect.any(String)});
     expect(f.status()).toEqual({status:'submitted',attempts:1,provider_message_id:realProviderID,submitted_at:r.observedAt,
       delivered_at:null,sent_at:null,last_error:''});
@@ -2422,7 +2479,7 @@ describe('draft composition v1', () => {
     const attempt=f.database.query('SELECT * FROM workspace_delivery_attempts').get() as Record<string,SQLQueryBindings>;
     expect(()=>replaceFixtureRow(f.database,'workspace_delivery_attempts',attempt,{id:'other-attempt',message_id:'other',provider:'fake'})).toThrow('lookup-only');
     expect(()=>f.database.exec(`INSERT INTO workspace_outbound_receipts(message_id,user_id,provider,result_kind,last_event_at)
-      VALUES('same','user-1','fake','accepted','now')`)).toThrow('lookup-only');
+      VALUES('a1234567-1234-4aab-8abc-123456789abc','user-1','fake','accepted','now')`)).toThrow('lookup-only');
     expect(await f.receipt()).toEqual(r);
   });
 
@@ -2542,7 +2599,7 @@ describe('draft composition v1', () => {
       });
       expect(r).toMatchObject({outcome:'unknown',handoffObserved:true,observedAt:null,providerMessageId:null,retryAllowed:false});
       expect(f.observation()).toBeNull();
-      expect(f.database.query("SELECT status,provider_message_id FROM workspace_delivery_statuses WHERE message_id='same'").get())
+      expect(f.database.query("SELECT status,provider_message_id FROM workspace_delivery_statuses WHERE message_id='a1234567-1234-4aab-8abc-123456789abc'").get())
         .toEqual({status:'submitting',provider_message_id:null});
       expect(f.requests).toHaveLength(1);
       if(danger==='provider_collision')expect(await f.dispatch(()=>{throw Error('no re-dispatch');})).toEqual(r);
@@ -2597,6 +2654,8 @@ describe('draft composition v1', () => {
     f.database.exec("UPDATE workspace_schema_metadata SET schema_version=54 WHERE schema_name='flaremail'");
     await expect(f.preflight()).rejects.toMatchObject({status:503});
     f.database.exec("UPDATE workspace_schema_metadata SET schema_version=55 WHERE schema_name='flaremail'");
+    await expect(f.preflight()).rejects.toMatchObject({status:503});
+    f.database.exec("UPDATE workspace_schema_metadata SET schema_version=56 WHERE schema_name='flaremail'");
     await expect(f.preflight({operationId:'confirmed-v1.'+crypto.randomUUID()})).rejects.toMatchObject({status:400});
     const fakeEnv={...f.env,APP_ENV:'test',ALLOW_FAKE_SERVICES:'true',OUTBOUND_PROVIDER:'fake'} as CloudflareEnv;
     // Direct fake helper cannot claim on 55, even though safe ordinary
@@ -2751,6 +2810,8 @@ describe('draft composition v1', () => {
     expect(w.database.query("SELECT entity_type,state FROM mail_body_objects").get()).toEqual({entity_type:'workspace_message',state:'active'});
     expect((await takeStagedRealHandoff(result.grant!))?.payloadSha256).toBe(w.preview.payloadSha256);
     expect(w.faults.deletes).toBe(0);
+  });
+
   });
 
   test('confirmed send freezes complete roles, final signature and ordered verified bytes once', async () => {

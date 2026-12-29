@@ -41,17 +41,32 @@ are rejected. No message is created on read.
 
 ## Activation fence
 
-0056 is append-only and retains all earlier records and migration bytes.
+0056 is append-only, preserving all earlier migration bytes.
 It replaces only the version-specific balanced delivery insert trigger's
-marker/name and adds immutable typed-origin storage. Stage A allows the
-normal safe typed compose/file/selection operations on schema56 while new
-real-v2 send, signed callback and delivery lookup are **closed** there even
-under explicit runtime provider config. Existing 53–55 send receipt recovery
-continues; previous schema55 contract is unchanged by this source-only step.
-Stage B must bind the exact verified lineage to the immutable V2 claim/handoff,
-reject unknown and Reply All for actual dispatch, close new dispatch on55,
-and restore historical delivery lookup/callback on the new schema before
-any activation. Do not migrate shared PRE or use this intermediate source as
-a production deployment. The legacy direct send route remains blocked on
-53–56. No deployment, actual email, real provider credential, or migration of
-existing services is authorized by local synthetic evidence.
+marker/name and adds immutable typed-origin storage. Stage A shipped source
+storage and read-only classification; Stage B closes new real dispatch on55
+and requires complete56 with current verified manual, single Reply, or Forward.
+Unknown and Reply All are denied **before** rate consumption or reservation,
+even if ordinary draft edits remain possible. An old unclassified draft may be
+edited/read or consciously replaced by a new explicitly typed manual draft;
+no silent backfill or automatic resend.
+
+The server's current staged-send projection includes the original immutable
+lineage pin. It is excluded from the existing ordinary V1 editor revision
+to preserve exact selection compatibility, but included in the existing
+opaque object-pins SHA in both preflight and confirmation. The SQL reserve,
+stage and claim boundary match the full pin alongside source/identity/current
+payload; post-consume handoff rechecks the permanent lineage row against the
+same owner/draft and pin. No source hash or raw origin content is returned on
+the send wire. This pin does not substitute for current explicit user review
+of recipients, body, attachments and sender.
+
+Submission receipt recovery at 53–56 and distinct signed at-least-one-recipient
+delivery evidence at 55/56 are unchanged in semantics. Existing 53/54 accepted
+facts remain readable by exact receipt, and delivery evidence is available after
+an appropriate compatible upgrade. Callback cannot grant or retry a send.
+Legacy direct send remains blocked on 53–56; prior 42–52 contract unchanged.
+No user-facing production rollout, real provider access, hosted migration, or
+deployment is authorized by these synthetic local tests. Shared PRE still uses
+an older production writer and must not be migrated until all actual writer /
+Web / Apple compatibility and isolated acceptance gates pass.

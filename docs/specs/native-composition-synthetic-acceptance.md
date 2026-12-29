@@ -88,11 +88,11 @@ contents. Status counts and recorded hashes apply only to this run. The
 synthetic fault trigger is temporary and exists only in disposable D1. It
 must never be applied to a deployed database.
 
-## Future schema 55 / confirmed real-send v2 follow-up
+## Schema 56 / confirmed real-send v2 follow-up
 
 Do not broaden this fake schema 52 test to exercise a real provider by
 changing configuration. Once v2 source and migration are reviewed, add a
-separate synthetic gate with fresh schema 55 and mocked outbound transport
+separate synthetic gate with fresh schema 56 and mocked outbound transport
 that asserts no real network access. Reuse the documented exact Native
 Compose selections and draft/file receipts. Validate v2 capability and
 preflight review digest, one-shot provider handoff (including exact request
@@ -107,4 +107,6 @@ are still necessary for any actual delivery claim. Native TestFlight,
 physical Apple UI, and live provider credentials/authorization have separate
 release and acceptance gates under `docs/WORKFLOW.md`.
 
-Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.
+Schema56 source-only typed origin and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission requires complete 56, immutable typed manual/single Reply/Forward origin and exact current review; unknown and Reply All cannot dispatch. Signed evidence remains independently available on 55/56. No shared PRE/production migration or deployment is approved.
+
+The separate `scripts/e2e/real-send-d1-synthetic.mjs` built Worker fixture uses an invalid synthetic provider key and intercepts every provider fetch. It exercises actual typed manual creation, current canonical inbound Reply, original-file Forward, and a no-parent historical raw SHA/ingest-claim fixture (the locked Miniflare email emulator rejects absent Message-ID before the Worker). It verifies exact lineage, stale/replay/unknown denial, provider-body bytes, and signed individual-recipient evidence. This does not establish real provider ingress or delivery.

@@ -367,7 +367,7 @@ try {
       assert.equal(error.code,'REAL_SEND_UNAVAILABLE');assert.equal(error.retryable,false);
     }
     const absent=await http(real+query(forward.id),{headers:receiptHeaders(realPins.operationId,encode(confirm)),status:404});
-    await http(real+'/delivery'+query(forward.id),{headers:receiptHeaders(realPins.operationId,encode(confirm)),status:schema===55?404:503});
+    await http(real+'/delivery'+query(forward.id),{headers:receiptHeaders(realPins.operationId,encode(confirm)),status:schema>=55?404:503});
     await http('/api/webhooks/resend/real-v2',{method:'POST',auth:false,sendOrigin:false,body:encode({}),status:503});
     assert.equal((await absent.json()).error.code,'REAL_SEND_UNCONFIRMED');
     await http(real,{method:'POST',body:encode(confirm),headers:{origin:'http://untrusted.test'},status:403});

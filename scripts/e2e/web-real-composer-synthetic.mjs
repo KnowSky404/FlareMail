@@ -10,7 +10,7 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--reply55','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
 const schema=arg==='--legacy52'?52:arg==='--closed54'?54:arg==='--typed56'?56:55;
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
@@ -253,13 +253,13 @@ try{
     assert.equal(replyCreatePosts,1);assert.equal(replyCreateGets,0);assert.equal(replyProofBeforePost,1);assert.equal(providerCalls.length,0);
     await editor.locator('#compose-body').fill('Synthetic response\n\n> Original synthetic reply text.');
     await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
-    const review=page.locator('#real-send-review');await review.waitFor();
-    assert((await review.innerText()).includes('reply@external.test'));assert((await review.innerText()).includes('Synthetic response'));assert((await review.innerText()).includes('Synthetic signature'));
-    await review.getByRole('button',{name:'确认发送一次',exact:true}).click();
-    const sent=page.locator('#real-send-result');await sent.waitFor();assert((await sent.innerText()).includes('尚不代表送达'));
-    assert.equal(providerCalls.length,1);assert.equal(confirmCalls,1);assert.equal(providerCalls[0].to.length,1);assert(providerCalls[0].to[0].includes('reply@external.test'));
-    assert.equal(providerCalls[0].headers['In-Reply-To'],'<web-reply-fresh@external.test>');assert.equal(providerCalls[0].headers.References,'<web-reply-fresh@external.test>');
-    await sent.getByRole('button',{name:'关闭',exact:true}).last().click();
+    await page.getByText('无法安全确认本次发送，未提交邮件。',{exact:true}).first().waitFor();
+    assert.equal(await page.locator('#real-send-review').count(),0);
+    assert.equal(providerCalls.length,0);assert.equal(confirmCalls,0);assert.equal(legacyCalls,0);
+    const savedReply=await first(`SELECT in_reply_to, "references" AS refs FROM workspace_drafts WHERE subject='Re: Synthetic fresh source'`);
+    assert.deepEqual(savedReply,{in_reply_to:'<web-reply-fresh@external.test>',refs:'<web-reply-fresh@external.test>'});
+    assert((await editor.locator('#compose-body').inputValue()).includes('Synthetic response'));
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
     await page.setViewportSize({width:390,height:844});
     const old=await reply('Synthetic historical source');assert((await old.innerText()).includes('旧邮件需要核验'));
     await old.getByRole('button',{name:'不引用原文',exact:true}).click();await preview.waitFor();
@@ -267,17 +267,17 @@ try{
     const replyBox=await preview.boundingBox();assert(replyBox&&replyBox.x>=0&&replyBox.x+replyBox.width<=390);
     if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-single-reply-mobile.png')});
     loseReplyAck=true;await preview.getByRole('button',{name:'创建回复草稿',exact:true}).click();await recovery.waitFor();
-    assert.equal(replyCreatePosts,2);assert.equal(replyProofBeforePost,2);assert.equal(providerCalls.length,1);
+    assert.equal(replyCreatePosts,2);assert.equal(replyProofBeforePost,2);assert.equal(providerCalls.length,0);
     await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
     const back=page.getByRole('button',{name:'返回邮件列表',exact:true});if(await back.isVisible().catch(()=>false))await back.click();
     const pending=page.getByRole('region',{name:'待核对的发送操作'});
     await pending.getByRole('button',{name:/查询草稿/}).click();await editor.waitFor();
-    assert.equal(replyCreateGets,1);assert.equal(replyCreatePosts,2);assert.equal(providerCalls.length,1);
+    assert.equal(replyCreateGets,1);assert.equal(replyCreatePosts,2);assert.equal(providerCalls.length,0);
     await page.getByText('已找回原草稿。当前会话没有原件核对证据，暂不能直接真实发送。',{exact:true}).first().waitFor();
     await editor.locator('#compose-body').fill('Unverified recovered reply test');
     await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
     await page.getByText(/当前仅支持已核对的纯文本手动草稿/).first().waitFor();
-    assert.equal(confirmCalls,1);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,1);
+    assert.equal(confirmCalls,0);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,0);
     // Reload closes the recovered unverified editor. Open that exact saved
     // draft through the ordinary Drafts entry; no local authority can survive.
     await page.reload();await page.setViewportSize({width:1280,height:900});
@@ -293,10 +293,10 @@ try{
     await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
     await page.getByText(/当前仅支持已核对的纯文本手动草稿/).first().waitFor();
     assert.equal(await page.locator('#real-send-review').count(),0);
-    assert.equal(confirmCalls,1);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,1);
+    assert.equal(confirmCalls,0);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,0);
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
     assert.equal((await first("SELECT count(*) AS n FROM workspace_drafts WHERE subject='Re: Synthetic historical source'")).n,1);
-    console.log('PASS actual Workerd55 single reply marker + historical, malformed and missing RFC parent refused, reopened recovered draft blocked, competing source lock denied, exact Reply-To and RFC parent, draft create proof before POST, lost ACK reload GET-only no new authority, one synthetic V2 send, 0 external.');
+    console.log('PASS actual Workerd55 single reply marker + historical, malformed and missing RFC parent refused, reopened recovered draft blocked, competing source lock denied, exact Reply-To and RFC parent, draft create proof before POST, lost ACK reload GET-only no new authority, new V2 dispatch denied, exact saved RFC chain retained; 0 provider, confirm, legacy or external.');
   }else if(schema===52){
     // A previously staged real-v2 proof remains authoritative for client
     // recovery after a schema rollback. Inject a valid synthetic local proof
@@ -330,60 +330,51 @@ try{
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
     console.log('PASS actual rendered schema54 closed capability: preserves visible draft, no old fallback/confirm/provider or egress.');
   }else{
-  const editor=await compose('Synthetic accepted');
-  await editor.getByRole('button',{name:'添加抄送',exact:true}).click();
-  await editor.locator('#compose-cc').fill('copy@external.test');await editor.locator('#compose-cc').press('Enter');
-  await editor.getByRole('button',{name:'添加密送',exact:true}).click();
-  await editor.locator('#compose-bcc').fill('blind@external.test');await editor.locator('#compose-bcc').press('Enter');
-  await editor.getByLabel('选择附件').setInputFiles({name:'synthetic-file.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic payload')});
-  const sendButton=editor.getByRole('button',{name:'发送邮件',exact:true});
-  await page.waitForFunction(()=>!document.querySelector('.compose-send')?.disabled);
-  await sendButton.click();
-  const review=page.getByRole('dialog',{name:'确认发送',exact:true});
-  await review.waitFor();
-  assert((await review.innerText()).includes('recipient@external.test'));
-  assert((await review.innerText()).includes('Synthetic signature'));
-  for(const v of ['copy@external.test','blind@external.test','synthetic-file.txt'])assert((await review.innerText()).includes(v));
-  assert.equal(providerCalls.length,0);assert.equal(confirmCalls,0);
-  if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-send-review-desktop.png')});
-  await review.getByRole('button',{name:'取消',exact:true}).click();
-  assert.equal(await review.count(),0);assert.equal(await editor.locator('#compose-subject').inputValue(),'Synthetic accepted');
-  assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:real-send:v2:')).length),0);
-  await editor.getByRole('button',{name:'发送邮件',exact:true}).click();await review.waitFor();
-  await review.getByRole('button',{name:'确认发送一次',exact:true}).click();
-  const result=page.getByRole('dialog',{name:'发送结果',exact:true});
-  await result.waitFor();
-  if(!(await result.innerText()).includes('尚不代表送达')){console.log('SYNTHETIC diagnostic', {providerCalls:providerCalls.length,intents:(await db.prepare('SELECT claimed_at IS NOT NULL AS claimed,handoff_at IS NOT NULL AS handoff FROM workspace_real_send_intents').all()).results,drafts:(await first('SELECT count(*) AS n FROM workspace_drafts')).n,attempts:(await first('SELECT count(*) AS n FROM workspace_delivery_attempts')).n,results:(await first('SELECT count(*) AS n FROM workspace_real_send_results')).n});}
-  assert((await result.innerText()).includes('尚不代表送达'));
-  assert.equal(providerCalls.length,1);assert.equal(confirmCalls,1);
-  assert.equal(providerCalls[0].subject,'Synthetic accepted');
-  assert(providerCalls[0].text.includes('Synthetic signature'));
-  assert(providerCalls[0].cc.includes('copy@external.test'));assert(providerCalls[0].bcc.includes('blind@external.test'));
-  assert.equal(providerCalls[0].attachments[0].filename,'synthetic-file.txt');
-  assert.equal(Buffer.from(providerCalls[0].attachments[0].content,'base64').toString(),'synthetic payload');
-  await result.getByRole('button',{name:'关闭',exact:true}).last().click();
-  const unknownEditor=await compose('Synthetic unknown');
-  try{await unknownEditor.getByRole('button',{name:'发送邮件',exact:true}).click();}catch(error){console.log('Synthetic disabled editor:',await unknownEditor.innerText().catch(()=>''));if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-send-disabled-debug.png')});throw error;}await review.waitFor();
-  await page.setViewportSize({width:390,height:844});
-  await review.waitFor();await page.waitForTimeout(100);
-  const box=await review.boundingBox();assert(box&&box.x>=0&&box.x+box.width<=390&&box.y>=0&&box.y+box.height<=844);
-  if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-send-review-mobile.png')});
-  await review.getByRole('button',{name:'确认发送一次',exact:true}).click();await result.waitFor();
-  assert((await result.innerText()).includes('尚无法确认发送结果'));
-  assert.equal(providerCalls.length,2);assert.equal(confirmCalls,2);
-  await result.getByRole('button',{name:'查询状态',exact:true}).click();
-  await page.waitForTimeout(500);assert.equal(lookupCalls,1);assert.equal(confirmCalls,2);
-  await result.getByRole('button',{name:'关闭',exact:true}).last().click();
-  await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
-  const pending=page.getByRole('region',{name:'待核对的发送操作'});
-  await pending.waitFor();await pending.getByRole('button',{name:/查询状态/}).click();await result.waitFor();
-  assert((await result.innerText()).includes('尚无法确认发送结果'));
-  assert.equal(lookupCalls,2);assert.equal(confirmCalls,2);assert.equal(providerCalls.length,2);
-  if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-send-unknown-mobile.png')});
-  assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:real-send:v2:')).length),1);
-  assert.equal(proofBeforePost,2);assert.equal(legacyCalls,0); assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
-  if(consoleErrors.length)console.log('Synthetic browser console diagnostics:',consoleErrors);
-  assert.deepEqual(consoleErrors,[]);
-  console.log('PASS real rendered desktop/mobile review, explicit CC/Bcc, actual file upload, cancellation, proof-before-POST, accepted not delivered, unknown, reload GET-only; 2 synthetic provider calls, 2 POST, 2 GET, 0 legacy/external egress or page errors.');
+    // Stage B closes new submission on schema55, including valid provider
+    // configuration. Preserve real rendered controls and saved attachments; no
+    // old positive review/confirm path remains meaningful on this version.
+    const editor=await compose('Synthetic closed55');
+    await editor.getByRole('button',{name:'添加抄送',exact:true}).click();
+    await editor.locator('#compose-cc').fill('copy@external.test');await editor.locator('#compose-cc').press('Enter');
+    await editor.getByRole('button',{name:'添加密送',exact:true}).click();
+    await editor.locator('#compose-bcc').fill('blind@external.test');await editor.locator('#compose-bcc').press('Enter');
+    await editor.getByLabel('选择附件').setInputFiles({name:'synthetic-file.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic payload')});
+    await page.waitForFunction(()=>!document.querySelector('.compose-send')?.disabled);
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
+    await page.getByText('无法安全确认本次发送，未提交邮件。',{exact:true}).first().waitFor();
+    assert.equal(await page.locator('#real-send-review').count(),0);
+    assert.equal(await editor.locator('#compose-subject').inputValue(),'Synthetic closed55');
+    assert((await editor.innerText()).includes('copy@external.test'));assert((await editor.innerText()).includes('blind@external.test'));
+    assert.equal(await editor.locator('.compose-attachment-name').first().inputValue(),'synthetic-file.txt');
+    assert.equal(legacyCalls,0);assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_intents')).n,0);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_messages')).n,0);
+    if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-send-closed55-desktop.png')});
+    const draft=await first("SELECT id FROM workspace_drafts WHERE subject='Synthetic closed55'");assert(draft);
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_attachments WHERE message_id=? AND relation_type='draft' AND state='ready'",draft.id)).n,1);
+    // Separately seed one exact historic unknown reservation from BEFORE this
+    // source upgrade. Its scoped receipt remains available, never authority to
+    // resend. This is synthetic D1 state only, not a provider operation.
+    const prior={version:2,ownerUserId:owner,draftId:draft.id,operationId:'real-v1.12345678-1234-4abc-8abc-123456789abc',
+      requestSha256:'a'.repeat(64),previewSha256:'b'.repeat(64)};
+    await run(`INSERT INTO workspace_real_send_intents(operation_id,draft_id,owner_user_id,request_sha256,preview_sha256,payload_sha256,
+      source_revision,identity_revision,executor_sha256,object_pins_sha256,outcome,reserved_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',?)`,prior.operationId,draft.id,owner,prior.requestSha256,prior.previewSha256,
+      ...Array(5).fill('c'.repeat(64)),new Date().toISOString());
+    await page.evaluate(p=>localStorage.setItem('flaremail:real-send:v2:'+encodeURIComponent(p.ownerUserId)+':'+encodeURIComponent(p.draftId)+':'+p.operationId,JSON.stringify(p)),prior);
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();await page.setViewportSize({width:390,height:844});
+    const pending=page.getByRole('region',{name:'待核对的发送操作'});await pending.waitFor();
+    await pending.getByRole('button',{name:/查询状态/}).click();
+    const result=page.getByRole('dialog',{name:'发送结果',exact:true});await result.waitFor();
+    assert((await result.innerText()).includes('尚无法确认发送结果'));
+    assert.equal(lookupCalls,1);assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);assert.equal(legacyCalls,0);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_intents')).n,1);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_delivery_attempts')).n,0);
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_messages')).n,0);
+    const box=await result.boundingBox();assert(box&&box.x>=0&&box.x+box.width<=390);
+    if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-send-historical55-mobile.png')});
+    assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS rendered schema55 new send closed, explicit CC/Bcc and uploaded file retained, exact old unknown receipt GET-only, 0 confirm/legacy/provider/external.');
+
   }
 }finally{await browser?.close();await mf.dispose();}

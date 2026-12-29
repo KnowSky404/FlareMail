@@ -30,7 +30,7 @@ const key='re_synthetic_only_not_a_real_key';
 const webhookBytes=Buffer.alloc(32,7),webhookSecret='whsec_'+webhookBytes.toString('base64');
 const legacyBytes=Buffer.alloc(32,5),legacySecret='whsec_'+legacyBytes.toString('base64');
 const root='https://isolated.example.test/api/workspace/composition/v2/send';
-const target={entityKind:'draft',folder:'drafts',id:'route-draft',addressId:'ada',domainId:'zone'} as const;
+const target={entityKind:'draft',folder:'drafts',id:'b1234567-1234-4aab-8abc-123456789abc',addressId:'ada',domainId:'zone'} as const;
 const addr=(email:string,name='')=>({name,email});
 const owner='user-1',token='synthetic-local-session';
 const response=(id=providerID)=>new Response(JSON.stringify({id}),{headers:{'content-type':'application/json'}});
@@ -95,7 +95,7 @@ class Bucket {
   async delete(){throw Error('no deletion expected');}
 }
 
-async function fixture(file=true,body='Original route body',viaRegistry=false,schema=55) {
+async function fixture(file=true,body='Original route body',viaRegistry=false,schema=56) {
   const database=new Database(':memory:');
   if(viaRegistry){
     const directory=join(import.meta.dir,'../../../../migrations');
@@ -108,7 +108,7 @@ async function fixture(file=true,body='Original route body',viaRegistry=false,sc
     if(!snapshot.endsWith(depthTail))throw Error('snapshot must end with 0055 depth correction');
     const schema54=snapshot.slice(0,-depthTail.length);
     if(!schema54.endsWith(deliveryTail))throw Error('snapshot must retain 0054 evidence');
-    database.exec(schema===55?snapshot:schema===54?schema54:schema54.slice(0,-deliveryTail.length));
+    database.exec(schema===56?schema56:schema===55?snapshot:schema===54?schema54:schema54.slice(0,-deliveryTail.length));
     database.query("INSERT INTO workspace_schema_metadata VALUES('flaremail',?,'now')").run(schema);
   }
   expect(database.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:schema});
@@ -122,11 +122,21 @@ async function fixture(file=true,body='Original route body',viaRegistry=false,sc
       ('team','user-1','zone','team@example.test','team','Team','',1,1,'active');
     INSERT INTO workspace_drafts(id,user_id,sender_address_id,from_name,from_email,to_email,to_json,cc,cc_json,bcc_json,
       reply_to_json,subject,body,in_reply_to,"references",thread_key,idempotency_key,is_starred)
-      VALUES('route-draft','user-1','ada','Ada','ada@example.test','friend@example.test',
+      VALUES('b1234567-1234-4aab-8abc-123456789abc','user-1','ada','Ada','ada@example.test','friend@example.test',
         '[{"name":"Friend","email":"friend@example.test"}]','copy@example.test','[{"name":"","email":"copy@example.test"}]',
         '[{"name":"Secret","email":"hidden@example.test"}]','[{"name":"Team","email":"team@example.test"}]',
         'Draft subject','Original','<parent@example.test>','<root@example.test> <parent@example.test>','thread','key',1);`);
   database.query('UPDATE workspace_drafts SET body=?').run(body);
+  if(schema===56){
+    const time=new Date().toISOString(),operation=Math.floor(Date.now()/1000)+'.'+crypto.randomUUID(),sum='a'.repeat(64);
+    database.query('UPDATE workspace_drafts SET created_at=?,updated_at=?,thread_key="references",idempotency_key=? WHERE id=?')
+      .run(time,time,'flaremail:draft:'+target.id,target.id);
+    database.query('INSERT INTO workspace_draft_create_operations VALUES(?,?,?,?,?,?,?)')
+      .run(operation,owner,target.id,sum,time,null,Math.floor(Date.now()/1000)+86400);
+    database.query('INSERT INTO workspace_draft_lineage VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(target.id,owner,operation,sum,'reply',sum,sum,sum,time);
+  }
+
   const tokenHash=await hashSessionToken(token);
   database.query(`INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at) VALUES('session-1','user-1',?,'2999-01-01T00:00:00Z')`).run(tokenHash);
   const DB=new D1(database),bucket=new Bucket();
@@ -139,9 +149,9 @@ async function fixture(file=true,body='Original route body',viaRegistry=false,sc
     await bucket.put(r2Key,data,{onlyIf:{etagDoesNotMatch:'*'},sha256:hash(data),httpMetadata:{contentType:'application/octet-stream'},
       customMetadata:{attachmentId:attachment,lifecycle:'draft'}});
     database.query(`INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,r2_key,relation_type,state,sha256)
-      VALUES(?,'user-1','route-draft','synthetic.bin','application/octet-stream',4,?,'draft','ready',?)`).run(attachment,r2Key,hash(data));
+      VALUES(?,'user-1','b1234567-1234-4aab-8abc-123456789abc','synthetic.bin','application/octet-stream',4,?,'draft','ready',?)`).run(attachment,r2Key,hash(data));
   }
-  const current=await loadComposition(env,{...session,tokenHash},target,schema>=53);
+  const current=await loadComposition(env,{...session,tokenHash},target,false);
   const pins={ownerUserId:owner,target,operationId:'real-v1.'+crypto.randomUUID(),revision:current.revision,
     expectedUpdatedAt:current.row.updatedAt,bodyRevision:current.row.bodyId,attachmentRevision:current.row.attachmentRevision,
     attachmentIds:current.files.map(f=>f.id),to:[addr('friend@example.test','Friend')],cc:[addr('copy@example.test')],bcc:[addr('hidden@example.test','Secret')]};
@@ -292,14 +302,14 @@ describe('real-v2 HTTP route (synthetic provider only)',()=>{
     expect(f.requests).toEqual([{digest:p.payloadSha256,key:'flaremail:confirmed:'+f.pins.operationId}]);
   });
 
-  test('real-v2 unavailable on pre-55 markers despite supplied dedicated configuration',async()=>{
-    for(const schema of [52,53,54]){
+  test('real-v2 unavailable on pre-56 markers despite supplied dedicated configuration',async()=>{
+    for(const schema of [52,53,54,55]){
       const f=await fixture(false,'Original route body',true,schema),before=f.changes(),raw=JSON.stringify({...f.pins,confirm:true,previewSha256:'0'.repeat(64)});
       expect((await f.capability(f.event(root+'/preflight','GET'))).status).toBe(503);
       expect((await f.preflight(f.event(root+'/preflight','POST',JSON.stringify(f.pins)))).status).toBe(503);
       expect((await f.confirm(f.event(root,'POST',raw))).status).toBe(503);
       expect((await f.read(raw)).status).toBe(schema===52?503:404);
-      expect((await f.delivery(raw)).status).toBe(503);
+      expect((await f.delivery(raw)).status).toBe(schema===55?404:503);
       expect(f.changes()).toEqual(before);expect(f.requests).toHaveLength(0);
     }
   });
@@ -408,7 +418,7 @@ describe('real-v2 HTTP route (synthetic provider only)',()=>{
   });
 });
 
-describe('append-only schema55 delivery evidence',()=>{
+describe('append-only schema56 delivery evidence',()=>{
   const evidence=(overrides:Partial<Parameters<typeof appendRealDeliveryEvidence>[1]>={})=>({ownerUserId:owner,
     providerMessageId:providerID,svixId:'msg_synthetic_event',eventAt:new Date().toISOString(),bodySha256:hash('signed synthetic event'),
     observedAt:new Date().toISOString(),...overrides});
@@ -421,7 +431,7 @@ describe('append-only schema55 delivery evidence',()=>{
     const read=(id=f.pins.operationId,targetId:string=target.id,sha=hash(raw),actor=a)=>readRealDeliveryEvidence(db,actor,id,targetId,sha);
     return {f,raw,accepted,before,db,a,read};
   };
-  test('schema55 preserves accepted receipt and records only first exact signed recipient observation',async()=>{
+  test('schema56 preserves accepted receipt and records only first exact signed recipient observation',async()=>{
     const {f,raw,accepted,before,db,a,read}=await forAccepted();
     expect(await hasRealDeliveryEvidenceStorage(db)).toBe(true);expect(await read()).toBeNull();
     expect((await f.capability(f.event(root+'/preflight','GET'))).status).toBe(200);
@@ -446,7 +456,7 @@ describe('append-only schema55 delivery evidence',()=>{
     expect(f.requests).toHaveLength(1);expect((await readEnvelope(await f.read(raw))).data.operation).toEqual(accepted);
     f.database.exec("UPDATE workspace_sessions SET revoked_at='2026-12-29T00:00:00Z'");expect(await read()).toBeNull();
   });
-  test('early and uncertain provider observations cannot establish delivery or reserve a real submission on schema55',async()=>{
+  test('early and uncertain provider observations cannot establish delivery or reserve a real submission on schema56',async()=>{
     const f=await fixture(),{raw}=await f.command();f.setResponder(()=>{throw Error('synthetic transport');});
     expect((await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation.outcome).toBe('unknown');
     const db=f.env.DB;
@@ -484,7 +494,7 @@ describe('append-only schema55 delivery evidence',()=>{
     expect(await hasRealDeliveryEvidenceStorage(db)).toBe(false);
     await expect(appendRealDeliveryEvidence(db,e)).rejects.toThrow('Real delivery evidence unavailable.');
   });
-  test('schema55 storage loss fences new handoff but preserves already authorized provider observation',async()=>{
+  test('schema56 storage loss fences new handoff but preserves already authorized provider observation',async()=>{
     const f=await fixture(),{raw}=await f.command();
     f.DB.afterRun=(sql,changes)=>{if(sql.includes('SET handoff_at=')&&changes===1)f.database.exec('DROP TRIGGER real_delivery_evidence_delete');};
     const stopped=(await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation;
@@ -575,26 +585,32 @@ describe('signed real-v2 delivery HTTP lane (synthetic HMAC only)',()=>{
     expect(()=>db.exec('DELETE FROM workspace_real_send_delivery_evidence')).toThrow();expect(f.requests).toHaveLength(0);
   });
 
-  test('inert schema56 denies real submission and callback despite explicit policy; previous accepted receipt survives',async()=>{
-    const f=await fixture(),{raw}=await f.command();
-    const accepted=(await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation;
+  test('historical schema55 accepted receipt and signed evidence remain readable on 56 without granting old new dispatch',async()=>{
+    const f=await fixture(false,'Historical body',true,55),raw='exact historical schema55 confirm';
+    historicalAcceptance(f,raw);
+    const accepted=(await readEnvelope(await f.read(raw))).data.operation;
     expect(accepted.outcome).toBe('accepted');
-    f.database.exec(lineageMigration);
     const before=f.changes();
     expect((await f.capability(f.event(root+'/preflight','GET'))).status).toBe(503);
     expect((await f.preflight(f.event(root+'/preflight','POST',JSON.stringify(f.pins)))).status).toBe(503);
     expect((await f.confirm(f.event(root,'POST',raw))).status).toBe(503);
-    expect((await f.delivery(raw)).status).toBe(503);
-    expect((await signedWebhook(signedEvent(f,JSON.stringify(deliveryPayload())))).status).toBe(503);
-    expect((await readEnvelope(await f.read(raw))).data.operation).toEqual(accepted);
     expect(f.changes()).toEqual(before);
-    expect(f.requests).toHaveLength(1);
+    const body=JSON.stringify(deliveryPayload());
+    expect((await signedWebhook(signedEvent(f,body))).status).toBe(200);
+    const prior=(await (await f.delivery(raw)).json() as {data:unknown}).data;
+    const rows=f.database.query('SELECT * FROM workspace_real_send_delivery_evidence').all();
+    f.database.exec(lineageMigration);
+    expect((await readEnvelope(await f.read(raw))).data.operation).toEqual(accepted);
+    expect((await (await f.delivery(raw)).json() as {data:unknown}).data).toEqual(prior);
+    expect((await signedWebhook(signedEvent(f,body))).status).toBe(200);
+    expect(f.database.query('SELECT * FROM workspace_real_send_delivery_evidence').all()).toEqual(rows);
+    expect(f.requests).toHaveLength(0);
   });
 
-  test('marker55 with old or simultaneous insert triggers is not delivery or dispatch readiness; receipt stays recoverable',async()=>{
+  test('marker56 with old or simultaneous insert triggers is not delivery or dispatch readiness; receipt stays recoverable',async()=>{
     const f=await fixture(),{raw}=await f.command();const accepted=(await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation;
     const old=deliveryMigration.slice(deliveryMigration.indexOf('CREATE TRIGGER real_delivery_evidence_insert BEFORE'),deliveryMigration.indexOf('CREATE TRIGGER real_delivery_evidence_update'));
-    f.database.exec(old); // marker55 now has both insert triggers, must fail closed
+    f.database.exec(old); // marker56 now has both insert triggers, must fail closed
     const verify=async()=>{
       expect(await hasRealDeliveryEvidenceStorage(f.env.DB)).toBe(false);
       expect((await f.capability(f.event(root+'/preflight','GET'))).status).toBe(503);
@@ -602,7 +618,7 @@ describe('signed real-v2 delivery HTTP lane (synthetic HMAC only)',()=>{
       expect((await signedWebhook(signedEvent(f,JSON.stringify(deliveryPayload())))).status).toBe(503);
       expect((await readEnvelope(await f.read(raw))).data.operation).toEqual(accepted);
     };
-    await verify();f.database.exec('DROP TRIGGER real_delivery_evidence_insert_v55');await verify();
+    await verify();f.database.exec('DROP TRIGGER real_delivery_evidence_insert_v56');await verify();
     expect(f.requests).toHaveLength(1);expect(f.database.query('SELECT count(*) n FROM workspace_real_send_delivery_evidence').get()).toEqual({n:0});
   });
 
@@ -666,7 +682,7 @@ describe('signed real-v2 delivery HTTP lane (synthetic HMAC only)',()=>{
     expect(f.requests).toHaveLength(0);expect(f.database.query('SELECT count(*) n FROM workspace_real_send_delivery_evidence').get()).toEqual({n:0});
   });
 
-  test('legacy webhook on 55 ignores exact V2 and unknown IDs but retains known historical association; <=52 unchanged',async()=>{
+  test('legacy webhook on 56 ignores exact V2 and unknown IDs but retains known historical association; <=52 unchanged',async()=>{
     const f=await fixture(),{raw}=await f.command();expect((await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation.outcome).toBe('accepted');
     const legacy=(state:typeof f,id:string,svixId:string)=>legacyWebhook(signedEvent(state,JSON.stringify(deliveryPayload(id)),{
       key:legacyBytes,id:svixId,url:'https://isolated.example.test/api/webhooks/resend',env:{...state.env,RESEND_WEBHOOK_SECRET:legacySecret}}));

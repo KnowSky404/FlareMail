@@ -2,7 +2,7 @@
 
 R3, **default closed**. This source tranche does not authorize deployment,
 provider calls, production migration, a live PRE or TestFlight. It exposes
-only the independently confirmed schema-55 intent flow, distinct from the
+only the independently confirmed schema-56 typed lineage intent flow, distinct from the
 legacy API and the local fake confirmed-send v1. A signed delivery event
 association is a separate required rollout gate; an accepted provider ID is
 not a delivery claim. See [durable intent and observation](real-send-v2.md).
@@ -10,7 +10,7 @@ not a delivery claim. See [durable intent and observation](real-send-v2.md).
 ## Runtime policy
 
 The authenticated, current singleton Owner session and exact real storage/trigger/clock gate must pass for every call.
-New claims, handoffs and provider dispatch require complete schema 55; existing submission receipt lookup remains supported at 53–56. Schema56 is a transitional source-only lineage schema: new send, callback and delivery lookup remain closed there pending lineage binding.
+New claims, handoffs and provider dispatch require complete schema 56; existing submission receipt lookup remains supported at 53–56. Schema56 requires verified typed origin; existing 55 submissions remain lookup-only and signed delivery evidence remains independently available at 55/56.
 Capability, preflight
 and confirmation additionally require all of the following **server-side**:
 
@@ -117,7 +117,7 @@ media 415, and rate limit 429. Pre-submit cancellation returns 409
 `REAL_SEND_CANCELLED`; after a durable reservation, the receipt remains the
 truth. Lookup is the only recovery after a potentially attempted confirm.
 
-## Separate signed delivery evidence (schema 55 only)
+## Separate signed delivery evidence (schema 55/56 only)
 
 `POST /api/webhooks/resend/real-v2` is the dedicated machine-signature route;
 only that exact path is exempt from user session/CSRF. It accepts raw UTF-8
@@ -152,7 +152,7 @@ or timing heuristic to match a send.
 uses the **same** original `X-Composition-Operation-Id` and
 `X-Composition-Request-SHA256` plus current Owner session as submission
 lookup. Schemas 53/54 return 503 for this route (historic submission lookup
-still works). A successful exact schema-55 lookup uses `data`:
+still works). A successful exact schema-55/56 lookup uses `data`:
 
 ```json
 {"version":2,"action":"real-send-delivery","simulation":false,"ownerUserId":"owner-id","id":"draft-id","operationId":"real-v1.12345678-1234-4abc-8def-123456789abc","requestSha256":"<64 lowercase hex>","evidence":{"observed":true,"scope":"at-least-one-recipient","eventAt":"2026-12-29T10:00:00.000Z","observedAt":"2026-12-29T10:00:01.000Z"}}
@@ -183,4 +183,4 @@ notification through separately authorized operations, never by sending again.
 再按批准范围开启专用配置。不得写入或复制生产密钥、开启公共测试端点或发送真实
 邮件作为本源码 PR 的验证。清除启用开关后仍可查询原回执。
 
-Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.
+Schema56 source-only typed origin and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission requires complete 56, immutable typed manual/single Reply/Forward origin and exact current review; unknown and Reply All cannot dispatch. Signed evidence remains independently available on 55/56. No shared PRE/production migration or deployment is approved.

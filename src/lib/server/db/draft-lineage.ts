@@ -65,3 +65,26 @@ export async function hasProtectedDraftLineage(db:D1Database,owner:string,draftI
   return !!await db.prepare(`SELECT 1 FROM workspace_draft_lineage WHERE owner_user_id=? AND draft_id=? AND ${draftLineageStorage}`)
     .bind(owner,draftId).first();
 }
+
+// Exact server-only pin, reused in current draft selection and the post-consume
+// Sent CAS. Immutable origin is not authority to send: all present payload,
+// recipients, identity, files and user confirmation remain independently pinned.
+export const lineagePinSql="json_array('draft-lineage-pin-v1',l.owner_user_id,l.draft_id,l.kind,l.operation_id,l.request_sha256,l.source_target_sha256,l.source_revision_sha256,l.candidate_sha256,l.created_at)";
+export const lineageForDraftSql=(draftId:string,owner:string)=>`(SELECT ${lineagePinSql} FROM workspace_draft_lineage l WHERE l.draft_id=${draftId} AND l.owner_user_id=${owner})`;
+
+const uuid4=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const operation=/^\d{10}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const sha256=/^[0-9a-f]{64}$/u;
+const exact=(p:RegExp,v:unknown):v is string=>typeof v==='string'&&p.exec(v)?.[0]===v;
+export function realDraftLineageKind(pin:unknown,owner:string,draftId:string):Exclude<DraftLineageKind,'replyAll'>|null {
+  if(typeof pin!=='string'||pin.length>2048||!exact(uuid4,draftId))return null;
+  try {
+    const v:unknown=JSON.parse(pin);
+    if(!Array.isArray(v)||v.length!==10||v[0]!=='draft-lineage-pin-v1'||v[1]!==owner||v[2]!==draftId||
+      !exact(operation,v[4])||!exact(sha256,v[5])||typeof v[9]!=='string'||new Date(v[9]).toISOString()!==v[9])return null;
+    const kind=v[3];
+    if(kind==='manual')return v.slice(6,9).every(x=>x===null)?kind:null;
+    if(kind!=='reply'&&kind!=='forward')return null;
+    return v.slice(6,9).every(x=>exact(sha256,x))?kind:null;
+  }catch{return null;}
+}

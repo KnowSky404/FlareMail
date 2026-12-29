@@ -2554,13 +2554,13 @@ Provider failures may include a safe `error.details.reason`: `provider_http_<sta
 The [v2 HTTP contract](specs/real-send-v2-http.md) defines authenticated
 capability, exact saved-draft preflight, explicit one-shot confirmation and
 read-only receipt lookup. It is separate from fake v1 and legacy send. The
-source permits new submission only with complete schema 55 and both
+source permits new submission only with complete schema 56 and both
 explicitly enabled, separate server-side dispatch and signed callback lanes.
-Schemas 53/54 support ordinary typed operations and historical receipt recovery
-only. The distinct signed delivery lookup is schema 55 only and reports
+Schemas 53–55 support ordinary typed operations and historical submission receipt recovery
+only. The distinct signed delivery lookup is schema 55/56 only and reports
 at least one recipient observation, never aggregate delivery.
 There is no enabled runtime or provider acceptance evidence from this source change.
 Accepted is not delivered. After a possibly attempted confirmation, use the
 original operation and request digest for lookup only, never re-submit.
 
-Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./specs/draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.
+Schema56 source-only typed origin and durable create recovery are documented in [draft lineage](./specs/draft-lineage-v2.md). New real submission requires complete 56, immutable typed manual/single Reply/Forward origin and exact current review; unknown and Reply All cannot dispatch. Signed evidence remains independently available on 55/56. No shared PRE/production migration or deployment is approved.

@@ -1,3 +1,4 @@
+import { lineageForDraftSql } from './draft-lineage';
 import type { PreparedBodyObject } from '$lib/server/body';
 import { activeTargetSql, type CollectionRow, type CollectionTarget } from './collection-detail';
 import { actor, stagedRealActor, auth, type Actor } from './organization';
@@ -7,7 +8,7 @@ import { REPLY_AUTHORITY_KIND } from '$lib/server/inbound/reply-authority';
 export type CompositionRow = CollectionRow & {
   snapshot: string; selection: string; deliveryTime: string | null; directory: string; files: string; profileEmail: string; loginEmail: string | null;
   bcc: string | null; attachmentRevision: number | null; updatedAt: string; objectTime: string | null;
-  evidence: string; replyAuthority: string | null; catchAll: string; parent: string | null; inReplyTo: string | null; refs: string | null;
+  lineagePin?: string|null; evidence: string; replyAuthority: string | null; catchAll: string; parent: string | null; inReplyTo: string | null; refs: string | null;
 };
 export type DraftChanges = Partial<Record<'subject'|'body'|'body_object_id'|'to_email'|'to_json'|'cc'|'cc_json'|
   'bcc_json'|'sender_address_id'|'from_name'|'from_email'|'reply_to_json',string|null>>;
@@ -50,6 +51,7 @@ function projection(t: CollectionTarget,stagedReal=false) {
         THEN CASE WHEN json_type(r.headers_json)='array' THEN
           (SELECT json_group_array(json(h.value)) FROM json_each(r.headers_json) h
             WHERE h.type='object' AND json_extract(h.value,'$.kind')='${REPLY_AUTHORITY_KIND}') END END` : 'NULL'} AS replyAuthority,
+      ${stagedReal?`${lineageForDraftSql('target.entityId','actor.owner')} AS lineagePin,`:''}
       (${directory}) AS directory, r.message_id AS parent,r.in_reply_to AS inReplyTo,r."references" AS refs,
       ${draft ? 'g.generation,r.updated_at AS updatedAt,r.bcc_json AS bcc,r.attachment_revision AS attachmentRevision' :
         'NULL AS generation,NULL AS updatedAt,NULL AS bcc,NULL AS attachmentRevision'},
@@ -62,7 +64,7 @@ function projection(t: CollectionTarget,stagedReal=false) {
     FROM target CROSS JOIN actor JOIN workspace_users u ON u.id=actor.owner
     JOIN ${table} r ON r.id=target.entityId
     ${draft ? 'JOIN workspace_draft_generations g ON g.draft_id=r.id' : ''}
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53,54,55,56':'48,49,50,51,52,53,54,55,56'}))
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'56':'48,49,50,51,52,53,54,55,56'}))
       AND length(CAST(coalesce(r."references",'')||coalesce(r.message_id,'')||coalesce(r.in_reply_to,'') AS BLOB))<=8192
       ${draft ? 'AND length(CAST(r.bcc_json AS BLOB))<=16384 AND coalesce(target.htmlBytes,0)=0' : ''})
     SELECT *,json_array('compose-v1',session,generation,entityKind,id,folder,entityVersion,identityVersion,addressId,
@@ -212,7 +214,7 @@ export function stagedRealSource(a: Actor,row: CompositionRow) {
     'objectSize','textBytes','htmlBytes','objectTime','generation','updatedAt','attachmentRevision','bcc','archivedAt',
     'sentAt','subject','isRead','starred','deliveryStatus','deliveryTime','sender','senderName','recipient','toJson','cc',
     'ccJson','replyJson','objectKind','hasHtml','inlineSource','selectedBody','catchAll','evidence','replyAuthority',
-    'parent','inReplyTo','refs'] as const;
+    'parent','inReplyTo','refs','lineagePin'] as const;
   return {sql:`EXISTS (WITH real_source AS MATERIALIZED (${projection(row,true)}) SELECT 1 FROM real_source WHERE ${balancedAnd(fields.map(k=>k+' COLLATE BINARY IS ?'))})`,
     args:[...bindings(a,row),...fields.map(k=>(row as unknown as Record<string,unknown>)[k]??null)]};
 }
