@@ -494,3 +494,27 @@ unchanged. No schema migration is required for the new endpoint.
 Client recovery UI and historical `uploading` recovery remain separate;
 ordinary typed entrypoints cannot bypass the ready gate. Source/local
 synthetic tests only, no live deployment, migration or mail.
+
+## F4C.2A failed-file Web recovery client (source only)
+
+A dedicated client verifies the minimal recovery selection from a current
+managed Drafts row, exact owner/schema/target and bounded failed summary.
+The returned choice is in-memory and consumed by preparing one explicitly
+confirmed failed-file abandon. Uploading, clear, stale/forged or foreign
+selections cannot create a plan. It shares the existing owner mutation lock
+and typed draft proof store (kind `failed-abandon`), retaining only scoped
+IDs, actual issued schema, request SHA-256 and a domain-separated expected
+metadata commitment. No file names, private body, recipients or object bytes
+are persisted. The commitment verifies the exact receipt action/attachment
+ID, unchanged body generation and ready count, ordered remaining failed
+summaries, revision increment and resulting failed/clear metadata status.
+
+One JSON POST can follow a positively saved proof. An uncertain response
+leaves that proof active; only the exact issued-schema scoped attachment
+GET and fresh recovery selection can settle it. No resend, legacy fallback,
+cleanup or expiry reset. The ordinary typed-draft receipt lookup explicitly
+refuses to adopt a recovery proof as a normal draft, even after metadata
+status becomes `clear`. A later user action must independently read the
+current normal typed draft and ready object pins before editing or sending.
+No rendered caller yet; the explicit recovery panel and its separate proof
+lookup UI follow in the next batch. No deployment or genuine mail.

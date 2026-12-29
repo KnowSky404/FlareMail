@@ -341,10 +341,10 @@ export async function prepareWebTypedDraft(mode:WebSendMode,intent:WebTypedDraft
   plans.set(plan,{bytes,expected,before});return {kind:'planned',plan};
 }
 
-export type WebTypedDraftProof=Readonly<{version:1;kind:'create'|'patch'|'forward-create'|'forward-copy'|ReadyFileKind;ownerUserId:string;issuedSchema:number;draftId:string|null;addressId:string;domainId:string;operationId:string;requestSha256:string;expectedDraftSha256:string;attachmentRevision:number;previousUpdatedAt:string|null}>;
+export type WebTypedDraftProof=Readonly<{version:1;kind:'create'|'patch'|'forward-create'|'forward-copy'|ReadyFileKind|'failed-abandon';ownerUserId:string;issuedSchema:number;draftId:string|null;addressId:string;domainId:string;operationId:string;requestSha256:string;expectedDraftSha256:string;attachmentRevision:number;previousUpdatedAt:string|null}>;
 const isProof=(v:unknown):v is WebTypedDraftProof=>exact(v,['version','kind','ownerUserId','issuedSchema','draftId','addressId','domainId','operationId','requestSha256','expectedDraftSha256','attachmentRevision','previousUpdatedAt'])&&v.version===1&&id(v.ownerUserId)&&count(v.issuedSchema)&&v.issuedSchema>=53&&v.issuedSchema<=56&&id(v.addressId)&&id(v.domainId)&&op(v.operationId)&&sha(v.requestSha256)&&sha(v.expectedDraftSha256)&&count(v.attachmentRevision)&&
   (v.kind==='create'||v.kind==='forward-create'&&v.issuedSchema===56?v.draftId===null&&v.attachmentRevision===0&&v.previousUpdatedAt===null:
-    (v.kind==='patch'||(v.kind==='forward-copy'&&v.issuedSchema===56||readyFileKind(v.kind))&&v.attachmentRevision<Number.MAX_SAFE_INTEGER)&&draftId(v.draftId)&&iso(v.previousUpdatedAt));
+    (v.kind==='patch'||(v.kind==='forward-copy'&&v.issuedSchema===56||readyFileKind(v.kind)||v.kind==='failed-abandon')&&v.attachmentRevision<Number.MAX_SAFE_INTEGER)&&draftId(v.draftId)&&iso(v.previousUpdatedAt));
 const createKind=(kind:WebTypedDraftProof['kind'])=>kind==='create'||kind==='forward-create';
 const expectedLineage=(kind:WebTypedDraftProof['kind'])=>kind==='forward-create'?'forward':'manual';
 type StorageLike=Pick<Storage,'length'|'key'|'getItem'|'setItem'|'removeItem'>;
@@ -467,6 +467,9 @@ export async function commitWebTypedDraft(mode:WebSendMode,plan:Plan,store:Pick<
 export async function lookupWebTypedDraft(mode:WebSendMode,p:WebTypedDraftProof,addresses:readonly DirectoryAddress[],api:API=requestWebTypedDraft,current:()=>boolean=()=>true):Promise<WebTypedDraftResult>{
   mode=requireWebModernDraftMode(mode);addresses=structuredClone(addresses);
   if(!isProof(p)||owner(mode)!==p.ownerUserId||!current())invalid();
+  // Failed-file recovery has a different readback and never produces a
+  // normal typed draft, even if its metadata gate becomes clear.
+  if(p.kind==='failed-abandon')return {kind:'lookup-only',proof:p};
   if((p.issuedSchema===56||readyFileKind(p.kind))&&mode.schemaVersion!==p.issuedSchema)return {kind:'lookup-only',proof:p};
   const checked:API=async(path,init)=>{if(!current())invalid();const result=await api(path,init);if(!current())invalid();return result;};
   const durable=createKind(p.kind)&&p.issuedSchema===56;
@@ -476,4 +479,94 @@ export async function lookupWebTypedDraft(mode:WebSendMode,p:WebTypedDraftProof,
     return await (durable?readDurableCreation:readResult)(mode,p,result,addresses,checked,current);
   }
   catch{return {kind:'lookup-only',proof:p};}
+}
+
+
+// Failed historical metadata recovery shares the exact owner proof/lock,
+// but deliberately has its own plan and result. A clear recovery selection
+// is NOT a ready-file proof, normal draft selection or send authority.
+type FailedFileSummary=Readonly<{id:string;filename:string;contentType:string;size:number}>;
+export type WebFailedFileRecovery=Readonly<{version:1;ownerUserId:string;target:WebSendTarget;schemaVersion:number;revision:string;updatedAt:string;bodyRevision:string|null;
+  attachmentRevision:number;readyCount:number;failed:readonly FailedFileSummary[];status:'failed'|'clear'|'uploading'}>;
+const recoverySelections=new WeakSet<WebFailedFileRecovery>();
+const failedSummary=(v:unknown):v is FailedFileSummary=>exact(v,['id','filename','contentType','size'])&&draftId(v.id)&&webReadyFileName(v.filename)&&validMime(v.contentType)&&count(v.size)&&v.size<=8*1024*1024;
+async function readWebFailedRecoveryTarget(mode:WebSendMode,target:WebSendTarget,api:API):Promise<WebFailedFileRecovery>{
+  const user=owner(mode);target=structuredClone(target);
+  if(!exact(target,['entityKind','folder','id','addressId','domainId'])||target.entityKind!=='draft'||target.folder!=='drafts'||!draftId(target.id)||!draftId(target.addressId)||!draftId(target.domainId))invalid();
+  const d=await api(root+'/attachments/recovery/selection',json({ownerUserId:user,target}));
+  if(!exact(d,['version','ownerUserId','target','schemaVersion','revision','updatedAt','bodyRevision','attachmentRevision','readyCount','failed','status'])||
+    d.version!==1||d.ownerUserId!==user||!same(d.target,target)||d.schemaVersion!==mode.schemaVersion||!whole(/^fr1\.[a-f0-9]{64}$/u,d.revision)||
+    !iso(d.updatedAt)||!(d.bodyRevision===null||draftId(d.bodyRevision))||!count(d.attachmentRevision)||d.attachmentRevision>=Number.MAX_SAFE_INTEGER||
+    !count(d.readyCount)||d.readyCount>10||!Array.isArray(d.failed)||d.failed.length+d.readyCount>10||!d.failed.every(failedSummary)||
+    new Set(d.failed.map(f=>f.id)).size!==d.failed.length||
+    (d.failed.length?d.status!=='failed':d.status!=='clear'&&d.status!=='uploading'))invalid();
+  const value=freeze(structuredClone(d)) as WebFailedFileRecovery;
+  recoverySelections.add(value);return value;
+}
+/** Only after an explicit current Drafts row selection; no inferred origin
+ * from a body error, incomplete file ID, or a previous browser's proof. */
+export function selectWebFailedFileRecovery(mode:WebSendMode,message:MailMessage,addresses:readonly DirectoryAddress[],api:API=requestWebTypedDraft){
+  mode=requireWebModernDraftMode(mode);message=structuredClone(message);addresses=structuredClone(addresses);
+  if(message.folder!=='drafts'||message.source!=='workspace'||message.entityKind!==undefined&&message.entityKind!=='draft'||message.archivedAt||!draftId(message.id))invalid();
+  const selected=scopedAddress(addresses,message.senderAddressId);
+  return readWebFailedRecoveryTarget(mode,targetFor(message.id,{addressId:selected.id,domainId:selected.domainId}),api);
+}
+export type WebFailedFileAbandonPlan=Readonly<{ownerUserId:string;schemaVersion:number;draftId:string;operationId:string}>;
+const abandonPlans=new WeakMap<WebFailedFileAbandonPlan,{bytes:string;selection:WebFailedFileRecovery;attachmentId:string;remaining:readonly FailedFileSummary[]}>();
+/** One explicitly selected failed row, once per exact selection. Uploading,
+ * already clear, forged and other-owner selections cannot issue a plan. */
+export function prepareWebFailedFileAbandon(mode:WebSendMode,selection:WebFailedFileRecovery,attachmentId:string):WebFailedFileAbandonPlan{
+  mode=requireWebModernDraftMode(mode);
+  if(!recoverySelections.has(selection)||owner(mode)!==selection.ownerUserId||mode.schemaVersion!==selection.schemaVersion||selection.status!=='failed'||
+    !selection.failed.some(f=>f.id===attachmentId))invalid();
+  recoverySelections.delete(selection);
+  const operationId=newOperation(),plan=freeze({ownerUserId:selection.ownerUserId,schemaVersion:selection.schemaVersion,draftId:selection.target.id,operationId});
+  const bytes=JSON.stringify({ownerUserId:selection.ownerUserId,target:selection.target,schemaVersion:selection.schemaVersion,revision:selection.revision,expectedUpdatedAt:selection.updatedAt,
+    bodyRevision:selection.bodyRevision,attachmentRevision:selection.attachmentRevision,attachmentId,operationId,confirm:true});
+  abandonPlans.set(plan,{bytes,selection,attachmentId,remaining:selection.failed.filter(f=>f.id!==attachmentId)});return plan;
+}
+export function cancelWebFailedFileAbandon(plan:WebFailedFileAbandonPlan){abandonPlans.delete(plan);}
+async function failedRecoveryCommitment(schema:number,bodyRevision:string|null,readyCount:number,remaining:readonly FailedFileSummary[],attachmentId:string){
+  return hash(['flaremail-web-failed-abandon-v1',String(schema),bodyRevision,String(readyCount),remaining.length?'failed':'clear',attachmentId,String(remaining.length),
+    ...remaining.flatMap(f=>[f.id,f.filename,f.contentType,String(f.size)])].map(v=>v===null?'-:':length(v)+':'+v).join(''));
+}
+export type WebFailedFileAbandonResult={kind:'recovered';proof:WebTypedDraftProof;selection:WebFailedFileRecovery}|{kind:'lookup-only';proof:WebTypedDraftProof};
+async function readFailedAbandonResult(mode:WebSendMode,p:WebTypedDraftProof,response:unknown,api:API,current:()=>boolean):Promise<WebFailedFileAbandonResult>{
+  if(p.kind!=='failed-abandon'||p.issuedSchema!==mode.schemaVersion||!p.draftId||!exact(response,['operation']))invalid();
+  const r=response.operation;
+  if(!exact(r,['version','outcome','ownerUserId','entityKind','folder','attachmentRevision','operationId','requestSha256','id','updatedAt','bodyRevision','expiresAt','action','attachmentId'])||
+    r.version!==1||r.outcome!=='committed'||r.ownerUserId!==p.ownerUserId||r.entityKind!=='draft'||r.folder!=='drafts'||r.operationId!==p.operationId||r.requestSha256!==p.requestSha256||
+    r.id!==p.draftId||r.attachmentRevision!==p.attachmentRevision+1||!iso(r.updatedAt)||Date.parse(r.updatedAt)<=Date.parse(p.previousUpdatedAt!)||
+    !(r.bodyRevision===null||draftId(r.bodyRevision))||r.action!=='remove'||!draftId(r.attachmentId)||r.expiresAt!==Number(p.operationId.slice(0,10))+86400)invalid();
+  const s=await readWebFailedRecoveryTarget(mode,targetFor(p.draftId,{addressId:p.addressId,domainId:p.domainId}),api);
+  if(s.updatedAt!==r.updatedAt||s.bodyRevision!==r.bodyRevision||s.attachmentRevision!==r.attachmentRevision||s.status==='uploading'||
+    s.failed.some(f=>f.id===r.attachmentId)||await failedRecoveryCommitment(s.schemaVersion,s.bodyRevision,s.readyCount,s.failed,r.attachmentId)!==p.expectedDraftSha256||!current()){
+    recoverySelections.delete(s);invalid();
+  }
+  settled.add(p);return {kind:'recovered',proof:p,selection:s};
+}
+export async function commitWebFailedFileAbandon(mode:WebSendMode,plan:WebFailedFileAbandonPlan,store:Pick<ReturnType<typeof webTypedDraftStore>,'remember'>,api:API=requestWebTypedDraft,current:()=>boolean=()=>true,admit:Admission=browserAdmission):Promise<WebFailedFileAbandonResult>{
+  const entry=abandonPlans.get(plan);if(!entry)invalid();abandonPlans.delete(plan);
+  mode=requireWebModernDraftMode(mode);
+  if(owner(mode)!==plan.ownerUserId||mode.schemaVersion!==plan.schemaVersion)invalid();
+  const s=entry.selection,p=freeze({version:1 as const,kind:'failed-abandon' as const,ownerUserId:plan.ownerUserId,issuedSchema:plan.schemaVersion,draftId:plan.draftId,
+    addressId:s.target.addressId,domainId:s.target.domainId,operationId:plan.operationId,requestSha256:await hash(entry.bytes),
+    expectedDraftSha256:await failedRecoveryCommitment(s.schemaVersion,s.bodyRevision,s.readyCount,entry.remaining,entry.attachmentId),
+    attachmentRevision:s.attachmentRevision,previousUpdatedAt:s.updatedAt});
+  return admit('flaremail:typed-draft-write:'+encodeURIComponent(p.ownerUserId),async()=>{
+    if(!current()||!store.remember(p))invalid();
+    const checked:API=async(path,init)=>{if(!current())invalid();const value=await api(path,init);if(!current())invalid();return value;};
+    try{return await readFailedAbandonResult(mode,p,await checked(root+'/attachments/recovery/abandon',{method:'POST',headers:{'content-type':'application/json'},body:entry.bytes}),checked,current);}
+    catch{return {kind:'lookup-only',proof:p};}
+  });
+}
+export async function lookupWebFailedFileAbandon(mode:WebSendMode,p:WebTypedDraftProof,api:API=requestWebTypedDraft,current:()=>boolean=()=>true):Promise<WebFailedFileAbandonResult>{
+  mode=requireWebModernDraftMode(mode);
+  if(!isProof(p)||p.kind!=='failed-abandon'||owner(mode)!==p.ownerUserId||!current())invalid();
+  if(mode.schemaVersion!==p.issuedSchema)return {kind:'lookup-only',proof:p};
+  const checked:API=async(path,init)=>{if(!current())invalid();const value=await api(path,init);if(!current())invalid();return value;};
+  try{
+    const result=await checked(root+'/attachments?entityKind=draft&folder=drafts&id='+p.draftId,{method:'GET',headers:{'x-composition-operation-id':p.operationId,'x-composition-request-sha256':p.requestSha256}});
+    return await readFailedAbandonResult(mode,p,result,checked,current);
+  }catch{return {kind:'lookup-only',proof:p};}
 }
