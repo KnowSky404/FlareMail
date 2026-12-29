@@ -1219,3 +1219,51 @@ test('0052 preserves 51 claims and separately observes metadata ABA on both sour
   }
   expect(generation()).toEqual({ generation: 4 });
 });
+
+test('staged 0053 is outside normal migrations, preserves the real 52 schema and permanently fences reservation/claim/handoff', () => {
+  const candidate=readFileSync(join(repositoryRoot,'docs/specs/schema-candidates/0053_real_send_intents.sql'),'utf8');
+  expect(migrationFiles).toHaveLength(52);
+  expect(FLAREMAIL_SCHEMA_VERSION).toBe(52);
+  expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
+  expect(isWorkspaceRuntimeSchemaVersion(53)).toBe(false);
+  using db=createDatabase();
+  applyMigrations(db);
+  db.exec(`INSERT INTO workspace_confirmed_sends VALUES('fake','old-draft','owner',printf('%064d',1),printf('%064d',2),'unknown','now',NULL);
+    INSERT INTO workspace_drafts(id,user_id,bcc_json,body) VALUES('d','owner','[opaque','unchanged');
+    INSERT INTO email_messages(id,"from","to",subject,"timestamp",raw_key) VALUES('m','f','t','sub','now','key')`);
+  const before={draft:db.query('SELECT * FROM workspace_drafts').all(),inbound:db.query('SELECT * FROM email_messages').all(),
+    fake:db.query('SELECT * FROM workspace_confirmed_sends').all(),generations:db.query('SELECT * FROM workspace_draft_generations').all()};
+  db.transaction(()=>db.exec(candidate))();
+  expect(db.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:53});
+  expect(tableCount(db,'workspace_real_send_intents')).toBe(0);
+  expect(db.query('SELECT * FROM workspace_drafts').all()).toEqual(before.draft);
+  expect(db.query('SELECT * FROM email_messages').all()).toEqual(before.inbound);
+  expect(db.query('SELECT * FROM workspace_confirmed_sends').all()).toEqual(before.fake);
+  expect(db.query('SELECT * FROM workspace_draft_generations').all()).toEqual(before.generations);
+  const op='real-v1.12345678-1234-4abc-8abc-123456789abc',now='2026-12-29T10:00:00.000Z',sum='a'.repeat(64);
+  const insert=db.query(`INSERT INTO workspace_real_send_intents(operation_id,draft_id,owner_user_id,request_sha256,
+    preview_sha256,payload_sha256,source_revision,identity_revision,executor_sha256,object_pins_sha256,outcome,reserved_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',?)`);
+  expect(()=>insert.run('confirmed-v1.12345678-1234-4abc-8abc-123456789abc','d','owner',sum,sum,sum,sum,sum,sum,sum,now)).toThrow();
+  insert.run(op,'d','owner',sum,sum,sum,sum,sum,sum,sum,now);
+  expect(()=>db.exec("DELETE FROM workspace_real_send_intents")).toThrow('receipt permanent');
+  expect(()=>db.exec("UPDATE workspace_real_send_intents SET executor_sha256=printf('%064d',1)")).toThrow('intent immutable');
+  expect(()=>db.query('UPDATE workspace_real_send_intents SET handoff_at=?').run(now)).toThrow();
+  expect(()=>db.exec("UPDATE workspace_drafts SET body='changed'")).toThrow('draft reserved');
+  expect(()=>db.exec('DELETE FROM workspace_drafts')).toThrow('draft reserved');
+  expect(()=>insert.run('real-v1.22345678-1234-4abc-8abc-123456789abc','d','owner',sum,sum,sum,sum,sum,sum,sum,now)).toThrow();
+  db.query('UPDATE workspace_real_send_intents SET claimed_at=?').run(now);
+  db.exec('DELETE FROM workspace_drafts');
+  expect(()=>db.exec("INSERT INTO workspace_drafts(id,user_id) VALUES('d','owner')")).toThrow('draft already consumed');
+  db.exec("INSERT INTO workspace_drafts(id,user_id) VALUES('other','owner')");
+  expect(()=>db.exec("UPDATE workspace_drafts SET id='d' WHERE id='other'")).toThrow('draft already consumed');
+  db.query('UPDATE workspace_real_send_intents SET handoff_at=?').run(now);
+  expect(()=>db.exec('UPDATE workspace_real_send_intents SET handoff_at=NULL')).toThrow('intent immutable');
+  expect(()=>db.transaction(()=>db.exec(candidate))()).toThrow();
+  expect(db.query('SELECT outcome,claimed_at,handoff_at FROM workspace_real_send_intents').get()).toEqual({
+    outcome:'unknown',claimed_at:now,handoff_at:now});
+  using old=createDatabase();applyMigrationsThrough(old,'0051_confirmed_send.sql');
+  expect(()=>old.transaction(()=>old.exec(candidate))()).toThrow();
+  expect(old.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:51});
+  expect(old.query("SELECT 1 FROM sqlite_master WHERE name='workspace_real_send_intents'").get()).toBeNull();
+});
