@@ -1,6 +1,6 @@
 /** Real built Web UI + isolated Workerd/D1/R2. Never forwards any external request. */
 import assert from 'node:assert/strict';
-import { randomBytes, scryptSync, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -10,9 +10,10 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-files53','--ready-files54','--ready-files55','--ready-files56','--ready-ui56','--file-lanes56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-files53','--ready-files54','--ready-files55','--ready-files56','--ready-ui56','--file-lanes56','--failed-recovery53','--failed-recovery54','--failed-recovery55','--failed-recovery56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
 const readyFilesCase=/^--ready-files(53|54|55|56)$/.test(arg);
-const schema=readyFilesCase?Number(arg.slice(-2)):arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-ui56','--file-lanes56'].includes(arg)?56:55;
+const failedRecoveryCase=/^--failed-recovery(53|54|55|56)$/.test(arg);
+const schema=readyFilesCase||failedRecoveryCase?Number(arg.slice(-2)):arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-ui56','--file-lanes56'].includes(arg)?56:55;
 const copyCase=arg==='--copy56'||arg==='--copy-ui56';
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
@@ -126,6 +127,7 @@ try{
   let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
   let attachmentWrites=[],trashWrites=0,releaseLateAttachment,forwardCreatePosts=0,forwardProofBeforePost=0,loseForwardAck=false,copySelections=0,copyWrites=0,copyProofs=0,copyLookups=0,originalDownloads=0,copyLegacyFileWrites=0,loseCopyAck=false;
   let readyFileWrites=0,readyProofs=0,readyLookups=0,loseReadyAck=false,readyLegacyFileWrites=0,readyFileActions=[],releaseReadyAck;
+  let recoveryAbandons=0,loseRecoveryAck=false;
   let typedCreates=0,typedPatches=0,typedLookups=0,typedProofsBeforeWrite=0,durableLookups=0,typedClassifies=0,releasePatchAck;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
@@ -157,6 +159,10 @@ try{
         }
       }
       if(u.pathname==='/api/workspace/composition/v1/attachments'&&req.method()==='GET')readyLookups++;
+    }
+    if(failedRecoveryCase&&u.pathname==='/api/workspace/composition/v1/attachments/recovery/abandon'&&req.method()==='POST'){
+      recoveryAbandons++;
+      if(loseRecoveryAck){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
     }
     if(copyCase){
       if(/\/api\/workspace\/drafts\/[^/]+\/attachments(?:\/|$)/.test(u.pathname)&&req.method()!=='GET')copyLegacyFileWrites++;
@@ -278,7 +284,82 @@ try{
     await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='查询保存结果'));
     while(await page.locator('.toast button.dismiss').count())await page.locator('.toast button.dismiss').first().click();
   }
-  if(readyFilesCase){
+  if(failedRecoveryCase){
+    const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
+    assert.equal(fixture.status,0);console.log('failed-recovery-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
+    const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
+    await context.route(fixtureUrl,r=>r.fulfill({status:200,contentType:'application/javascript',body:fixture.stdout}));await page.addScriptTag({url:fixtureUrl});
+    const bucket=await mf.getR2Bucket('BUCKET'),body=Buffer.from('Ordinary ready original file'),failedBytes=Buffer.from('Synthetic historical failed object; do not delete');
+    const d=await page.evaluate(schema=>window.__flaremailTypedSynthetic.startReadyDraft('Failed file recovery '+schema),schema);
+    await page.evaluate(bytes=>window.__flaremailTypedSynthetic.prepareReadyChange({action:'add',filename:'ready.txt',contentType:'text/plain',bytes}),[...body]);
+    const ready=await page.evaluate(()=>window.__flaremailTypedSynthetic.commitReadyChange(false));
+    const readyRow=await first('SELECT * FROM workspace_attachments WHERE id=?',ready.files[0].id);
+    assert(readyRow);assert.deepEqual(Buffer.from(await (await bucket.get(readyRow.r2_key)).arrayBuffer()),body);
+    const target={entityKind:'draft',folder:'drafts',id:d.draftId,addressId,domainId};
+    async function seed(name,state,object){
+      const id=randomUUID(),key='outbound/v1/2026-12-29/'+id+'/'+randomUUID()+'.bin',now=new Date().toISOString(),retiring=new Date(Date.now()+3600000).toISOString();
+      await run("INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,r2_key,relation_type,state,sha256,inline,content_id,disposition,created_at,updated_at,delete_after) VALUES(?,?,?,?,'text/plain',?,?,'draft',?,NULL,0,NULL,'attachment',?,?,?)",id,owner,d.draftId,name,failedBytes.length,key,state,now,now,retiring);
+      if(object)await bucket.put(key,failedBytes,{sha256:createHash('sha256').update(failedBytes).digest('hex'),httpMetadata:{contentType:'text/plain'},customMetadata:{attachmentId:id,lifecycle:'draft'}});
+      return {id,key};
+    }
+    const one=await seed('historical-failed.txt','failed',true),two=await seed('absent-failed.txt','failed',false);
+    const originalDraft=await first('SELECT * FROM workspace_drafts WHERE id=?',d.draftId);
+    const routeRoot='/api/workspace/composition/v1/attachments/recovery';
+    const request=(path,input,headers={})=>page.evaluate(async({path,input,headers})=>{
+      const r=await fetch(path,{method:input===null?'GET':'POST',body:input===null?undefined:input,credentials:'same-origin',cache:'no-store',redirect:'error',headers:input===null?headers:{'content-type':'application/json',...headers}});
+      return {status:r.status,payload:await r.json()};
+    },{path,input,headers});
+    async function select(expected){
+      const r=await request(routeRoot+'/selection',JSON.stringify({ownerUserId:owner,target}));assert.equal(r.status,200);assert.equal(r.payload.ok,true);
+      assert.equal(r.payload.data.status,expected);assert.equal(r.payload.data.schemaVersion,schema);assert.deepEqual(r.payload.data.target,target);
+      assert.deepEqual(Object.keys(r.payload.data).sort(),['version','ownerUserId','target','schemaVersion','revision','updatedAt','bodyRevision','attachmentRevision','readyCount','failed','status'].sort());
+      assert(!JSON.stringify(r.payload.data).includes('outbound/v1')&&!JSON.stringify(r.payload.data).includes('bcc@external.test'));
+      return r.payload.data;
+    }
+    const command=(s,id)=>({ownerUserId:owner,target,schemaVersion:s.schemaVersion,revision:s.revision,expectedUpdatedAt:s.updatedAt,bodyRevision:s.bodyRevision,
+      attachmentRevision:s.attachmentRevision,attachmentId:id,operationId:Math.floor(Date.now()/1000)+'.'+randomUUID(),confirm:true});
+    const post=c=>request(routeRoot+'/abandon',JSON.stringify(c));
+    const receipt=c=>request('/api/workspace/composition/v1/attachments?entityKind=draft&folder=drafts&id='+d.draftId,null,
+      {'x-composition-operation-id':c.operationId,'x-composition-request-sha256':createHash('sha256').update(JSON.stringify(c)).digest('hex')});
+    const state=id=>first('SELECT state,delete_after FROM workspace_attachments WHERE id=?',id);
+    const counts=()=>first("SELECT count(*) AS n FROM workspace_draft_file_operations WHERE action='remove'");
+    await assert.rejects(page.evaluate(id=>window.__flaremailTypedSynthetic.observeReadyDraft(id),d.draftId));
+    const s=await select('failed');assert.equal(s.readyCount,1);assert.deepEqual(new Set(s.failed.map(f=>f.id)),new Set([one.id,two.id]));assert.equal((await counts()).n,0);
+    for(const item of s.failed)assert.deepEqual(Object.keys(item).sort(),['id','filename','contentType','size'].sort());
+    const stale=command(s,one.id),active=await seed('still-uploading.txt','uploading',false);
+    assert.deepEqual((await select('uploading')).failed,[]);assert.equal((await post(stale)).status,409);assert.equal((await state(active.id)).state,'uploading');
+    assert.equal((await counts()).n,0);await run('DELETE FROM workspace_attachments WHERE id=?',active.id); // disposable fixture only
+    const again=await select('failed');
+    assert.equal((await post(command(again,readyRow.id))).status,409);
+    const wrong=await request(routeRoot+'/selection',JSON.stringify({ownerUserId:'another-owner',target}));assert.equal(wrong.status,400);
+    const staleABA=command(again,one.id);
+    await run("UPDATE workspace_drafts SET body='another editor' WHERE id=?",d.draftId);await run('UPDATE workspace_drafts SET body=? WHERE id=?',originalDraft.body,d.draftId);
+    assert.equal((await post(staleABA)).status,409);assert.equal((await counts()).n,0);
+    // First abandonment is committed, browser ACK lost. GET is the only
+    // recovery, even while another definitely failed row blocks ready selection.
+    const c=command(await select('failed'),one.id);loseRecoveryAck=true;await assert.rejects(post(c));loseRecoveryAck=false;
+    const got=await receipt(c);assert.equal(got.status,200);const r=got.payload.data.operation;
+    assert.equal(r.action,'remove');assert.equal(r.attachmentId,one.id);assert.equal(r.attachmentRevision,2);assert.equal((await counts()).n,1);
+    assert.equal((await state(one.id)).state,'delete_pending');assert((await state(one.id)).delete_after);
+    assert.deepEqual(Buffer.from(await (await bucket.get(one.key)).arrayBuffer()),failedBytes);
+    assert.deepEqual((await select('failed')).failed.map(f=>f.id),[two.id]);
+    await assert.rejects(page.evaluate(id=>window.__flaremailTypedSynthetic.observeReadyDraft(id),d.draftId));
+    const replay=await post(c);assert.equal(replay.status,200);assert.deepEqual(replay.payload.data.operation,r);assert.equal((await counts()).n,1);
+    const second=command(await select('failed'),two.id),done=await post(second);assert.equal(done.status,200);
+    assert.equal(done.payload.data.operation.attachmentRevision,3);assert.equal((await state(two.id)).state,'delete_pending');assert.equal(await bucket.get(two.key),null);
+    assert.deepEqual((await select('clear')).failed,[]);
+    const current=await page.evaluate(id=>window.__flaremailTypedSynthetic.observeReadyDraft(id),d.draftId);assert.deepEqual(current,ready.files);
+    assert.deepEqual(await first('SELECT * FROM workspace_attachments WHERE id=?',readyRow.id),readyRow);
+    assert.deepEqual(Buffer.from(await (await bucket.get(readyRow.r2_key)).arrayBuffer()),body);
+    assert.deepEqual(await first('SELECT * FROM workspace_drafts WHERE id=?',d.draftId),{...originalDraft,updated_at:done.payload.data.operation.updatedAt,attachment_revision:3});
+    await run('UPDATE workspace_draft_file_operations SET expires_at=0 WHERE operation_id=?',c.operationId);
+    assert.equal((await receipt(c)).status,404);assert.equal((await counts()).n,2);
+    await run("UPDATE workspace_schema_metadata SET schema_version=52 WHERE schema_name='flaremail'");
+    assert.equal((await request(routeRoot+'/selection',JSON.stringify({ownerUserId:owner,target}))).status,503);
+    assert.equal(recoveryAbandons,6);assert.equal(readyFileWrites,1);assert.equal(readyLegacyFileWrites,0);assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,0);
+    assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS actual schema'+schema+' definitely failed file recovery: minimal current selection, uploading/ready/foreign/ABA rejected, two exact failed abandon receipts incl lost ACK GET and replay no mutation, both durable cleanup references, actual R2 failed and ready bytes unchanged, aged GET404, strict typed ready gate and rollback closed, zero legacy/provider/external.');
+  }else if(readyFilesCase){
     const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
     assert.equal(fixture.status,0);console.log('ready-file-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
     const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
