@@ -98,7 +98,9 @@ async function strictRequest(path:string,init?:RequestInit):Promise<unknown>{
 /** Reuse the same strict bounded envelope for the narrow typed source reply
  * endpoints. Never accept caller-provided external URLs or redirect policies. */
 export function requestWebReply(path:string,init?:RequestInit){
-  if(!replyPaths.has(path)&&!activeReplyDraft.test(path))throw new ClientApiError(400,'WEB_REPLY_REVIEW_REQUIRED','Invalid reply operation.');
+  const method=init?.method??'GET';
+  const lineage=(path==='/api/workspace/composition/v2/draft-lineage'&&method==='POST')||(path==='/api/workspace/composition/v2/create/operation'&&method==='GET');
+  if(!lineage&&!replyPaths.has(path)&&!activeReplyDraft.test(path))throw new ClientApiError(400,'WEB_REPLY_REVIEW_REQUIRED','Invalid reply operation.');
   return strictRequest(path,{...init,...noCache});
 }
 
