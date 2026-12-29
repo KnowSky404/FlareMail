@@ -12,6 +12,12 @@ import { parseAddress, type WorkspaceContext } from './workspace/shared';
 import { toInboundMessageId } from '$lib/domain/mail';
 import { getTelegramSenderStatus, mutateTelegramMail } from './telegram/mail-actions';
 import { FLAREMAIL_SCHEMA_VERSION } from './db/schema-version';
+import { selectComposition,replyAvailability,previewComposition } from './workspace/composition';
+import { candidateDigest } from './workspace/draft-candidate';
+import { createFromSource } from './workspace/draft-create';
+import { readInboundHeaders } from './inbound/headers';
+import { REPLY_AUTHORITY_KIND } from './inbound/reply-authority';
+import { exportMailFile,exportScope } from './workspace/mail-export';
 import { addBlockedSender, listBlockedSenders, listQuarantinedMail, releaseQuarantinedMail, removeBlockedSender } from './db/blocked-senders';
 
 class TestStatement {
@@ -899,6 +905,113 @@ describe('inbound email persistence', () => {
     ]);
     expect(row.headers_json).not.toContain('do-not-store');
     expect(new TextEncoder().encode(row.headers_json).byteLength).toBeLessThanOrEqual(32 * 1024 + 4096);
+  });
+
+  test('proves single Reply via actual MIME ingestion and persistent candidate, not a lossy technical header or sender label', async () => {
+    const cases: Array<{label:string; headers:string[]; recipient?:{name:string;email:string}; body?:string}> = [
+      { label:'plain From',headers:['From: External <outside@example.com>'],recipient:{name:'External',email:'outside@example.com'} },
+      { label:'quoted comma and colon',headers:['From: "Family, First: Lead" <outside@example.com>'],
+        recipient:{name:'Family, First: Lead',email:'outside@example.com'} },
+      { label:'explicit quoted Reply-To',headers:['From: External <outside@example.com>',
+        'Reply-To: "Support: Team, West" <reply@example.com>'],recipient:{name:'Support: Team, West',email:'reply@example.com'} },
+      { label:'folded valid reply',headers:['From: External <outside@example.com>','Reply-To:',' Support <reply@example.com>'],
+        recipient:{name:'Support',email:'reply@example.com'} },
+      { label:'encoded From',headers:['From: =?UTF-8?Q?Support?= <outside@example.com>'],
+        recipient:{name:'Support',email:'outside@example.com'} },
+      { label:'valid authority after 64 projected headers',headers:[...Array.from({length:65},()=> 'X-Original-To: owner@example.test'),
+        'From: External <outside@example.com>','Reply-To: reply@example.com'],recipient:{name:'',email:'reply@example.com'} },
+      { label:'body fake header',headers:['From: External <outside@example.com>'],
+        body:'Reply-To: someone@example.com\r\nFrom: other@example.com',recipient:{name:'External',email:'outside@example.com'} },
+      { label:'empty reply-to',headers:['From: External <outside@example.com>','Reply-To:'] },
+      { label:'valid and empty duplicate',headers:['From: External <outside@example.com>','Reply-To: reply@example.com','Reply-To:'] },
+      { label:'empty and valid duplicate',headers:['From: External <outside@example.com>','Reply-To:','Reply-To: reply@example.com'] },
+      { label:'duplicates past 64 projected headers',headers:['From: External <outside@example.com>','Reply-To: reply@example.com',
+        ...Array.from({length:65},()=> 'X-Original-To: owner@example.test'),'Reply-To:'] },
+      { label:'truncated authority',headers:['From: External <outside@example.com>','Reply-To: reply@example.com'+ ' '.repeat(2050)+', extra@example.com'] },
+      { label:'32KiB cap hides duplicate',headers:['From: External <outside@example.com>','Reply-To: reply@example.com',
+        ...Array.from({length:38},()=> 'X-Original-To: '+'x'.repeat(900)),'Reply-To:'] },
+      { label:'unquoted group',headers:['From: External <outside@example.com>','Reply-To: Some Group: <reply@example.com>'] },
+      { label:'unquoted From group',headers:['From: Some Group: <outside@example.com>'] },
+      { label:'multiple visible From',headers:['From: External <outside@example.com>','From:'] },
+      { label:'no visible From',headers:['Reply-To: reply@example.com'] },
+      { label:'own Reply-To',headers:['From: External <outside@example.com>','Reply-To: owner+tag@example.test'] },
+      { label:'invalid field name',headers:['From: External <outside@example.com>','Reply-To : reply@example.com'] },
+      { label:'fake proof header',headers:['From: External <outside@example.com>','Reply-To:',
+        'X-Flaremail-Reply-Authority-V1: {"kind":"flaremail-reply-authority-v1","sender":{"name":"Fake","address":"evil@example.com"}}'] },
+      { label:'duplicate Message-ID',headers:['From: External <outside@example.com>','Message-ID: <other@example.com>'] },
+      { label:'mixed thread',headers:['From: External <outside@example.com>','References: <root@example.com> next@example.com'] },
+      { label:'duplicate empty thread',headers:['From: External <outside@example.com>','In-Reply-To: <root@example.com>','In-Reply-To:'] },
+    ];
+    for (const [index,item] of cases.entries()) {
+      const state=environment(), { database,env,BUCKET }=state;
+      database.query("UPDATE mail_addresses SET send_enabled=1 WHERE id='address-1'").run();
+      // Exercise the legacy ingest path; only the synthetic composition
+      // reader below switches metadata to its compatible schema.
+      database.query("INSERT INTO workspace_schema_metadata VALUES('flaremail',43,'now')").run();
+      const raw=new TextEncoder().encode([...item.headers,'To: Owner <owner@example.test>, Observer <observer@example.com>',
+        'Cc: copy@example.com','Bcc: hidden@example.com','Message-ID: <reply-fixture-'+index+'@example.com>',
+        'Subject: Synthetic source','Content-Type: text/plain; charset=utf-8','',item.body??'Synthetic body',''].join('\r\n'));
+      const incoming=message(raw);
+      await handleInboundEmail(incoming.value,env);
+      expect(incoming.rejected(),item.label).toBe('');
+      const row=database.query('SELECT id,headers_json FROM email_messages').get() as {id:string;headers_json:string};
+      expect(row,item.label).toBeTruthy();
+      database.query("UPDATE workspace_schema_metadata SET schema_version=49 WHERE schema_name='flaremail'").run();
+      database.query("INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at) VALUES('session-1','user-1','synthetic','2999-01-01T00:00:00Z')").run();
+      const a={ id:'session-1',userId:'user-1',tokenHash:'synthetic' };
+      const target={entityKind:'inbound',id:'email:'+row.id,folder:'inbox',addressId:'address-1',domainId:'domain-1'} as const;
+      const bytes=(input:unknown)=>new TextEncoder().encode(JSON.stringify(input));
+      const selection=await selectComposition(env,a,bytes({ ownerUserId:a.userId,target }));
+      const base={ ownerUserId:a.userId,target,revision:selection.revision };
+      const params={...base,mode:'reply' as const,includeText:false,attachments:[]};
+      const old=readInboundHeaders(row.headers_json,'https://mail.example.test');
+      expect(JSON.stringify(old),item.label).not.toContain(REPLY_AUTHORITY_KIND);
+      const markers=(JSON.parse(row.headers_json) as Array<{kind?:string}>).filter(h=>h.kind===REPLY_AUTHORITY_KIND);
+      const gets=BUCKET.getCount;
+      if (!item.recipient) {
+        await expect(replyAvailability(env,a,bytes(base)),item.label).rejects.toMatchObject({status:409});
+        await expect(previewComposition(env,a,bytes(params)),item.label).rejects.toMatchObject({status:409});
+        // Own-address proofs may exist, but are independently refused.
+        expect(markers.length,item.label).toBe(item.label==='own Reply-To'?1:0);
+        await expect(createFromSource(env,a,bytes({...params,operationId:Math.floor(Date.now()/1000)+'.'+crypto.randomUUID(),
+          candidateDigest:'0'.repeat(64)})),item.label).rejects.toMatchObject({status:409});
+        expect(database.query('SELECT count(*) n FROM workspace_drafts').get()).toEqual({n:0});
+      } else {
+        expect(markers.length,item.label).toBe(1);
+        expect(await replyAvailability(env,a,bytes(base)),item.label).toMatchObject({available:true,mode:'reply'});
+        const {draft}=await previewComposition(env,a,bytes(params));
+        expect(draft.to,item.label).toEqual([item.recipient]);
+        expect(draft.cc,item.label).toEqual([]);
+        expect(draft.attachments,item.label).toEqual([]);
+        const reviewed={...params,operationId:Math.floor(Date.now()/1000)+'.'+crypto.randomUUID(),
+          candidateDigest:candidateDigest(params,draft)};
+        const receipt=await createFromSource(env,a,bytes(reviewed));
+        expect(receipt.outcome).toBe('committed');
+        const saved=database.query('SELECT to_json,cc_json,bcc_json FROM workspace_drafts').get() as Record<string,string>;
+        expect(JSON.parse(saved.to_json)).toEqual([item.recipient]);
+        expect(saved.cc_json).toBe('[]');expect(saved.bcc_json).toBe('[]');
+      }
+      expect(BUCKET.getCount,item.label).toBe(gets);
+      if (item.label==='plain From') {
+        const {raw_key:key}=database.query('SELECT raw_key FROM email_messages').get() as {raw_key:string};
+        const stored=BUCKET.objects.get(key)!,sum=BUCKET.checksums.get(key)!;
+        const metadata={key,version:'synthetic-raw-version',size:stored.byteLength,
+          checksums:{sha256:Uint8Array.from(sum.match(/../gu)!.map(v=>parseInt(v,16))).buffer},
+          customMetadata:BUCKET.metadata.get(key)};
+        const rawEnv={...env,BUCKET:{
+          get:async (requested:string)=>requested===key?{...metadata,
+            arrayBuffer:async()=>stored.slice().buffer,body:new Response(stored.slice().buffer as ArrayBuffer).body}:null,
+          head:async (requested:string)=>requested===key?metadata:null
+        }} as unknown as typeof env;
+        const out=await exportMailFile(rawEnv,a.userId,target.id,exportScope(target.id,
+          new URLSearchParams('entityKind=inbound&folder=inbox'),true));
+        expect(new Uint8Array(await out.arrayBuffer())).toEqual(raw);
+        expect(new TextDecoder().decode(raw)).not.toContain(REPLY_AUTHORITY_KIND);
+      }
+      expect(database.query("SELECT count(*) n FROM workspace_messages WHERE folder='sent'").get()).toEqual({n:0});
+      expect(database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({n:0});
+      database.close();
+    }
   });
 
   test('cleans newly written R2 objects when D1 persistence fails', async () => {

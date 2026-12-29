@@ -8,13 +8,15 @@ import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { candidateDigest } from './draft-candidate';
 import { prepareBodyObject } from '$lib/server/body';
 import { createDraft, createFromSource, listCreateSenders, lookupCreation } from './draft-create';
-import { selectComposition, previewComposition, patchComposition, lookupComposition, replyAvailability } from './composition';
+import { selectComposition, previewComposition, patchComposition, lookupComposition, replyAvailability,loadComposition } from './composition';
 import { POST as replyAvailabilityRoute } from '../../../routes/api/workspace/composition/v1/reply/availability/+server';
 import { POST as selectionRoute } from '../../../routes/api/workspace/composition/v1/selection/+server';
 import { POST as previewRoute } from '../../../routes/api/workspace/composition/v1/preview/+server';
 import { POST as sourceCreateRoute } from '../../../routes/api/workspace/composition/v1/create/from-source/+server';
 import { GET as receiptRoute } from '../../../routes/api/workspace/composition/v1/create/+server';
 import { hashSessionToken } from '$lib/server/auth/token';
+import { parseInboundMime } from '$lib/server/inbound/parser';
+import { appendReplyAuthority,rawReplyAuthority,storedReplyAuthority,inboundAddressLabel,proveReplyAuthority } from '$lib/server/inbound/reply-authority';
 import { createHash } from 'node:crypto';
 import { readDraftText, patchDraftText, lookupDraftText, requireTextSchema } from './draft-text';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
@@ -567,6 +569,15 @@ describe('draft composition v1', () => {
         VALUES('same','user-1','sent','Ada','ada@example.test','Reader','reader@example.test','Out','','Sent text',
         '2026-08-10T00:00:00Z','[]',1,0,'ada','[{"name":"","email":"hidden@example.test"}]',
         '[{"name":"","email":"reply@example.test"}]','[{"name":"","email":"extra@example.test"}]')`);
+    const sourceHeaders=[{name:'from',value:'from@example.test'},{name:'reply-to',value:'reply@example.test'}];
+    const proof=rawReplyAuthority(new TextEncoder().encode([
+      'From: External <from@example.test>','Reply-To: Reply <reply@example.test>',
+      'Message-ID: <parent@example.test>','References: <root@example.test>','','Visible'
+    ].join('\r\n')).buffer);
+    const authority=storedReplyAuthority(proof,{name:'External',address:'from@example.test'},[addr('reply@example.test','Reply')],
+      {parent:'<parent@example.test>',inReplyTo:null,references:'<root@example.test>'});
+    if (!authority) throw new Error('missing synthetic source authority');
+    database.query('UPDATE email_messages SET headers_json=?').run(appendReplyAuthority(sourceHeaders,authority));
     const select = (t: CollectionTarget = target) => selectComposition(env,a,bytes({ ownerUserId: a.userId,target: t }));
     const editor = async () => {
       const result = await select();
@@ -672,7 +683,8 @@ describe('draft composition v1', () => {
     const forward = await preview(inbound,'forward');
     expect(forward.draft).toMatchObject({ to: [],cc: [],attachments: [],inReplyTo: null,references: null });
     expect(forward.draft.body).not.toContain('@');
-    expect(JSON.stringify([reply,original,forward])).not.toMatch(/hidden|bcc|secret|old@example|synthetic/i);
+    // Match the forbidden JSON member rather than random hexadecimal revision substrings.
+    expect(JSON.stringify([reply,original,forward])).not.toMatch(/hidden|"bcc"\s*:|secret|old@example|synthetic/i);
     expect(changes()).toEqual(before);
     expect(receipts()).toEqual({ n: 0 });
     database.exec(`UPDATE email_messages SET reply_to_json='[]',headers_json='[{"name":"from","value":"from@example.test"}]'`);
@@ -1058,6 +1070,18 @@ describe('draft composition v1', () => {
     expect(database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({ n: 0 });
   });
 
+  async function replaceReplySource(database: Database,headers: string[]) {
+    const raw=new TextEncoder().encode([...headers,'Message-ID: <parent@example.test>',
+      'References: <root@example.test>','','Visible'].join('\r\n')).buffer;
+    const parsed=await parseInboundMime(raw);
+    const addresses=parsed.replyTo.map(r=>addr(r.address.toLowerCase(),r.name));
+    const authority=storedReplyAuthority(proveReplyAuthority(raw,parsed),parsed.from,addresses,
+      {parent:parsed.messageId,inReplyTo:parsed.inReplyTo,references:parsed.references});
+    if (!authority) throw new Error('fixture authority was not proven');
+    database.query('UPDATE email_messages SET "from"=?,headers_json=?,reply_to_json=?').run(
+      inboundAddressLabel(parsed.from,''),appendReplyAuthority(parsed.headers,authority),JSON.stringify(addresses));
+  }
+
   test('single Reply derives exactly one authoritative To, never copies original To, Cc or Bcc, and never sends', async () => {
     for (const includeText of [false,true]) {
       const state = await reviewed(inbound,'reply',includeText);
@@ -1085,12 +1109,11 @@ describe('draft composition v1', () => {
       expect(await lookupCreate(command)).toEqual(one);
     }
     const noReplyTo = await reviewed(inbound,'reply',false,async ({ database }) => {
-      database.exec(`UPDATE email_messages SET reply_to_json='[]',headers_json='[{"name":"from","value":"From@EXAMPLE.test"}]'`);
+      await replaceReplySource(database,['From: External <From@EXAMPLE.test>']);
     });
     expect(noReplyTo.draft.to).toEqual([addr('from@example.test','External')]);
     const quotedName = await reviewed(inbound,'reply',false,async ({ database }) => {
-      database.query('UPDATE email_messages SET "from"=?,headers_json=?,reply_to_json=?').run(
-        '"Family, First" <from@example.test>',JSON.stringify([{ name:'from',value:'"Family, First" <FROM@example.test>' }]),'[]');
+      await replaceReplySource(database,['From: "Family, First" <FROM@example.test>']);
     });
     expect(quotedName.draft.to).toEqual([addr('from@example.test','Family, First')]);
   });
@@ -1190,6 +1213,49 @@ describe('draft composition v1', () => {
       .rejects.toMatchObject({ status:400 });
     await expect(previewComposition(other.env,a,bytes('\uFEFF'+JSON.stringify({ ownerUserId:a.userId,target:inbound,revision,
       mode:'reply',includeText:false,attachments:[] })))).rejects.toMatchObject({ status:400 });
+  });
+
+  test('legacy or structurally inconsistent stored Reply proof fails closed without changing Reply All, and CAS binds proof', async () => {
+    const state=await creation();
+    const original=state.database.query('SELECT headers_json FROM email_messages').get() as {headers_json:string};
+    const all=JSON.parse(original.headers_json) as Array<Record<string,unknown>>;
+    const marker=all.find(h=>h.kind==='flaremail-reply-authority-v1')!;
+    const technical=all.filter(h=>h.kind!=='flaremail-reply-authority-v1');
+    const mutations:unknown[]=[
+      technical, [...technical,marker,marker],
+      [...technical,{...marker,sender:{ name:'Fake',address:'other@example.test' }}],
+      [...technical,{...marker,replyTo:{ name:'Reply',email:'other@example.test' }}],
+      [...technical,{...marker,thread:{ parent:'<other@example.test>',inReplyTo:null,references:null }}],
+      [...technical,{...marker,extra:true}],
+      [...technical,{...marker,kind:'unknown'}],
+      [...technical,{...marker,sender:{name:'x'.repeat(5000),address:'from@example.test'}}],
+      { proof:marker }
+    ];
+    for (const content of mutations) {
+      state.database.query('UPDATE email_messages SET headers_json=?').run(JSON.stringify(content));
+      const {revision}=await state.select(inbound);
+      await expect(replyAvailability(state.env,a,bytes({ownerUserId:a.userId,target:inbound,revision}))).rejects.toMatchObject({status:409});
+      await expect(state.preview(inbound,'reply',revision)).rejects.toMatchObject({status:409});
+    }
+    state.database.query('UPDATE email_messages SET headers_json=?').run(JSON.stringify(technical));
+    const legacy=await loadComposition(state.env,a,inbound);
+    const originalRevision=createHash('sha256').update(JSON.stringify([
+      (Object.keys(legacy.row) as Array<keyof typeof legacy.row>).filter(k=>k!=='replyAuthority').sort().map(k=>legacy.row[k]),
+      legacy.observed
+    ])).digest('hex');
+    expect(legacy.revision).toBe(originalRevision);
+    expect((await state.preview(inbound,'replyAll',legacy.revision)).draft.cc).toHaveLength(2);
+    state.database.query('UPDATE email_messages SET headers_json=?').run(original.headers_json);
+    const restored=await state.select(inbound);
+    expect(restored.revision).not.toBe(legacy.revision);
+    await expect(replyAvailability(state.env,a,bytes({ownerUserId:a.userId,target:inbound,revision:legacy.revision})))
+      .rejects.toMatchObject({status:409});
+    expect(await replyAvailability(state.env,a,bytes({ownerUserId:a.userId,target:inbound,revision:restored.revision})))
+      .toMatchObject({available:true});
+    const race=await reviewed(inbound,'reply',false);
+    race.DB.beforeBatch=()=>race.database.query('UPDATE email_messages SET headers_json=?').run(JSON.stringify(technical));
+    await expect(race.save()).rejects.toMatchObject({status:409});
+    expect(race.counts()).toEqual({drafts:0,receipts:0});
   });
 
   test('single Reply cannot be forged with legacy mode, copied recipients, stale source or same-time insert race', async () => {

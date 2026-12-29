@@ -9,6 +9,7 @@ import { resolveInboundRecipient } from '$lib/server/db/mail-identities';
 import { hasTelegramTables, insertTelegramDeliveryIfEligible } from '$lib/server/db/telegram';
 import { findUserInboundNotificationSettings } from '$lib/server/db/users';
 import { parseInboundMime, InboundMimeLimitError, InboundMimeParseError } from '$lib/server/inbound/parser';
+import { appendReplyAuthority,inboundAddressLabel,proveReplyAuthority,storedReplyAuthority } from '$lib/server/inbound/reply-authority';
 import { readPreInboundBindings, resolvePreInboundMatch } from '$lib/server/inbound/pre-inbound';
 import { findInboundRoutingOwner, readInboundRouting, resolveInboundRoutingOwner } from '$lib/server/inbound/routing-ownership';
 import { sendAutomaticReply, sendInboundNotification } from './outbound/system';
@@ -51,14 +52,6 @@ const toIsoTimestamp = (value: string | null | undefined) => {
   if (!value) return new Date().toISOString();
   const parsed = new Date(value);
   return Number.isNaN(parsed.valueOf()) ? new Date().toISOString() : parsed.toISOString();
-};
-
-const addressLabel = (address: { name: string; address: string } | null, fallback: string) => {
-  if (!address?.address) return fallback;
-  if (!address.name) return address.address;
-  const name = /[<>"]/u.test(address.name)
-    ? `"${address.name.replace(/[\\"]/gu, (character) => `\\${character}`)}"` : address.name;
-  return `${name} <${address.address}>`;
 };
 
 const addressList = (addresses: Array<{ name: string; address: string }>) =>
@@ -384,7 +377,7 @@ async function storeInboundEmail(
     safeLog('inbound_phase', { correlationId, phase: 'r2_persist', bytes: raw.byteLength, attachments: attachmentRows.length, durationMs: Date.now() - r2StartedAt });
 
     const senderAddress = parsed.hasFromHeader ? (parsed.from?.address ?? '') : message.from;
-    const from = addressLabel(parsed.from, parsed.hasFromHeader ? '' : message.from);
+    const from = inboundAddressLabel(parsed.from, parsed.hasFromHeader ? '' : message.from);
     const subject = parsed.subject.trim() || message.headers.get('subject')?.trim() || '(no subject)';
     const toAddresses = canonicalAddresses(parsed.to);
     const ccAddresses = canonicalAddresses(parsed.cc);
@@ -400,7 +393,8 @@ async function storeInboundEmail(
       replyToJson: serializeAddressJson(replyToAddresses),
       returnPath: parsed.returnPath,
       deliveredTo: parsed.deliveredTo,
-      headersJson: JSON.stringify(parsed.headers),
+      headersJson: appendReplyAuthority(parsed.headers,storedReplyAuthority(proveReplyAuthority(raw,parsed),parsed.from,
+        replyToAddresses,{ parent:messageId,inReplyTo:parsed.inReplyTo,references:parsed.references })),
       authenticationResultsJson: JSON.stringify(parsed.authenticationResults),
       subject,
       timestamp: date,

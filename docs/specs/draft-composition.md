@@ -13,7 +13,11 @@ Acceptance includes exact field preservation, malformed and overlapping recipien
 
 B9-1 adds source-authoritative single Reply, via the independent authenticated
 availability route and the literal `reply` mode in the existing preview/create
-frames. Keep all existing replyAll/forward wire shapes, schema migrations,
+frames. Only new inbound ingestion with a bounded, complete original header
+proof qualifies: verify unique From, optional single Reply-To, strict thread,
+canonical parser/persisted values; reject old unproven rows. The internal
+marker is not a technical header, is hidden from existing readers, and binds
+the revision and guarded insert. Keep existing replyAll/forward wire shapes, schema migrations,
 operation namespace and raw receipt lookup unchanged. No sender fallback,
 no copied roles, no file bytes and no new delivery entry point. Validate source,
 identity, visible headers, thread, revision, mode and reviewed digest again at

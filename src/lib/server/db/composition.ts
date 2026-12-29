@@ -2,11 +2,12 @@ import type { PreparedBodyObject } from '$lib/server/body';
 import { activeTargetSql, type CollectionRow, type CollectionTarget } from './collection-detail';
 import { actor, auth, type Actor } from './organization';
 import { assertOneDraftChange } from './drafts';
+import { REPLY_AUTHORITY_KIND } from '$lib/server/inbound/reply-authority';
 
 export type CompositionRow = CollectionRow & {
   snapshot: string; selection: string; deliveryTime: string | null; directory: string; files: string; profileEmail: string; loginEmail: string | null;
   bcc: string | null; attachmentRevision: number | null; updatedAt: string; objectTime: string | null;
-  evidence: string; catchAll: string; parent: string | null; inReplyTo: string | null; refs: string | null;
+  evidence: string; replyAuthority: string | null; catchAll: string; parent: string | null; inReplyTo: string | null; refs: string | null;
 };
 export type DraftChanges = Partial<Record<'subject'|'body'|'body_object_id'|'to_email'|'to_json'|'cc'|'cc_json'|
   'bcc_json'|'sender_address_id'|'from_name'|'from_email'|'reply_to_json',string|null>>;
@@ -45,6 +46,10 @@ function projection(t: CollectionTarget) {
       ${t.entityKind === 'inbound' ? `CASE WHEN json_valid(r.headers_json) AND length(CAST(r.headers_json AS BLOB))<=65536
         THEN (SELECT json_group_array(json(h.value)) FROM json_each(r.headers_json) h
           WHERE h.type='object' AND lower(json_extract(h.value,'$.name')) IN ('from','reply-to')) END` : "'[]'"} AS evidence,
+      ${t.entityKind === 'inbound' ? `CASE WHEN json_valid(r.headers_json) AND length(CAST(r.headers_json AS BLOB))<=65536
+        THEN CASE WHEN json_type(r.headers_json)='array' THEN
+          (SELECT json_group_array(json(h.value)) FROM json_each(r.headers_json) h
+            WHERE h.type='object' AND json_extract(h.value,'$.kind')='${REPLY_AUTHORITY_KIND}') END END` : 'NULL'} AS replyAuthority,
       (${directory}) AS directory, r.message_id AS parent,r.in_reply_to AS inReplyTo,r."references" AS refs,
       ${draft ? 'g.generation,r.updated_at AS updatedAt,r.bcc_json AS bcc,r.attachment_revision AS attachmentRevision' :
         'NULL AS generation,NULL AS updatedAt,NULL AS bcc,NULL AS attachmentRevision'},
@@ -145,7 +150,7 @@ export function commitComposition(db: D1Database, a: Actor, row: CompositionRow,
 export function candidateGuard(a: Actor,row: CompositionRow) {
   const fields = ['snapshot','selection','entityId','archivedAt','sentAt','subject','isRead','starred',
     'deliveryStatus','deliveryTime','sender','senderName','recipient','toJson','cc','ccJson','replyJson',
-    'objectKind','hasHtml','inlineSource','selectedBody','catchAll','evidence','parent','inReplyTo','refs'] as const;
+    'objectKind','hasHtml','inlineSource','selectedBody','catchAll','evidence','replyAuthority','parent','inReplyTo','refs'] as const;
   return {
     sql: ` AND EXISTS (SELECT 1 FROM (${projection(row)}) WHERE ${fields.map(k => k+' COLLATE BINARY IS ?').join(' AND ')})`,
     values: [...bindings(a,row),...fields.map(k => row[k] ?? null)]

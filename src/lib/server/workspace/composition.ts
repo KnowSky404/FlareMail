@@ -106,7 +106,10 @@ export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionT
   const draft = t.entityKind === 'draft';
   if (draft && (!Number.isSafeInteger(row.attachmentRevision) || !Number.isFinite(Date.parse(row.updatedAt)))) conflict();
   const observed = draft ? await versions(env,row,files) : [];
-  const revision = sha(JSON.stringify([Object.keys(row).sort().map(k => row[k as keyof CompositionRow]),observed]));
+  // Keep previous selection hashes byte-identical for rows without the new
+  // marker. Proven rows bind the added projection and must be reselected.
+  const revisionFields=Object.keys(row).filter(k=>k!=='replyAuthority' || (row.replyAuthority && row.replyAuthority!=='[]'));
+  const revision = sha(JSON.stringify([revisionFields.sort().map(k => row[k as keyof CompositionRow]),observed]));
   const recheckObjects = async () => {
     if (draft && JSON.stringify(await versions(env,row,files)) !== JSON.stringify(observed)) conflict();
   };

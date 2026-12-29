@@ -946,17 +946,29 @@ Owner, target and revision. A missing route (old server), unavailable storage,
 unauthenticated, stale or unsafe selection cannot enable Reply and is never
 a reason to fall back to Reply All or legacy send.
 
-Only the nonarchived active inbound Inbox source qualifies. The service
-requires exactly one unambiguous valid visible From header matching the stored
-sender; missing header or transport-envelope fallback is not authority. When
-Reply-To is present, exactly one header with exactly one valid mailbox must
-agree with the canonical stored Reply-To; an empty, duplicated, malformed or
-mismatched header fails closed, without falling back to From. When absent,
-the stored Reply-To must be empty and the verified visible From is used.
-Exclude owned identities, including retired aliases, plus variants, profile
-and login email, and local catch-all domains. Neither original To/Cc/Bcc nor
-envelope recipients are used. Unsupported header syntax is refused rather
-than reconstructed; this uses stored canonical evidence, not raw RFC recovery.
+Only the nonarchived active inbound Inbox source qualifies. The new ingest
+writer must have stored an internal v1 authority marker. It independently
+checks the complete first RFC822 CRLF-delimited top-level header block within
+32 KiB, refusing malformed fields, truncated or duplicate authority and
+thread headers, invalid encoding or unsupported mailbox syntax. The persisted
+technical-header projection is intentionally lossy; its absence of Reply-To
+is **not** proof. Historic messages without the marker are unavailable for
+single Reply (no raw fetch, backfill or legacy fallback); Reply All and Forward
+remain separate existing workflows.
+
+The proof requires one valid visible From plus at most one explicit Reply-To,
+each exactly one mailbox. If Reply-To exists, it must match canonical stored
+Reply-To; empty, duplicated, malformed or mismatched headers never fall back
+to From. If absent, stored Reply-To must be empty. The verified structured
+sender and exact existing stored sender label must agree. Message-ID,
+In-Reply-To and References must agree with complete normalized original
+thread fields; absent roots cannot invent a chain. Exclude owned identities,
+including retired aliases, plus variants, profile/login email and local
+catch-all domains. No To/Cc/Bcc or envelope addresses are used. The marker
+contains only already stored authority metadata; it is not a MIME technical
+header and is not returned in detail, export, or availability. A revision
+binds the marker and the final insert compares it again; unmarked legacy
+rows retain their prior revision algorithm, marked rows require reselection.
 
 Use the ordinary selection-bound POST `/preview` below with
 `mode:"reply"`, `attachments:[]`, and explicit `includeText: true|false`.

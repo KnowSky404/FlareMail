@@ -4,6 +4,7 @@ import { utf8ByteLength } from '$lib/domain/utf8';
 import type { CompositionRow, DraftChanges } from '$lib/server/db/composition';
 import { parseInboundRecipient } from '$lib/server/inbound/recipient';
 import { ApiError } from '$lib/server/http/api';
+import { REPLY_AUTHORITY_KIND,REPLY_AUTHORITY_LIMIT,canonicalSender,inboundAddressLabel } from '$lib/server/inbound/reply-authority';
 
 export function invalid(): never {
   throw new ApiError(400,'COMPOSITION_INVALID','草稿字段或选择参数无效。');
@@ -150,66 +151,34 @@ export function sourceMode(value: unknown): value is SourceMode {
   return value === 'reply' || value === 'replyAll' || value === 'forward';
 }
 
-// The general address-list parser intentionally tolerates separators and
-// empty tokens. For authoritative single Reply, reject those ambiguities
-// before parsing the one mailbox, including unbalanced quoting or brackets.
-function singleMailbox(value: string): MailAddress {
-  if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)) conflict();
-  let quoted = false, escaped = false, angled = false, closed = false;
-  for (const char of value) {
-    if (escaped) {
-      if (char !== '"' && char !== '\\') conflict();
-      escaped = false;
-    } else if (quoted) {
-      if (char === '\\') escaped = true;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') {
-      if (angled || closed) conflict();
-      quoted = true;
-    } else if (char === '<') {
-      if (angled || closed) conflict();
-      angled = true;
-    } else if (char === '>') {
-      if (!angled || closed) conflict();
-      angled = false;
-      closed = true;
-    } else if (/[,;，；()\\]/u.test(char) || (closed && char !== ' ')) conflict();
-  }
-  if (quoted || escaped || angled) conflict();
-  const trimmed = value.trim();
-  if (closed) {
-    const name = trimmed.slice(0,trimmed.indexOf('<')).trim();
-    if (name.includes('"') && !/^"(?:[^"\\]|\\["\\])*"$/u.test(name)) conflict();
-  } else if (trimmed.includes('"')) conflict();
-  const parsed = inspectAddressList(value);
-  if (parsed.length !== 1 || !parsed[0].address) conflict();
-  try { return address(parsed[0].address); } catch { conflict(); }
-}
-
-// A single Reply must never be synthesized by taking the first recipient
-// from Reply All: the authoritative header itself must identify one person.
+// Authority is issued only by the ingest writer after checking the complete
+// raw header block. The old technical-header projection can lose empty or
+// duplicate headers; it must not establish the absence of a Reply-To.
 function singleReplyRecipient(row: CompositionRow): MailAddress {
-  if (row.entityKind !== 'inbound' || row.folder !== 'inbox' || row.archivedAt !== null) conflict();
+  if (row.entityKind !== 'inbound' || row.folder !== 'inbox' || row.archivedAt !== null ||
+    !row.replyAuthority || utf8ByteLength(row.replyAuthority)>REPLY_AUTHORITY_LIMIT+2) conflict();
   const replyTo = stored(row.replyJson);
-  if (!replyTo || replyTo.length > 1) conflict();
-  let headers: unknown;
-  try { headers = JSON.parse(row.evidence); } catch { conflict(); }
-  if (!Array.isArray(headers) || headers.some(h => !h || typeof h.name !== 'string' ||
-    typeof h.value !== 'string' || /[\r\n\0]/u.test(h.value))) conflict();
-  const matching = (name: string) => headers.filter(h => h.name.toLowerCase() === name);
-  const from = matching('from');
-  // A valid visible From must exist even with Reply-To. Never treat the
-  // SMTP envelope fallback, duplicated header or lossy stored list as authority.
-  if (from.length !== 1) conflict();
-  const storedFrom = singleMailbox(row.sender);
-  if (singleMailbox(from[0].value).email !== storedFrom.email) conflict();
-  const declared = matching('reply-to');
-  // A malformed, empty or duplicated explicit Reply-To must not silently
-  // fall back to From, even when ingest stored an empty canonical list.
-  if (declared.length !== Number(replyTo.length > 0)) conflict();
-  if (!replyTo.length) return storedFrom;
-  if (singleMailbox(declared[0].value).email !== replyTo[0].email) conflict();
-  return replyTo[0];
+  if (!replyTo || replyTo.length>1) conflict();
+  try {
+    const proofs = decode(row.replyAuthority);
+    if (!Array.isArray(proofs) || proofs.length!==1) conflict();
+    const proof = proofs[0];
+    if (!exact(proof,['kind','sender','replyTo','thread']) || proof.kind!==REPLY_AUTHORITY_KIND ||
+      !exact(proof.sender,['name','address']) || typeof proof.sender.name!=='string' || typeof proof.sender.address!=='string' ||
+      !exact(proof.thread,['parent','inReplyTo','references']) || proof.thread.parent!==row.parent ||
+      proof.thread.inReplyTo!==row.inReplyTo || proof.thread.references!==row.refs) conflict();
+    const sender={ name:proof.sender.name,address:proof.sender.address };
+    const from=canonicalSender(sender);
+    if (!from || inboundAddressLabel(sender,'')!==row.sender) conflict();
+    if (proof.replyTo===null) {
+      if (replyTo.length) conflict();
+      return from;
+    }
+    const recipient = address(proof.replyTo);
+    if (recipient.email !== (proof.replyTo as MailAddress).email || replyTo.length!==1 ||
+      recipient.email!==replyTo[0].email || recipient.name!==replyTo[0].name) conflict();
+    return recipient;
+  } catch { conflict(); }
 }
 
 // Retain the historical Reply All/Forward semantics; only direct Reply uses
