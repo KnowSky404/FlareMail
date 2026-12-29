@@ -1,4 +1,4 @@
-import { draftFileSource, type CompositionRow, type Edit } from './composition';
+import { candidateGuard, draftFileSource, type CompositionRow, type Edit } from './composition';
 import { assertOneDraftChange as assertOne } from './drafts';
 import { actor, auth, type Actor } from './organization';
 
@@ -46,21 +46,29 @@ function claim(db: D1Database,a: Actor,row: CompositionRow,e: FileEdit) {
 
 // Snapshot includes every live reference (including non-ready states), the
 // draft generation, session and sender directory. Check limits inside D1 too.
-function guard(a: Actor,row: CompositionRow,e: FileEdit,snapshot: string) {
+function guard(a: Actor,row: CompositionRow,e: FileEdit,snapshot: string,original?: CompositionRow) {
   const source = draftFileSource(a,row);
   const extra = e.action==='add';
+  const originalGuard = original ? candidateGuard(a,original) : { sql:'',values:[] };
+  // A copy has two independently selected entities. The same transaction must
+  // preserve the source and destination, including current storage capability.
+  const copyStorage = original ? ` AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_draft_file_owner')
+    AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_composition_operations')
+    AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN (
+      'composition_draft_insert','composition_draft_update','composition_draft_delete',
+      'composition_attachment_insert','composition_attachment_update','composition_attachment_delete'))=6` : '';
   return {
     sql: `${enabled} AND EXISTS (SELECT 1 FROM (${source.sql}) WHERE snapshot=? AND selection=?)
       AND NOT EXISTS (SELECT 1 FROM workspace_attachments
         WHERE relation_type='draft' AND message_id=? AND user_id<>?)
       AND (SELECT count(*)<=? AND coalesce(sum(size),0)<=? FROM workspace_attachments
-        WHERE user_id=? AND message_id=? AND relation_type='draft' AND state<>'delete_pending')`,
-    values: [...source.values,snapshot,row.selection,row.id,a.userId,extra ? 9 : 10,12*1024*1024-(extra ? e.size : 0),a.userId,row.id]
+        WHERE user_id=? AND message_id=? AND relation_type='draft' AND state<>'delete_pending')${copyStorage}${originalGuard.sql}`,
+    values: [...source.values,snapshot,row.selection,row.id,a.userId,extra ? 9 : 10,12*1024*1024-(extra ? e.size : 0),a.userId,row.id,...originalGuard.values]
   };
 }
 
-export async function reserveFile(db: D1Database,a: Actor,row: CompositionRow,e: FileEdit) {
-  const check = guard(a,row,e,row.snapshot);
+export async function reserveFile(db: D1Database,a: Actor,row: CompositionRow,e: FileEdit,original?: CompositionRow) {
+  const check = guard(a,row,e,row.snapshot,original);
   const source = draftFileSource(a,row);
   const result = await db.batch<{ snapshot: string }>([
     ...claim(db,a,row,e),
@@ -75,8 +83,8 @@ export async function reserveFile(db: D1Database,a: Actor,row: CompositionRow,e:
   return result.at(-1)?.results[0]?.snapshot;
 }
 
-export function commitFile(db: D1Database,a: Actor,row: CompositionRow,e: FileEdit,snapshot: string) {
-  const check = guard(a,row,e,snapshot);
+export function commitFile(db: D1Database,a: Actor,row: CompositionRow,e: FileEdit,snapshot: string,original?: CompositionRow) {
+  const check = guard(a,row,e,snapshot,original);
   const add = e.action==='add';
   const update = add ? "state='ready',delete_after=NULL" :
     e.action==='rename' ? 'filename=?,updated_at=?' : "state='delete_pending',delete_after=?,updated_at=?";

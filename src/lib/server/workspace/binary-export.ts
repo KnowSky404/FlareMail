@@ -60,19 +60,23 @@ const types = new Map([
   ['png','image/png'],['gif','image/gif'],['webp','image/webp']
 ]);
 
+export function ordinaryFileType(filename: string, contentType: string) {
+  const parts = filename.split('.');
+  return !(parts.length!==2 || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} _()-]*$/u.test(parts[0]!)
+    || parts[0]!.endsWith(' ') || /^(?:con|prn|aux|nul|com\d|lpt\d)$/iu.test(parts[0]!)
+    || !/^[a-zA-Z]+$/u.test(parts[1]!) || types.get(parts[1]!.toLowerCase())!==contentType);
+}
+
 function ordinary(row: FileRow) {
   const sha256 = checkRow(row);
-  const parts = row.filename.split('.');
-  if (parts.length!==2 || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} _()-]*$/u.test(parts[0]!)
-    || parts[0]!.endsWith(' ') || /^(?:con|prn|aux|nul|com\d|lpt\d)$/iu.test(parts[0]!)
-    || !/^[a-zA-Z]+$/u.test(parts[1]!) || types.get(parts[1]!.toLowerCase())!==row.content_type) unsupported();
+  if (!ordinaryFileType(row.filename,row.content_type)) unsupported();
   if (row.relation_type==='inbound' && !row.r2_key.endsWith('/'+encodeURIComponent(row.filename))) conflict();
   return sha256;
 }
 
 // Reject obvious type substitutions. These checks do not establish that the
 // file is safe to render. A zero-byte attachment has no signature to inspect.
-function checkSignature(mime: string,bytes: Uint8Array) {
+export function checkSignature(mime: string,bytes: Uint8Array) {
   if (!bytes.length) return;
   const starts = (...prefix: number[]) => prefix.every((n,i) => bytes[i]===n);
   if (mime==='image/png' && starts(137,80,78,71,13,10,26,10)) return;
