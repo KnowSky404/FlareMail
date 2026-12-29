@@ -18,9 +18,9 @@ import { nextDraftTime } from './draft-version';
 const metaLimit = 16 * 1024;
 const frameLimit = 4 + metaLimit + fileLimit;
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
-const mime = (v: unknown): v is string => typeof v==='string' && v.length<=127
+export const draftFileMime = (v: unknown): v is string => typeof v==='string' && v.length<=127
   && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/u.test(v);
-const name = (v: unknown): v is string => typeof v==='string' && v===sanitizeFilename(v)
+export const draftFileName = (v: unknown): v is string => typeof v==='string' && v===sanitizeFilename(v)
   && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(v) && utf8ByteLength(v)<=255;
 
 export async function fileScope(event: RequestEvent) {
@@ -79,20 +79,22 @@ function decodeFrame(a: Actor,frame: Uint8Array) {
   const edit = { operationId,requestSha256: sha(frame),expiresAt: expiry(operationId) };
   const action = (change as { action?: unknown }|null)?.action;
   if (action==='add') {
-    if (!exact(change,['action','filename','contentType','size','sha256']) || !name(change.filename)
-      || !mime(change.contentType) || change.size!==payload.length || !digest(change.sha256) || change.sha256!==sha(payload)) invalid();
+    if (!exact(change,['action','filename','contentType','size','sha256']) || !draftFileName(change.filename)
+      || !draftFileMime(change.contentType) || change.size!==payload.length || !digest(change.sha256) || change.sha256!==sha(payload)) invalid();
     return { input,t,edit,payload,attachments,change: { action,filename: change.filename,contentType: change.contentType,
       size: payload.length,sha256: change.sha256 } as const };
   }
   if (payload.length || (action!=='rename' && action!=='remove') ||
     !exact(change,action==='rename' ? ['action','attachmentId','filename'] : ['action','attachmentId']) ||
-    !identifier(change.attachmentId) || (action==='rename' && !name(change.filename))) invalid();
+    !identifier(change.attachmentId) || (action==='rename' && !draftFileName(change.filename))) invalid();
   return { input,t,edit,payload,attachments,change: { action,attachmentId: change.attachmentId,
     filename: action==='rename' ? change.filename as string : undefined } as const };
 }
 
-async function proof(db: D1Database,a: Actor,id: string,op: string,sum: string,posting = false) {
-  const record = await fileReceipt(db,a,id,op).catch(unknown);
+export async function fileOperationProof(db: D1Database,a: Actor,id: string,op: string,sum: string,posting = false) {
+  let record: Awaited<ReturnType<typeof fileReceipt>>;
+  try { record = await fileReceipt(db,a,id,op); }
+  catch { unknown(); }
   if (!record) return null;
   if (record.requestSha256!==sum) conflict();
   if (!record.updatedAt) {
@@ -107,12 +109,12 @@ export async function lookupFile(db: D1Database,a: Actor,q: URLSearchParams,h: H
   if (q.size!==3 || q.get('entityKind')!=='draft' || q.get('folder')!=='drafts' || !id ||
     !/^[a-zA-Z0-9:._-]{1,256}$/u.test(id) || /^email:/iu.test(id) || !op || !digest(sum)) invalid();
   expiry(op);
-  const result = await proof(db,a,id,op,sum);
+  const result = await fileOperationProof(db,a,id,op,sum);
   if (!result) throw new ApiError(404,'COMPOSITION_UNCONFIRMED','没有可确认的草稿附件回执。');
   return result;
 }
 
-async function upload(bucket: R2Bucket,e: FileEdit,bytes: Uint8Array) {
+export async function uploadDraftFileBytes(bucket: R2Bucket,e: FileEdit,bytes: Uint8Array,checkRead?: (object:R2Object,version:string)=>void) {
   const put = await bucket.put(e.key,bytes,{ onlyIf: { etagDoesNotMatch: '*' },sha256: e.sha256,
     httpMetadata: { contentType: e.contentType },customMetadata: { attachmentId: e.id,lifecycle: 'draft' } });
   if (!put || put.key!==e.key || !put.version || put.size!==e.size) unknown();
@@ -123,6 +125,7 @@ async function upload(bucket: R2Bucket,e: FileEdit,bytes: Uint8Array) {
   let n = 0;
   try {
     if (read.key!==e.key || read.version!==put.version || read.size!==e.size) conflict();
+    checkRead?.(read,put.version);
     while (true) {
       const { value,done } = await reader.read();
       if (done) break;
@@ -139,7 +142,7 @@ async function upload(bucket: R2Bucket,e: FileEdit,bytes: Uint8Array) {
 
 export async function changeFile(env: CloudflareEnv,a: Actor,frame: Uint8Array) {
   const { input,t,edit,payload,attachments,change } = decodeFrame(a,frame);
-  const lookup = () => proof(env.DB,a,t.id,edit.operationId,edit.requestSha256,true);
+  const lookup = () => fileOperationProof(env.DB,a,t.id,edit.operationId,edit.requestSha256,true);
   let reservedHere = false;
   const prior = await lookup();
   if (prior) return prior;
@@ -150,7 +153,7 @@ export async function changeFile(env: CloudflareEnv,a: Actor,frame: Uint8Array) 
       row.attachmentRevision<0 || row.attachmentRevision>=Number.MAX_SAFE_INTEGER || attachments.length!==files.length) conflict();
     for (const [i,f] of files.entries()) {
       const pin = attachments[i];
-      if (!exact(pin,['id','filename','contentType','size','sha256']) || !mime(f.mime) || !name(f.filename)
+      if (!exact(pin,['id','filename','contentType','size','sha256']) || !draftFileMime(f.mime) || !draftFileName(f.filename)
         || pin.id!==f.id || pin.filename!==f.filename || pin.contentType!==f.mime || pin.size!==f.size ||
         pin.sha256!==f.sha256) conflict();
     }
@@ -170,7 +173,7 @@ export async function changeFile(env: CloudflareEnv,a: Actor,frame: Uint8Array) 
       if (!reserved || reserved===snapshot) unknown();
       reservedHere = true;
       snapshot = reserved;
-      const version = await upload(env.BUCKET,e,payload);
+      const version = await uploadDraftFileBytes(env.BUCKET,e,payload);
       await recheckObjects();
       const head = await compositionHead(env,e.key,e.size,e.sha256);
       if (head.version!==version || !head.checksums?.sha256 ||
@@ -185,7 +188,7 @@ export async function changeFile(env: CloudflareEnv,a: Actor,frame: Uint8Array) 
     }
     await commitFile(env.DB,a,row,e,snapshot);
   } catch (error) {
-    const winner = await proof(env.DB,a,t.id,edit.operationId,edit.requestSha256,
+    const winner = await fileOperationProof(env.DB,a,t.id,edit.operationId,edit.requestSha256,
       draftGuardFailed(error) && !reservedHere);
     if (winner) return winner;
     if (error instanceof ApiError) throw error;

@@ -931,6 +931,115 @@ verify HEAD metadata without transferring file contents. Removal schedules
 delayed cleanup. No synchronous R2 deletion occurs. Object checks cannot
 lock R2 against a later external change.
 
+### Copy one original attachment into a selected draft (schemas 50–52)
+
+After an explicit user file choice in the forward draft flow, the source
+must be an active managed Inbox or Sent item. Use its exact composition
+selection and attachment ID from the typed reader, never from a filename,
+URL or legacy message route. A source file may be a currently supported
+ordinary PDF/JPEG/PNG/GIF/WebP attachment (V4 filename/type policy, at most
+8 MiB) or UTF-8 `text/plain` `.txt` (at most 256 KiB, without NUL). No
+inline/CID, shared, deleted, archived, retired or unresolved references;
+no external link, HTML rendering or copied R2 key. Actual binary signatures
+and text validity are checked before copying; this does not establish that
+an attachment is safe to open.
+
+`POST /api/workspace/composition/v1/attachments/copy/selection` is read-only.
+Use exact UTF-8 JSON, max 16 KiB, `Content-Type: application/json` (optional
+`charset=utf-8`), no query, content encoding, Range, conditional or other
+proof/receipt headers. Copy the current source revision and chosen ID:
+
+```json
+{
+  "ownerUserId":"<owner>",
+  "target":{"entityKind":"inbound","folder":"inbox","id":"email:<source>","addressId":"<address>","domainId":"<domain>"},
+  "revision":"<source selection revision>",
+  "attachmentId":"<source file ID>"
+}
+```
+
+For Sent use `entityKind:"message"`, `folder:"sent"`, and its typed ID.
+The standard JSON success `data` is exactly `{version:1,ownerUserId,target,
+revision,attachment,copyRevision}`. Here `attachment` is exactly
+`{id,filename,contentType,size,sha256}` and `copyRevision` is an opaque
+`fc1.<64 lowercase hex>` pin bound to source selection, file metadata and
+private key/native R2 version. No body/file bytes, storage key or object URL
+are returned; the metadata request only checks the chosen object's HEAD.
+The pin is not authorization and cannot replace a fresh authenticated
+selection. Display the exact source file and selected destination draft and
+let the user explicitly confirm the copy.
+
+`POST /api/workspace/composition/v1/attachments/copy` uses the same exact
+JSON and header restrictions. The destination is an active selected draft
+with the same Owner, address ID and domain ID as the source. Its selection
+must include all ordered files even for a single copy. Use a new operation
+ID and exact source proof:
+
+```json
+{
+  "ownerUserId":"<owner>",
+  "target":{"entityKind":"draft","folder":"drafts","id":"<draft>","addressId":"<address>","domainId":"<domain>"},
+  "revision":"<draft selection revision>",
+  "expectedUpdatedAt":"<draft updatedAt>",
+  "bodyRevision":null,
+  "attachmentRevision":0,
+  "attachments":[],
+  "source":{
+    "target":{"entityKind":"inbound","folder":"inbox","id":"email:<source>","addressId":"<address>","domainId":"<domain>"},
+    "revision":"<source selection revision>",
+    "attachment":{"id":"<source file ID>","filename":"note.txt","contentType":"text/plain","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+    "copyRevision":"<source proof>"
+  },
+  "operationId":"<ten Unix seconds digits>.<lowercase UUIDv4>",
+  "confirm":true
+}
+```
+
+This is an explicit single-file source-to-draft transfer, not implicit
+source provenance or inferred recipients. Only user-selected files may be
+copied, after preparing a forward draft. Reinspect on identity change.
+The complete destination file set must fit ten files, 8 MiB per file and
+12 MiB total including the new file. Never download then re-upload the
+source on the client. The server checks source D1 scope and all destination
+pins, fully hashes the bounded source object against its native checksum,
+validates GET metadata, checks R2 versions before and after reading and
+fences both D1 source and destination in the **same atomic reservation and
+final activation transactions**. A fresh destination ID and unique private
+key with conditional put, verified readback and final object checks ensure
+no shared object reference. There is no D1/R2 distributed lock; a later
+independent content change invalidates its selection. A pending destination
+from an interrupted copy remains on delayed cleanup, never compensation
+deletion. The original row, read state, attachment and object are unchanged.
+No send or provider call occurs.
+
+Use the existing attachment receipt ledger and GET endpoint. A committed
+copy returns the normal `data.operation` shape for `action:"add"`, with the
+new server attachment ID, updated draft time and revision. Before submitting,
+store the operation ID, exact Owner and destination, reviewed source, and
+SHA-256 of the exact **UTF-8 JSON bytes** (no four-byte prefix). JSON and the
+zero-prefixed binary upload frame are disjoint, so the same operation ID
+cannot cross-replay between the copy and binary add/rename/remove routes.
+An exact confirmed retry returns only the historical receipt. Conflicting
+bytes or destination reject; a pending operation or ambiguous response
+cannot initiate a new copy under the same ID. After interruption query only
+`GET /api/workspace/composition/v1/attachments?entityKind=draft&folder=drafts&id=<encoded draft ID>`
+with the original `X-Composition-Operation-Id` and `X-Composition-Request-SHA256`.
+Do not automatically retry POST or infer success from a refresh. Explicitly
+refresh the current destination and select the next file only after the
+previous copy is confirmed. A user who gives up an unconfirmed file must
+review the actual current attachment set before proceeding; never silently
+claim it was included. An expired or genuinely unresolved outcome remains
+unconfirmed. Stale versions or scope drift require a new explicit intent.
+
+Malformed input returns 400, no session 401, unsupported type/signature
+415, size-limited JSON 413, scope/metadata/revision conflict 409, unknown
+outcome or unavailable capability/storage 503. GET-only receipt lookup may
+return 404 or 410. No migration, credential, binding, public exposure or
+production enablement is added. Source/destination HEAD checks, one bounded
+source GET, destination reservation/conditional put/readback and final D1
+receipt batch are the additional budget for a successful copy. A refusal
+before reservation makes no writes.
+
 ### Download a selected draft attachment (schemas 50–52)
 
 Use `POST /api/workspace/composition/v1/attachments/export` only for an
