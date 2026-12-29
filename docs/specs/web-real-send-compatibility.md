@@ -320,3 +320,22 @@ existing more restrictive local editor controls; reopened drafts display the
 actual visible roles for independent review. Earlier schema dispatch remains
 closed, legacy <=52 behavior unchanged. No automatic send, provider replay,
 hosted migration or release is part of this source change.
+
+## Durable single Reply create recovery (source only)
+
+A new schema56 single Reply proof records version2 and issued schema56, bound
+to the exact current source preview's server mode/owner, original operation
+and request/content commitments. The initial active creation receipt must
+also classify as reply. A lost response allows only the durable exact
+create-operation GET while the current service is still schema56. Current
+active draft selection, identity, canonical single recipient/text/thread,
+zero hidden roles or files, and reply lineage must all match the original
+commitment. It never recreates a draft or recovers an ephemeral source
+grant. A verified inactive receipt is a tombstone: acknowledge it explicitly
+without adopting or recreating a draft.
+
+Old V1 proofs remain exact transient V1 lookup only; they have no issued
+schema and must not be guessed into the durable contract, even on a newer
+server. A new V2 proof cannot fall back during rollback, to legacy create,
+or to resend. No expansion of the current Web single-reply source criteria
+or Reply All, no hosted migration or real provider activity.

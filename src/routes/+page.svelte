@@ -342,6 +342,7 @@
   let replyChoice=$state.raw<WebReplyChoice|null>(null);
   let replyPreview=$state.raw<WebReplyPreview|null>(null);
   let replyRecovery=$state.raw<ReplyCreateProof|null>(null);
+  let replyInactive=$state.raw<Extract<ReplyCreateResult,{kind:'committed-inactive'}>|null>(null);
   let replyProofs=$state.raw<ReplyCreateProof[]>([]);
   let replyStorageUnavailable=$state(false);
   let replyBusy=$state(false);
@@ -1507,7 +1508,7 @@
     cancelLabelActions();
     trashController.reset();
     authenticated = false;
-    realOwner=null; realProofs=[]; realResult=null; realStorageUnavailable=false;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;
+    realOwner=null; realProofs=[]; realResult=null; realStorageUnavailable=false;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;replyInactive=null;
     deepLinkedMessage = null;
     deepLinkedRefreshError = null;
     deepLinkedFlagRevisions.clear();
@@ -3198,7 +3199,7 @@
   function readRealProofs(owner:string){
     // Read through storage, never rely on the rendered list or storage-event
     // delivery. Applies to every send lane, even a legacy schema rollback.
-    if(realOwner!==owner){realOwner=owner;realProofs=[];typedDraftProofs=[];typedInactive=null;}
+    if(realOwner!==owner){realOwner=owner;realProofs=[];typedDraftProofs=[];typedInactive=null;replyInactive=null;}
     try{realProofs=webLookupStore(localStorage).list(owner);realStorageUnavailable=false;return realProofs;}
     catch{realStorageUnavailable=true;throw new LocalizedError(t('compose.realStorageUnavailable'));}
   }
@@ -3268,7 +3269,7 @@
       window.addEventListener('storage',sync);
       return ()=>window.removeEventListener('storage',sync);
     }
-    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();closeForwardDialog();replyProofs=[];replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;});
+    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();closeForwardDialog();replyProofs=[];replyInactive=null;replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;});
   });
 
   function cancelRealReview(){
@@ -4030,6 +4031,9 @@
   }
   function backReplyChoice(){if(!replyBusy&&replyPreview){cancelWebReply(replyPreview);replyPreview=null;replyError='';}}
   function adoptReplyResult(result:ReplyCreateResult,mode:WebSendMode){
+    if(result.kind==='committed-inactive'){
+      closeReplyDialog();replyInactive=result;void refreshRealProofs(result.proof.ownerUserId);return;
+    }
     if(result.kind==='lookup-only'){replyChoice=null;replyPreview=null;replyRecovery=result.proof;void refreshRealProofs(result.proof.ownerUserId);return;}
     if(composeOpen){replyRecovery=result.proof;replyChoice=null;replyPreview=null;void refreshRealProofs(result.proof.ownerUserId);return;}
     closeReplyDialog();
@@ -4058,7 +4062,7 @@
       const result=await withWebDraftMutationLock(mode.ownerUserId,true,()=>navigator.locks.request('flaremail:reply-create:'+encodeURIComponent(mode.ownerUserId)+':'+encodeURIComponent(preview.choice.target.id),{mode:'exclusive',ifAvailable:true},lock=>{
         if(!lock||!current())throw new LocalizedError(t('compose.replyStorageUnavailable'));
         assertDraftMutationProofs(mode.ownerUserId,undefined);
-        return confirmWebReplyCreate(preview,webReplyCreateStore(localStorage),undefined,current);
+        return confirmWebReplyCreate(mode,preview,webReplyCreateStore(localStorage),undefined,current);
       }));
       if(generation!==workspaceAuthGeneration||authExpired)return;
       if(currentWorkspaceUrl.href!==origin){closeReplyDialog();void refreshRealProofs(mode.ownerUserId);return;}
@@ -4067,17 +4071,30 @@
     finally{replyBusy=false;}
   }
   async function checkReplyCreation(proof:ReplyCreateProof){
-    if(replyBusy||authExpired||composeOpen){if(composeOpen)notify(t('compose.replyCloseCurrent'),'warning');return;}
+    if(replyBusy||authExpired||composeOpen||forwardBusy||forwardPreview){if(composeOpen)notify(t('compose.replyCloseCurrent'),'warning');return;}
     const generation=workspaceAuthGeneration,origin=currentWorkspaceUrl.href;
     replyBusy=true;
     try{
       const mode=await probeWebSendMode();
       if(mode.ownerUserId!==proof.ownerUserId||generation!==workspaceAuthGeneration||authExpired||composeOpen)return;
-      const result=await lookupWebReplyCreate(proof);
-      if(generation!==workspaceAuthGeneration||authExpired||currentWorkspaceUrl.href!==origin)return;
+      readRealProofs(mode.ownerUserId);
+      const store=webReplyCreateStore(localStorage);
+      const pinned=store.list(mode.ownerUserId).find(p=>JSON.stringify(p)===JSON.stringify(proof));
+      if(!pinned)return;
+      const current=()=>authenticated&&!authExpired&&generation===workspaceAuthGeneration&&currentWorkspaceUrl.href===origin&&!composeOpen&&
+        store.list(mode.ownerUserId).some(p=>JSON.stringify(p)===JSON.stringify(pinned));
+      const result=await lookupWebReplyCreate(mode,pinned,$state.snapshot(mailIdentityOptions.addresses),undefined,current);
+      if(!current())return;
       adoptReplyResult(result,mode);
     }catch{if(generation===workspaceAuthGeneration&&!authExpired)notify(t('compose.replyVerificationFailed'),'warning',{persistent:true});}
     finally{replyBusy=false;}
+  }
+
+  function dismissReplyInactive(){
+    const result=replyInactive;
+    if(!result||result.proof.ownerUserId!==realOwner||authExpired)return;
+    try{webReplyCreateStore(localStorage).dismiss(result.proof);replyInactive=null;void refreshRealProofs(result.proof.ownerUserId);}
+    catch{notify(t('compose.replyStorageUnavailable'),'warning',{persistent:true});}
   }
 
   async function handleReplyMessage(message: MailMessage) {
@@ -4090,7 +4107,10 @@
       const mode=await probeWebSendMode();
       if(generation!==workspaceAuthGeneration||authExpired||currentWorkspaceUrl.href!==origin)return;
       const proof=webReplyCreateStore(localStorage).list(mode.ownerUserId).find(p=>p.sourceId===message.id);
-      if(proof){replyRecovery=proof;return;}
+      if(proof){
+        if(replyInactive?.proof.operationId===proof.operationId&&replyInactive.proof.ownerUserId===proof.ownerUserId)notify(t('compose.typedInactive'),'warning');
+        else replyRecovery=proof;return;
+      }
       if(mode.mode==='real-v2'){
         if(composeOpen)return;
         const choice=await selectWebReply(mode,message,mailIdentityOptions.addresses);
@@ -4808,7 +4828,11 @@
             {#if replyStorageUnavailable}<p class="text-xs text-[var(--fm-warning)]">{t('compose.replyStorageUnavailable')}</p>{/if}
             {#if replyProofs.length}<p class="text-xs font-medium">{t('compose.replyPendingTitle')}</p>{/if}
             {#each replyProofs as proof (proof.operationId)}
-              <Button variant="outline" size="sm" disabled={replyBusy||!!replyChoice||authExpired} onclick={()=>void checkReplyCreation(proof)}>{t('compose.replyCheckDraft')} · {proof.operationId.slice(-8)}</Button>
+              {#if replyInactive?.proof.operationId===proof.operationId&&replyInactive.proof.ownerUserId===proof.ownerUserId}
+                <span class="text-xs">{t('compose.typedInactive')}</span><Button variant="outline" size="sm" disabled={authExpired} onclick={dismissReplyInactive}>{t('compose.typedAcknowledge')}</Button>
+              {:else}
+                <Button variant="outline" size="sm" disabled={replyBusy||!!replyChoice||authExpired} onclick={()=>void checkReplyCreation(proof)}>{t('compose.replyCheckDraft')} · {proof.operationId.slice(-8)}</Button>
+              {/if}
             {/each}
             {#if typedDraftStorageUnavailable}<p class="text-xs text-[var(--fm-warning)]">{t('compose.typedStorageUnavailable')}</p>{/if}
             {#if typedDraftProofs.length}<p class="text-xs font-medium">{t('compose.typedPendingTitle')}</p>{/if}

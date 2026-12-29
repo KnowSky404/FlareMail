@@ -173,7 +173,9 @@ try{
       replyCreatePosts++;
       const body=req.postData(),command=JSON.parse(body),stored=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:reply-create:v1:')).map(k=>JSON.parse(localStorage.getItem(k))));
       const p=stored.find(v=>v.operationId===command.operationId);assert(p);assert.equal(p.requestSha256,createHash('sha256').update(body).digest('hex'));
-      assert.deepEqual(Object.keys(p).sort(),['version','ownerUserId','sourceId','addressId','domainId','operationId','requestSha256','expectedDraftSha256'].sort());replyProofBeforePost++;
+      assert.equal(p.version,schema===56?2:1);
+      if(schema===56)assert.equal(p.issuedSchema,56);
+      assert.deepEqual(Object.keys(p).sort(),['version','ownerUserId','sourceId','addressId','domainId','operationId','requestSha256','expectedDraftSha256',...(schema===56?['issuedSchema']:[])].sort());replyProofBeforePost++;
       if(loseReplyAck){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
     }
     if(u.pathname==='/api/workspace/composition/v1/create'&&req.method()==='GET')replyCreateGets++;
@@ -355,8 +357,12 @@ try{
     loseForwardAck=false;await forward('inbox','Synthetic lost forward');
     await run("UPDATE email_messages SET subject='Changed after rendered preview' WHERE message_id='<fwd-source-lost@external.test>'");
     await preview.getByRole('button',{name:'创建转发草稿',exact:true}).click();await preview.waitFor({state:'detached'});
-    await pending.getByRole('button',{name:/查询保存结果/}).waitFor();await pending.getByRole('button',{name:/查询保存结果/}).click();
-    await page.getByText(/草稿保存待核对/).first().waitFor();assert.equal(await editor.count(),0);
+    await pending.getByRole('button',{name:/查询保存结果/}).waitFor();
+    const staleLookupResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/workspace/composition/v2/create/operation'&&r.request().method()==='GET');
+    await pending.getByRole('button',{name:/查询保存结果/}).click();
+    const staleLookup=await staleLookupResponse;assert.equal(staleLookup.status(),404);
+    await pending.getByRole('button',{name:/查询保存结果/}).waitFor();assert.equal(await editor.count(),0);
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).length),1);
     assert.equal((await first("SELECT count(*) AS n FROM workspace_draft_lineage WHERE kind='forward'")).n,2);
     assert.equal(forwardCreatePosts,3);assert.equal(confirmCalls,2);assert.equal(providerCalls.length,2);assert.equal(durableLookups,2);assert.equal(legacyDraftWrites,0);
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
@@ -649,11 +655,19 @@ try{
     if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-single-reply-mobile.png')});
     loseReplyAck=true;await preview.getByRole('button',{name:'创建回复草稿',exact:true}).click();await recovery.waitFor();
     assert.equal(replyCreatePosts,2);assert.equal(replyProofBeforePost,2);assert.equal(providerCalls.length,schema===56?1:0);
+    const replyProof=()=>page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:reply-create:v1:')).map(k=>JSON.parse(localStorage.getItem(k)))[0]);
+    if(schema===56){
+      const proof=await replyProof();assert.equal(proof.version,2);assert.equal(proof.issuedSchema,56);
+      const durable=await first('SELECT draft_id,kind FROM workspace_draft_lineage WHERE operation_id=?',proof.operationId);assert.equal(durable.kind,'reply');
+      // Disposable fixture only: simulate transient receipt expiry after a
+      // genuine create committed and its response was lost.
+      await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',proof.operationId);
+    }
     await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
     const back=page.getByRole('button',{name:'返回邮件列表',exact:true});if(await back.isVisible().catch(()=>false))await back.click();
     const pending=page.getByRole('region',{name:'待核对的发送操作'});
     await pending.getByRole('button',{name:/查询草稿/}).click();await editor.waitFor();
-    assert.equal(replyCreateGets,1);assert.equal(replyCreatePosts,2);assert.equal(providerCalls.length,schema===56?1:0);
+    assert.equal(replyCreateGets,schema===56?0:1);assert.equal(durableLookups,schema===56?1:0);assert.equal(replyCreatePosts,2);assert.equal(providerCalls.length,schema===56?1:0);
     await page.getByText(schema===56?'回复草稿已找回，发送前会重新核对当前草稿与收件人。':'已找回原草稿。当前会话没有原件核对证据，暂不能直接真实发送。',{exact:true}).first().waitFor();
     await editor.locator('#compose-body').fill('Recovered reply review test');
     await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
@@ -686,7 +700,25 @@ try{
     assert.equal(legacyCalls,0);assert.equal(legacyDraftWrites,0);
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
     assert.equal((await first("SELECT count(*) AS n FROM workspace_drafts WHERE subject='Re: Synthetic historical source'")).n,schema===56?0:1);
-    console.log('PASS actual Workerd'+schema+' single reply marker + historical, malformed/missing parent refused, source lock and proof-before-create, exact Reply-To and RFC parent, lost ACK GET-only, '+(schema===56?'same-editor and ordinary reopened reply fresh server lineage + 2 accepted synthetic provider calls':'new V2 denied, reopened source closed')+', 0 legacy/external.');
+    if(schema===56){
+      const sent=page.locator('#real-send-result');await sent.getByRole('button',{name:'关闭',exact:true}).last().click();await sent.waitFor({state:'detached'});
+      await page.getByRole('button',{name:/^收件箱(?: |$)/}).first().click();
+      const inactiveChoice=await reply('Synthetic fresh source');await inactiveChoice.getByRole('button',{name:'不引用原文',exact:true}).click();await preview.waitFor();
+      await preview.getByRole('button',{name:'创建回复草稿',exact:true}).click();await recovery.waitFor();
+      const proof=await replyProof(),tomb=await first('SELECT draft_id,kind FROM workspace_draft_lineage WHERE operation_id=?',proof.operationId);assert.equal(tomb.kind,'reply');
+      await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',proof.operationId);
+      await run('DELETE FROM workspace_drafts WHERE id=?',tomb.draft_id);
+      await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
+      const result=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/workspace/composition/v2/create/operation'&&r.status()===200);
+      await page.getByRole('region',{name:'待核对的发送操作'}).getByRole('button',{name:/查询草稿/}).click();
+      const inactive=(await (await result).json()).data;assert.equal(inactive.kind,'reply');assert.equal(inactive.draftAvailability,'not-active');
+      const acknowledge=page.getByRole('button',{name:'已了解',exact:true});await acknowledge.waitFor();
+      assert.equal(await editor.count(),0);assert(await replyProof());assert.equal(replyCreatePosts,3);assert.equal(replyProofBeforePost,3);assert.equal(replyCreateGets,0);assert.equal(durableLookups,2);
+      await acknowledge.click();await page.waitForFunction(()=>!Object.keys(localStorage).some(k=>k.startsWith('flaremail:reply-create:v1:')));
+      assert.equal((await first('SELECT count(*) AS n FROM workspace_drafts WHERE id=?',tomb.draft_id)).n,0);
+      assert.equal(confirmCalls,2);assert.equal(providerCalls.length,2);assert.equal(legacyCalls,0);assert.equal(legacyDraftWrites,0);
+    }
+    console.log('PASS actual Workerd'+schema+' single reply marker + historical, malformed/missing parent refused, source lock and proof-before-create, exact Reply-To and RFC parent, '+(schema===56?'lost ACK durable active/inactive after transient expiry, same-editor and ordinary reopened reply fresh server lineage + 2 accepted synthetic provider calls':'old proof original transient GET-only, new V2 denied, reopened source closed')+', 0 legacy/external.');
   }else if(schema===52){
     // A previously staged real-v2 proof remains authoritative for client
     // recovery after a schema rollback. Inject a valid synthetic local proof
