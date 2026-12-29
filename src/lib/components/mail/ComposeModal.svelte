@@ -76,6 +76,7 @@
     locked = false,
     lockedCloseAllowed = false,
     saveOutcomeUnknown = false,
+    verifiedSingleReply = false,
     manualSaving = false,
     savedAttachments,
     savedAttachmentRevision,
@@ -107,6 +108,7 @@
     locked?: boolean;
     lockedCloseAllowed?: boolean;
     saveOutcomeUnknown?: boolean;
+    verifiedSingleReply?: boolean;
     manualSaving?: boolean;
     savedAttachments?: ComposeInput['attachments'];
     savedAttachmentRevision?: number;
@@ -763,6 +765,7 @@
           id="compose-from"
           class="min-h-11 w-full rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-3 text-sm text-[var(--fm-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)]"
           value={input.senderAddressId ?? ''}
+          disabled={verifiedSingleReply}
           aria-describedby="compose-from-status"
           onchange={(event) => updateInput('senderAddressId', event.currentTarget.value || null)}
         >
@@ -778,6 +781,15 @@
         </p>
       </div>
 
+      {#if verifiedSingleReply}
+        <div class="compose-row compose-to grid gap-2">
+          <span class="text-sm font-medium text-[var(--fm-text)]">{t('mail.to')}</span>
+          <div class="rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-3 py-2 text-sm [overflow-wrap:anywhere]" aria-label={t('compose.verifiedReplyRecipient')}>
+            {#each parseAddressList(input.to??[]) as a (a.email)}{a.name?`${a.name} <${a.email}>`:a.email}{/each}
+          </div>
+          <p class="text-xs text-[var(--fm-text-muted)]">{t('compose.verifiedReplyRecipient')}</p>
+        </div>
+      {:else}
       <div class="compose-row compose-to grid gap-2">
         <label class="text-sm font-medium text-[var(--fm-text)]" for="compose-to">{t('mail.to')}</label>
         <div class="relative">
@@ -852,6 +864,7 @@
         </div>
       {/if}
 
+      {/if}
       <div class="compose-subject"><TextField
         id="compose-subject"
         label={t('mail.subject')}
@@ -995,7 +1008,7 @@
             {/if}
             <span id="compose-mobile-attachment-count" class="sr-only" role="status" aria-live="polite">{readyAttachmentCount ? t('compose.addedAttachmentCount', { count: readyAttachmentCount }) : ''}</span>
           </div>
-          <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
+          <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked||verifiedSingleReply} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
         </div>
         <div class="compose-save max-[641px]:hidden"><Button variant="ghost" size="sm" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
         <span class={`min-w-0 truncate text-xs ${autosaveTone}`} role="status" aria-live="polite">{unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
@@ -1009,7 +1022,7 @@
           {/if}
           <span id="compose-footer-attachment-count" class="sr-only" role="status" aria-live="polite">{readyAttachmentCount ? t('compose.addedAttachmentCount', { count: readyAttachmentCount }) : ''}</span>
         </div>
-        <div bind:this={desktopHtmlTool} class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
+        <div bind:this={desktopHtmlTool} class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked||verifiedSingleReply} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
         <Button variant="outline" disabled={(pending&&!lockedCloseAllowed) || closeDisabled} onclick={requestClose}>{t(lockedCloseAllowed?'common.close':'common.cancel')}</Button>
         <div class="hidden max-[641px]:block"><Button variant="outline" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
         <Button variant="primary" class="compose-send" loading={pending || sending} disabled={sendDisabled} onclick={sendCompose}>{t('compose.sendMail')}</Button>

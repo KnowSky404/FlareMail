@@ -60,6 +60,16 @@ describe('inbound MIME parser', () => {
     expect(storedReplyAuthority(proof,{name:'x',address:'other@example.com'},[],{parent:null,inReplyTo:null,references:null})).toBeNull();
   });
 
+  test('complete idless MIME can prove a reply address but has no RFC parent',async()=>{
+    const raw=new TextEncoder().encode('From: Source Author <author@external.test>\r\nTo: owner@native.test\r\nReply-To: Reply Target <reply@external.test>\r\nSubject: Synthetic source without parent\r\n\r\nSynthetic text.').buffer;
+    const parsed=await parseInboundMime(raw);
+    const proof=proveReplyAuthority(raw,parsed);
+    expect(parsed.messageId).toBeNull();
+    expect(proof?.thread).toEqual({parent:null,inReplyTo:null,references:null});
+    expect(storedReplyAuthority(proof,parsed.from,[{name:'Reply Target',email:'reply@external.test'}],{parent:null,inReplyTo:null,references:null})).toEqual({
+      kind:'flaremail-reply-authority-v1',sender:{name:'Source Author',address:'author@external.test'},replyTo:{name:'Reply Target',email:'reply@external.test'},thread:{parent:null,inReplyTo:null,references:null}
+    });
+  });
   test('parses RFC metadata, addresses and safe plain-text snippet', async () => {
     const parsed = await parseFixture('plain');
 

@@ -30,6 +30,8 @@
   import AuthExpiredNotice from '$lib/components/mail/AuthExpiredNotice.svelte';
   import { Banner, Button, Checkbox, DropdownMenu, IconButton, Select, Skeleton, TextField } from '$lib/components/ui';
   import { ClientApiError } from '$lib/client/api';
+  import WebReplyDialog from '$lib/components/mail/WebReplyDialog.svelte';
+  import { selectWebReply, previewWebReply, confirmWebReplyCreate, lookupWebReplyCreate, cancelWebReply, webReplyCreateStore, type WebReplyChoice, type WebReplyPreview, type ReplyCreateProof, type ReplyCreateResult, type WebVerifiedReply } from '$lib/client/web-authoritative-reply';
   import WebRealSendDialog from '$lib/components/mail/WebRealSendDialog.svelte';
   import { probeWebSendMode, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult } from '$lib/client/web-real-send';
   import { prepareWebComposerReview, WebDraftSaveUncertain, WebRealComposeUnsupported } from '$lib/client/web-real-send-compose';
@@ -328,6 +330,15 @@
   let composeAutosaveStatus = $state<ComposeAutosaveStatus>('idle');
   let composeAutosaveMessage = $state(t('compose.autosaveIdle'));
   let composeLastSavedSignature = $state('');
+  let replyAuthority=$state.raw<WebVerifiedReply|undefined>(undefined);
+  let replyChoice=$state.raw<WebReplyChoice|null>(null);
+  let replyPreview=$state.raw<WebReplyPreview|null>(null);
+  let replyRecovery=$state.raw<ReplyCreateProof|null>(null);
+  let replyProofs=$state.raw<ReplyCreateProof[]>([]);
+  let replyStorageUnavailable=$state(false);
+  let replyBusy=$state(false);
+  let replyOriginUrl='';
+  let replyError=$state('');
   let realReview = $state.raw<WebRealReview|null>(null);
   let realResult = $state.raw<WebSendResult|null>(null);
   let realProofs = $state.raw<WebLookupProof[]>([]);
@@ -1199,7 +1210,7 @@
     clearComposeAutosaveTimer();
     composeAutosave.reset();
     if(realReview)cancelWebRealReview(realReview);
-    realReview=null; realSaveUncertain=false;
+    realReview=null; realSaveUncertain=false; replyAuthority=undefined;
     composeManualPending = false;
     composeAttachmentsBusy = false;
     composeOpen = false;
@@ -2601,7 +2612,7 @@
     } finally { turningPageScope = null; }
   }
 
-  function openCompose(mode: ComposeMode = 'new', initialInput: ComposeInput | null = null) {
+  function openCompose(mode: ComposeMode = 'new', initialInput: ComposeInput | null = null, authority?:WebVerifiedReply) {
     draftOpenRequest.cancel();
     if (readerOpen) void closeReader();
     if (composeOpen) {
@@ -2621,6 +2632,7 @@
     composeManualPending = false;
     composeAttachmentsBusy = false;
     composeMode = mode;
+    replyAuthority=authority;
     composeInitialInput = nextInitialInput;
     composeDraftId = nextInitialInput.draftId;
     composeSubmissionId = crypto.randomUUID();
@@ -3041,17 +3053,18 @@
       const currentOwner=owner??(await probeWebSendMode()).ownerUserId;
       if(gen!==workspaceAuthGeneration||authExpired||!authenticated)return;
       readRealProofs(currentOwner);
+      try{replyProofs=webReplyCreateStore(localStorage).list(currentOwner);replyStorageUnavailable=false;}catch{replyProofs=[];replyStorageUnavailable=true;}
     } catch { if(gen===workspaceAuthGeneration&&authenticated&&!authExpired)realStorageUnavailable=true; }
   }
 
   $effect(()=>{
     if(authenticated&&!authExpired){
       untrack(()=>void refreshRealProofs());
-      const sync=(event:StorageEvent)=>{if(event.key===null||event.key.startsWith('flaremail:real-send:v2:'))void refreshRealProofs();};
+      const sync=(event:StorageEvent)=>{if(event.key===null||(event.key.startsWith('flaremail:real-send:v2:')||event.key.startsWith('flaremail:reply-create:v1:')))void refreshRealProofs();};
       window.addEventListener('storage',sync);
       return ()=>window.removeEventListener('storage',sync);
     }
-    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;});
+    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();replyProofs=[];replyStorageUnavailable=false;replyAuthority=undefined;});
   });
 
   function cancelRealReview(){
@@ -3127,7 +3140,7 @@
       if(mode.mode==='real-v2'){
         const review=await prepareWebComposerReview(mode,composeMode,candidate,mailIdentityOptions.addresses,current,detail=>{
           syncComposeDraftState(detail.message,t('compose.statusSaved'),detail.bodyRevision,detail.attachments,detail.attachmentRevision);
-        });
+        },undefined,replyAuthority);
         if(!current()){cancelWebRealReview(review);return;}
         realReview=review;
         return;
@@ -3729,8 +3742,92 @@
     }
   }
 
+  function closeReplyDialog(){
+    if(replyPreview)cancelWebReply(replyPreview);
+    replyChoice=null;replyPreview=null;replyRecovery=null;replyOriginUrl='';replyError='';
+  }
+  function cancelReplyDialog(){if(!replyBusy)closeReplyDialog();}
+  async function chooseReplyQuote(includeText:boolean){
+    const choice=replyChoice;if(!choice||replyBusy||authExpired)return;
+    const generation=workspaceAuthGeneration;
+    replyBusy=true;replyError='';
+    try{
+      const result=await previewWebReply(choice,includeText);
+      if(generation!==workspaceAuthGeneration||authExpired||replyChoice!==choice||currentWorkspaceUrl.href!==replyOriginUrl){cancelWebReply(result);return;}
+      replyPreview=result;
+    }catch{if(generation===workspaceAuthGeneration&&!authExpired)replyError=t('compose.replyVerificationFailed');}
+    finally{replyBusy=false;}
+  }
+  function backReplyChoice(){if(!replyBusy&&replyPreview){cancelWebReply(replyPreview);replyPreview=null;replyError='';}}
+  function adoptReplyResult(result:ReplyCreateResult){
+    if(result.kind==='lookup-only'){replyChoice=null;replyPreview=null;replyRecovery=result.proof;void refreshRealProofs(result.proof.ownerUserId);return;}
+    if(composeOpen){replyRecovery=result.proof;replyChoice=null;replyPreview=null;void refreshRealProofs(result.proof.ownerUserId);return;}
+    closeReplyDialog();
+    const verified=result.kind==='created'?result.authority:undefined;
+    openCompose('reply',result.input,verified);
+    if(result.kind==='recovered')notify(t('compose.replyRecoveredUnverified'),'warning',{persistent:true});
+    if(composeOpen&&composeDraftId===result.input.draftId&&replyAuthority===verified){
+      try{webReplyCreateStore(localStorage).dismiss(result.proof);}catch{replyStorageUnavailable=true;}
+      void refreshRealProofs(result.proof.ownerUserId);
+      // Refresh the mailbox projection of the new saved draft, not the source.
+      const change={type:'mailbox-refresh'} as const;handleWorkspaceSync(change);workspaceSync?.publish(change);
+    }
+  }
+  async function createReplyDraft(){
+    const preview=replyPreview;if(!preview||replyBusy||authExpired||composeOpen)return;
+    const generation=workspaceAuthGeneration,origin=replyOriginUrl;
+    replyBusy=true;
+    try{
+      const mode=await probeWebSendMode();
+      if(mode.mode!=='real-v2'||mode.ownerUserId!==preview.choice.ownerUserId||generation!==workspaceAuthGeneration||authExpired||replyPreview!==preview||currentWorkspaceUrl.href!==origin||composeOpen)return;
+      const current=()=>generation===workspaceAuthGeneration&&!authExpired&&replyPreview===preview&&currentWorkspaceUrl.href===origin&&!composeOpen;
+      // This source can legitimately have several separately confirmed
+      // drafts over time. Do not queue competing tabs behind an in-flight
+      // create, and never overwrite an uncertain earlier lookup proof.
+      if(!navigator.locks)throw new LocalizedError(t('compose.replyStorageUnavailable'));
+      const result=await navigator.locks.request('flaremail:reply-create:'+encodeURIComponent(mode.ownerUserId)+':'+encodeURIComponent(preview.choice.target.id),{mode:'exclusive',ifAvailable:true},lock=>{
+        if(!lock||!current())throw new LocalizedError(t('compose.replyStorageUnavailable'));
+        return confirmWebReplyCreate(preview,webReplyCreateStore(localStorage),undefined,current);
+      });
+      if(generation!==workspaceAuthGeneration||authExpired)return;
+      if(currentWorkspaceUrl.href!==origin){closeReplyDialog();void refreshRealProofs(mode.ownerUserId);return;}
+      adoptReplyResult(result);
+    }catch{if(generation===workspaceAuthGeneration&&!authExpired){closeReplyDialog();void refreshRealProofs();notify(t('compose.replyVerificationFailed'),'warning',{persistent:true});}}
+    finally{replyBusy=false;}
+  }
+  async function checkReplyCreation(proof:ReplyCreateProof){
+    if(replyBusy||authExpired||composeOpen){if(composeOpen)notify(t('compose.replyCloseCurrent'),'warning');return;}
+    const generation=workspaceAuthGeneration,origin=currentWorkspaceUrl.href;
+    replyBusy=true;
+    try{
+      const mode=await probeWebSendMode();
+      if(mode.ownerUserId!==proof.ownerUserId||generation!==workspaceAuthGeneration||authExpired||composeOpen)return;
+      const result=await lookupWebReplyCreate(proof);
+      if(generation!==workspaceAuthGeneration||authExpired||currentWorkspaceUrl.href!==origin)return;
+      adoptReplyResult(result);
+    }catch{if(generation===workspaceAuthGeneration&&!authExpired)notify(t('compose.replyVerificationFailed'),'warning',{persistent:true});}
+    finally{replyBusy=false;}
+  }
+
   async function handleReplyMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
+    if(authExpired||replyBusy||replyChoice||replyRecovery)return;
+    if(composeOpen){window.dispatchEvent(new Event('flaremail:restore-compose'));return;}
+    const generation=workspaceAuthGeneration,origin=currentWorkspaceUrl.href;
+    replyBusy=true;
+    try{
+      const mode=await probeWebSendMode();
+      if(generation!==workspaceAuthGeneration||authExpired||currentWorkspaceUrl.href!==origin)return;
+      const proof=webReplyCreateStore(localStorage).list(mode.ownerUserId).find(p=>p.sourceId===message.id);
+      if(proof){replyRecovery=proof;return;}
+      if(mode.mode==='real-v2'){
+        if(composeOpen)return;
+        const choice=await selectWebReply(mode,message,mailIdentityOptions.addresses);
+        if(generation!==workspaceAuthGeneration||authExpired||currentWorkspaceUrl.href!==origin||composeOpen)return;
+        replyOriginUrl=origin;replyChoice=choice;return;
+      }
+    }catch{if(generation===workspaceAuthGeneration&&!authExpired)notify(t('compose.replyVerificationFailed'),'warning',{persistent:true});return;}
+    finally{replyBusy=false;}
     if (message.source === 'inbound' && !inboundDetails[message.id]) {
       if (!(await loadInboundDetail(message)) || !inboundDetails[message.id]) {
         notify(t('notify.bodyRequiredReply'), 'error');
@@ -3754,6 +3851,9 @@
 
   async function handleReplyAllMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
+    const generation=workspaceAuthGeneration,origin=currentWorkspaceUrl.href;
+    try{const mode=await probeWebSendMode();if(generation!==workspaceAuthGeneration||authExpired||currentWorkspaceUrl.href!==origin)return;if(mode.mode==='real-v2'){notify(t('compose.replyAllDeferred'),'warning');return;}}
+    catch{if(generation===workspaceAuthGeneration&&!authExpired)notify(t('compose.replyVerificationFailed'),'warning');return;}
     if (message.source === 'inbound' && !inboundDetails[message.id]) {
       if (!(await loadInboundDetail(message)) || !inboundDetails[message.id]) {
         notify(t('notify.bodyRequiredReply'), 'error');
@@ -4360,13 +4460,18 @@
         />
       </div>
 
-      <div class:mobile-detail-mode={mobileDetailOpen} class:real-pending-present={realProofs.length>0||realStorageUnavailable} class="fm-workspace-body">
-        {#if realProofs.length||realStorageUnavailable}
+      <div class:mobile-detail-mode={mobileDetailOpen} class:real-pending-present={realProofs.length>0||realStorageUnavailable||replyProofs.length>0||replyStorageUnavailable} class="fm-workspace-body">
+        {#if realProofs.length||realStorageUnavailable||replyProofs.length||replyStorageUnavailable}
           <div class="flex max-h-[25dvh] min-w-0 flex-wrap items-center gap-2 overflow-auto border-b border-[var(--fm-border)] bg-[var(--fm-surface)] px-3 py-1.5" role="region" aria-label={t('compose.realPendingTitle')}>
             {#if realStorageUnavailable}<p class="text-xs text-[var(--fm-warning)]">{t('compose.realStorageUnavailable')}</p>{/if}
             {#if realProofs.length}<p class="text-xs font-medium">{t('compose.realPendingTitle')}</p>{/if}
             {#each realProofs as proof (proof.operationId)}
               <Button variant="outline" size="sm" disabled={realReviewPending||!!realReview||authExpired} onclick={()=>void checkRealProof(proof)}>{t('compose.realCheckStatus')} · {proof.operationId.slice(-8)}</Button>
+            {/each}
+            {#if replyStorageUnavailable}<p class="text-xs text-[var(--fm-warning)]">{t('compose.replyStorageUnavailable')}</p>{/if}
+            {#if replyProofs.length}<p class="text-xs font-medium">{t('compose.replyPendingTitle')}</p>{/if}
+            {#each replyProofs as proof (proof.operationId)}
+              <Button variant="outline" size="sm" disabled={replyBusy||!!replyChoice||authExpired} onclick={()=>void checkReplyCreation(proof)}>{t('compose.replyCheckDraft')} · {proof.operationId.slice(-8)}</Button>
             {/each}
           </div>
         {/if}
@@ -4815,6 +4920,7 @@
           locked={realComposerLocked}
           lockedCloseAllowed={realDraftLocked||realSaveUncertain}
           saveOutcomeUnknown={realSaveUncertain}
+          verifiedSingleReply={!!replyAuthority}
           manualSaving={composeManualPending}
           savedAttachments={composeLiveInput?.attachments}
           savedAttachmentRevision={composeLiveInput?.attachmentRevision}
@@ -4879,6 +4985,7 @@
       {/if}
     {/if}
 
+    <WebReplyDialog choice={replyChoice} preview={replyPreview} recovery={replyRecovery} error={replyError} busy={replyBusy} onChoose={chooseReplyQuote} onBack={backReplyChoice} onCreate={createReplyDraft} onClose={cancelReplyDialog} onLookup={checkReplyCreation}/>
     <WebRealSendDialog review={realReview} result={realResult} busy={realReviewPending} onConfirm={confirmRealReview} onCancel={cancelRealReview} onCloseResult={closeRealResult} onLookup={checkRealProof}/>
 
 
