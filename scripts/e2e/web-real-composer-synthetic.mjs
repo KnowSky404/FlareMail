@@ -10,8 +10,8 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
-const schema=arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56'].includes(arg)?56:55;
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const schema=arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56'].includes(arg)?56:55;
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
 const plugin=createRequire(await realpath(resolve(root,'node_modules/@cloudflare/vite-plugin/dist/index.mjs')));
@@ -82,6 +82,18 @@ try{
     // Historical Sent projection only; no provider or real mail is invoked to seed it.
     await run("INSERT INTO workspace_messages(id,user_id,folder,direction,from_name,from_email,to_name,to_email,to_json,subject,body,text_body,sent_at,sender_address_id) VALUES(?,?,'sent','outbound','Synthetic owner','owner@native.test','Prior recipient','other@external.test',?,'Synthetic Sent forward','Synthetic Sent body','Synthetic Sent body',?,?)",'forward-sent',owner,JSON.stringify([{name:'Prior recipient',email:'other@external.test'}]),new Date().toISOString(),addressId);
   }
+  const copyPdf=Buffer.from('%PDF-1.7\nsynthetic original report'),copyText=Buffer.from('Synthetic original text attachment 中文'),copyPng=Buffer.from([137,80,78,71,13,10,26,10,0]);
+  const copyBucket=arg==='--copy56'?await mf.getR2Bucket('BUCKET'):null;
+  if(arg==='--copy56'){
+    const raw=Buffer.from(['From: Source Author <author@external.test>','To: owner@native.test','Message-ID: <copy-inbox@external.test>','Subject: Synthetic Copy Inbox','MIME-Version: 1.0','Content-Type: multipart/mixed; boundary="synthetic-copy-boundary"','','--synthetic-copy-boundary','Content-Type: text/plain; charset=utf-8','','Actual original body','--synthetic-copy-boundary','Content-Type: application/pdf; name="report.pdf"','Content-Disposition: attachment; filename="report.pdf"','Content-Transfer-Encoding: base64','',copyPdf.toString('base64'),'--synthetic-copy-boundary','Content-Type: text/plain; name="note.txt"','Content-Disposition: attachment; filename="note.txt"','Content-Transfer-Encoding: base64','',copyText.toString('base64'),'--synthetic-copy-boundary--',''].join('\r\n'));
+    const response=await fetch(new URL('/cdn-cgi/local/email?from=author%40external.test&to=owner%40native.test',endpoint),{method:'POST',body:raw,headers:{'content-type':'message/rfc822'},redirect:'error'});
+    assert.equal(response.status,200);const inbox=await first('SELECT id FROM email_messages WHERE message_id=?','<copy-inbox@external.test>');assert(inbox);
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_attachments WHERE message_id=? AND relation_type='inbound' AND state='ready'",inbox.id)).n,2);
+    await run("INSERT INTO workspace_messages(id,user_id,folder,direction,from_name,from_email,to_name,to_email,to_json,subject,body,text_body,sent_at,sender_address_id) VALUES(?,?,'sent','outbound','Synthetic owner','owner@native.test','Prior recipient','other@external.test',?,'Synthetic Copy Sent','Synthetic Sent body','Synthetic Sent body',?,?)",'copy-sent',owner,JSON.stringify([{name:'Prior recipient',email:'other@external.test'}]),new Date().toISOString(),addressId);
+    const sourceFile='11111111-1111-4111-8111-111111111111',key='outbound/v1/2026-12-29/'+sourceFile+'/22222222-2222-4222-8222-222222222222.bin',sum=createHash('sha256').update(copyPng).digest('hex'),stamp=new Date().toISOString();
+    await run("INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,r2_key,relation_type,state,sha256,disposition,updated_at) VALUES(?,?,?,'photo.png','image/png',?,?,'message','ready',?,'attachment',?)",sourceFile,owner,'copy-sent',copyPng.length,key,sum,stamp);
+    const saved=await copyBucket.put(key,copyPng,{sha256:sum,httpMetadata:{contentType:'image/png'},customMetadata:{attachmentId:sourceFile,lifecycle:'draft'}});assert(saved&&saved.checksums.sha256);
+  }
   if(arg==='--source-gates56'){
     await run("INSERT INTO workspace_drafts(id,user_id,from_name,from_email,sender_address_id,to_email,to_json,subject,body,updated_at) VALUES(?,?,'Synthetic owner','owner@native.test',?,'reader@external.test',?,'Synthetic unknown draft lineage','Old legacy text',?)",'unknown-source-draft',owner,addressId,JSON.stringify([{name:'Reader',email:'reader@external.test'}]),new Date().toISOString());
   }
@@ -110,7 +122,7 @@ try{
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900},serviceWorkers:'block'});
   let legacyCalls=0,legacyDraftWrites=0,confirmCalls=0,lookupCalls=0,browserUnexpected=0;
   let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
-  let attachmentWrites=[],trashWrites=0,releaseLateAttachment,forwardCreatePosts=0,forwardProofBeforePost=0,loseForwardAck=false;
+  let attachmentWrites=[],trashWrites=0,releaseLateAttachment,forwardCreatePosts=0,forwardProofBeforePost=0,loseForwardAck=false,copySelections=0,copyWrites=0,copyProofs=0,copyLookups=0,originalDownloads=0,loseCopyAck=false;
   let typedCreates=0,typedPatches=0,typedLookups=0,typedProofsBeforeWrite=0,durableLookups=0,typedClassifies=0,releasePatchAck;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
@@ -123,6 +135,21 @@ try{
       }
     }
     if(req.method()==='DELETE'&&u.pathname.startsWith('/api/workspace/messages/'))trashWrites++;
+    if(arg==='--copy56'){
+      if(/\/api\/workspace\/messages\/[^/]+\/attachments/.test(u.pathname)||u.pathname.endsWith('/attachments/export'))originalDownloads++;
+      if(u.pathname==='/api/workspace/composition/v1/attachments/copy/selection'&&req.method()==='POST'){
+        copySelections++;const c=JSON.parse(req.postData());assert.deepEqual(Object.keys(c).sort(),['ownerUserId','target','revision','attachmentId'].sort());
+      }
+      if(u.pathname==='/api/workspace/composition/v1/attachments/copy'&&req.method()==='POST'){
+        copyWrites++;const raw=req.postData(),c=JSON.parse(raw);assert(c.confirm===true);
+        const proof=await page.evaluate(id=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k))).find(p=>p.operationId===id),c.operationId);
+        assert(proof);assert.equal(proof.kind,'forward-copy');assert.equal(proof.requestSha256,createHash('sha256').update(raw).digest('hex'));
+        assert.deepEqual(Object.keys(proof).sort(),['version','kind','ownerUserId','issuedSchema','draftId','addressId','domainId','operationId','requestSha256','expectedDraftSha256','attachmentRevision','previousUpdatedAt'].sort());
+        copyProofs++;
+        if(loseCopyAck){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
+      }
+      if(u.pathname==='/api/workspace/composition/v1/attachments'&&req.method()==='GET')copyLookups++;
+    }
     if(u.pathname==='/api/send'&&req.method()==='POST')legacyCalls++;
     if(u.pathname==='/api/workspace/drafts'&&req.method()==='POST')legacyDraftWrites++;
     if(schema>=53){
@@ -159,7 +186,7 @@ try{
         // client. The rendered app must never create/send one automatically.
         const c=JSON.parse(req.postData());assert.equal(c.mode,'replyAll');replyCreatePosts++;return route.continue();
       }
-      if(arg==='--forward56'||arg==='--forward-ui56'){
+      if(arg==='--forward56'||arg==='--forward-ui56'||arg==='--copy56'){
         forwardCreatePosts++;
         const body=req.postData(),command=JSON.parse(body);
         assert.deepEqual({mode:command.mode,includeText:command.includeText,attachments:command.attachments},{mode:'forward',includeText:true,attachments:[]});
@@ -227,7 +254,50 @@ try{
     await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='查询保存结果'));
     while(await page.locator('.toast button.dismiss').count())await page.locator('.toast button.dismiss').first().click();
   }
-  if(arg==='--forward56'){
+  if(arg==='--copy56'){
+    const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
+    assert.equal(fixture.status,0);console.log('copy-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
+    const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
+    await context.route(fixtureUrl,r=>r.fulfill({status:200,contentType:'application/javascript',body:fixture.stdout}));await page.addScriptTag({url:fixtureUrl});
+    const make=async(folder,subject)=>{await page.evaluate(({folder,subject})=>window.__flaremailTypedSynthetic.reviewForward(folder,subject),{folder,subject});return page.evaluate(()=>window.__flaremailTypedSynthetic.createForward(false));};
+    const select=filename=>page.evaluate(filename=>window.__flaremailTypedSynthetic.reviewCopy(filename),filename);
+    const confirm=lost=>page.evaluate(lost=>window.__flaremailTypedSynthetic.createCopy(lost),lost);
+    const checkFile=async(id,expected,sourceId)=>{
+      const row=await first("SELECT id,message_id,r2_key,sha256,size FROM workspace_attachments WHERE id=? AND relation_type='draft' AND state='ready'",id);assert(row);
+      const prior=await first('SELECT id,r2_key,sha256,size FROM workspace_attachments WHERE id=?',sourceId);assert(prior);
+      assert.notEqual(row.id,prior.id);assert.notEqual(row.r2_key,prior.r2_key);assert.equal(row.sha256,prior.sha256);assert.equal(row.size,prior.size);
+      const dest=await copyBucket.get(row.r2_key),source=await copyBucket.get(prior.r2_key);assert(dest&&source);
+      assert.deepEqual(Buffer.from(await dest.arrayBuffer()),expected);assert.deepEqual(Buffer.from(await source.arrayBuffer()),expected);
+    };
+    const inbox=await make('inbox','Synthetic Copy Inbox'),pdf=await select('report.pdf');assert.equal(copyWrites,0);assert.equal(pdf.sha256,createHash('sha256').update(copyPdf).digest('hex'));
+    const firstCopy=await confirm(false);assert.equal(firstCopy.draftId,inbox.draftId);assert.equal(firstCopy.revision,1);await checkFile(firstCopy.file.id,copyPdf,pdf.id);
+    await assert.rejects(select('report.pdf'));assert.equal(copyWrites,1);const note=await select('note.txt');const secondCopy=await confirm(false);
+    assert.equal(secondCopy.draftId,inbox.draftId);assert.equal(secondCopy.revision,2);assert.deepEqual(secondCopy.ordered,['report.pdf','note.txt']);await checkFile(secondCopy.file.id,copyText,note.id);
+    // Another client changes the saved editor's exact destination after
+    // the original file was selected. Fresh typed read must not adopt it
+    // implicitly or submit a copy command.
+    const changed=await make('inbox','Synthetic Copy Inbox');await select('report.pdf');
+    await run("UPDATE workspace_drafts SET body='Changed by synthetic other editor',updated_at=? WHERE id=?",new Date(Date.now()+1000).toISOString(),changed.draftId);
+    await assert.rejects(confirm(false));assert.equal(copyWrites,2);assert.equal((await first("SELECT count(*) AS n FROM workspace_attachments WHERE message_id=? AND relation_type='draft'",changed.draftId)).n,0);
+    assert.equal((await first('SELECT body FROM workspace_drafts WHERE id=?',changed.draftId)).body,'Changed by synthetic other editor');
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).length),0);
+    const sent=await make('sent','Synthetic Copy Sent'),image=await select('photo.png');loseCopyAck=true;const pending=await confirm(true);
+    const r=await first('SELECT attachment_id,attachment_revision,updated_at FROM workspace_draft_file_operations WHERE operation_id=?',pending.operationId);assert(r.updated_at);assert.equal(r.attachment_revision,1);
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();await page.addScriptTag({url:fixtureUrl});
+    const recovered=await page.evaluate(()=>window.__flaremailTypedSynthetic.recoverCopy());assert.equal(recovered.draftId,sent.draftId);assert.equal(recovered.file.id,r.attachment_id);await checkFile(recovered.file.id,copyPng,image.id);
+    await assert.rejects(select('photo.png'));assert.equal(copyWrites,3);assert.equal(copyProofs,3);assert.equal(copyLookups,1);
+    // Stale original after explicit verified file selection. The existing
+    // backend guard refuses the copy; its exact proof remains lookup-only.
+    loseCopyAck=false;const stale=await make('inbox','Synthetic Copy Inbox');await select('report.pdf');
+    await run("UPDATE email_messages SET subject='Changed after copy review' WHERE message_id='<copy-inbox@external.test>'");
+    const uncertain=await confirm(true);assert(uncertain.operationId);
+    assert.equal(await page.evaluate(()=>window.__flaremailTypedSynthetic.checkCopyPending()),'lookup-only');
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_attachments WHERE message_id=? AND relation_type='draft'",stale.draftId)).n,0);
+    assert.equal(copyWrites,4);assert.equal(copyProofs,4);assert.equal(copyLookups,2);assert.equal(copySelections,5);assert.equal(originalDownloads,0);
+    assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,0);assert.equal(confirmCalls,0);
+    assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS actual schema56 original file copy core: Inbox PDF+text ordered append, Sent PNG lost ACK exact GET/readback after reload, same-window grant only, changed destination denied before POST and stale original denied/GET-only, actual native R2 bytes/IDs distinct, no browser download/legacy/provider/external.');
+  }else if(arg==='--forward56'){
     const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
     assert.equal(fixture.status,0);assert(fixture.stdout.length>0);console.log('forward-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
     const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
