@@ -99,6 +99,8 @@ Clients supporting confirmed creation can save one plain-text draft with an expl
 
 Clients supporting verified draft editing can update individual fields of an existing plain-text draft. Unchanged fields and attached files stay in place. Blind copies remain hidden, so only replace or clear them deliberately. Reply-To is stored on the draft. Existing Web sending does not transmit a custom Reply-To. If a save is interrupted, keep newer typing and check the original receipt.
 
+Supporting native clients can also check Single Reply for a current, unarchived Inbox source; a complete authority proof recorded during newer inbound ingestion identifies exactly one recipient by verified visible From or explicit unambiguous Reply-To, with no copied recipients. Older messages without proof and refused checks do not offer this action or fall back to Reply All. This feature prepares a draft, not a delivery.
+
 Reply All and Forward can prepare an unsaved local preview. Confirm the sending address and every recipient. Forward starts with no recipients. Choose whether to quote plain text and explicitly select any eligible text files. File references still need a separately confirmed download and attachment step. Preview never sends mail.
 
 Clients supporting confirmed saves can create one unsent draft from an unchanged text-only preview of an active, unarchived message. Forward requires a plain-text quote and starts with no recipients. If files were selected, stop and review a new text-only preview explicitly. After a timeout, check the original receipt before proceeding.

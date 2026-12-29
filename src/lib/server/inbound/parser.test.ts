@@ -5,6 +5,7 @@ import {
   parseInboundMime,
   type ParsedInboundEmail
 } from './parser';
+import { rawReplyAuthority,REPLY_HEADER_LIMIT,storedReplyAuthority,proveReplyAuthority } from './reply-authority';
 
 const fixture = async (name: string): Promise<ArrayBuffer> => {
   const bytes = await readFile(new URL(`../../../../tests/fixtures/eml/${name}.eml`, import.meta.url));
@@ -15,6 +16,50 @@ const parseFixture = (name: string, options?: Parameters<typeof parseInboundMime
   fixture(name).then((raw) => parseInboundMime(raw, options));
 
 describe('inbound MIME parser', () => {
+  test('proves only complete bounded top-level recipient and thread headers', async () => {
+    const encode=(text:string)=>new TextEncoder().encode(text).buffer;
+    const source='From: "Family, First: Lead" <sender@example.com>\r\nReply-To:\r\n\tSupport <reply@example.com>\r\n';
+    expect(rawReplyAuthority(encode(source+'Message-ID: <m@example.com>\r\nReferences: <root@example.com>\r\n\r\nReply-To: fake@example.com')))
+      .toEqual({fromEmail:'sender@example.com',replyToEmail:'reply@example.com',
+        thread:{parent:'<m@example.com>',inReplyTo:null,references:'<root@example.com>'}});
+    const basic='From: sender@example.com';
+    for (const invalid of [
+      basic, basic+'\n\n', basic+'\r\nReply-To: a@example.com\n\r\n\r\n',
+      '\uFEFF'+basic+'\r\n\r\n','\tOrphan\r\n'+basic+'\r\n\r\n',
+      basic+'\r\nReply-To : a@example.com\r\n\r\n', basic+'\r\nReply-To: \t\r\n\r\n',
+      basic+'\r\nReply-To: a@example.com\r\nReply-To:\r\n\r\n',
+      basic+'\r\nReply-To: \u00a0a@example.com\r\n\r\n',
+      basic+'\r\nX-Test: bad\u0000\r\n\r\n',
+      basic+'\r\nReply-To: a@example.com,\r\n\r\n',
+      basic+'\r\nReply-To: Group: <a@example.com>\r\n\r\n',
+      basic+'\r\nMessage-ID: <m@example.com>\r\nMessage-ID:\r\n\r\n',
+      basic+'\r\nReferences: <root@example.com>\r\n\r\n',
+      basic+'\r\nMessage-ID: <m@example.com>\r\nReferences: bad <root@example.com>\r\n\r\n'
+    ]) expect(rawReplyAuthority(encode(invalid))).toBeNull();
+    const badUtf8=new Uint8Array(encode(basic+'\r\nX-Test: x\r\n\r\n'));
+    badUtf8[badUtf8.indexOf(120)]=255;
+    expect(rawReplyAuthority(badUtf8.buffer)).toBeNull();
+    const hugeThread=basic+'\r\nMessage-ID: <m@example.com>\r\nReferences: '+Array.from({length:10},()=>'<root@example.com> '.repeat(30)).join('\r\n ')+'\r\n\r\n';
+    expect(rawReplyAuthority(encode(hugeThread))).toBeNull();
+    let header=basic;
+    while(header.length+998<REPLY_HEADER_LIMIT) header+='\r\nX-Pad: '+ 'a'.repeat(989);
+    const remainder=REPLY_HEADER_LIMIT-header.length;
+    if (remainder!==0) header+='\r\nX-Pad: '+'a'.repeat(remainder-9);
+    expect(header.length).toBe(REPLY_HEADER_LIMIT);
+    expect(rawReplyAuthority(encode(header+'\r\n\r\nbody'))?.fromEmail).toBe('sender@example.com');
+    expect(rawReplyAuthority(encode(header+'a\r\n\r\nbody'))).toBeNull();
+    const bodyRaw=encode(basic+'\r\nContent-Type: text/plain\r\n\r\nReply-To: bad@example.com');
+    const bodyOnly=await parseInboundMime(bodyRaw);
+    expect(proveReplyAuthority(bodyRaw,bodyOnly)?.replyToEmail).toBeNull();
+    expect(bodyOnly.headers.some(h=>h.name==='reply-to')).toBe(false);
+    const lossyRaw=encode(basic+'\r\nReply-To: a@example.com\r\nReply-To:\r\n\r\nbody');
+    const lossy=await parseInboundMime(lossyRaw);
+    expect(proveReplyAuthority(lossyRaw,lossy)).toBeNull();
+    expect(lossy.headers.filter(h=>h.name==='reply-to')).toHaveLength(1);
+    const proof=rawReplyAuthority(encode(basic+'\r\n\r\nbody'));
+    expect(storedReplyAuthority(proof,{name:'x',address:'other@example.com'},[],{parent:null,inReplyTo:null,references:null})).toBeNull();
+  });
+
   test('parses RFC metadata, addresses and safe plain-text snippet', async () => {
     const parsed = await parseFixture('plain');
 

@@ -193,8 +193,12 @@ test('only returns the owned message unsubscribe action and keeps the internal p
   update.run(JSON.stringify([list]));
   const ownerEvent = event(env, 'user-1', 'email:email-deep');
   expect(await (await getDetail(ownerEvent)).json()).toMatchObject({ data: { detail: { unsubscribe: { url, oneClick: false } } } });
-  update.run(JSON.stringify([proof, list]));
-  expect(await (await getDetail(ownerEvent)).json()).toMatchObject({ data: { detail: { headers: [list], unsubscribe: { url, oneClick: true } } } });
+  const replyProof={kind:'flaremail-reply-authority-v1',sender:{name:'Sender',address:'sender@example.test'},
+    replyTo:null,thread:{parent:null,inReplyTo:null,references:null}};
+  update.run(JSON.stringify([proof, list,replyProof]));
+  const detail=await (await getDetail(ownerEvent)).json();
+  expect(detail).toMatchObject({ data: { detail: { headers: [list], unsubscribe: { url, oneClick: true } } } });
+  expect(JSON.stringify(detail)).not.toContain(replyProof.kind);
   expect((await getDetail(event(env, 'user-2', 'email:email-deep'))).status).toBe(404);
 });
 
@@ -214,7 +218,8 @@ test('isolates confirmed one-click contact to the stored origin for active owned
 
   update.run(JSON.stringify([list]));
   expect((await frame('user-1')).status).toBe(404);
-  update.run(JSON.stringify([proof, list]));
+  update.run(JSON.stringify([proof, list,{kind:'flaremail-reply-authority-v1',
+    sender:{name:'Sender',address:'sender@example.test'},replyTo:null,thread:{parent:null,inReplyTo:null,references:null}}]));
   expect((await frame('user-2')).status).toBe(404);
   expect((await frame('user-1', 'https://other.example.test')).status).toBe(409);
   const response = await frame('user-1');
@@ -222,7 +227,9 @@ test('isolates confirmed one-click contact to the stored origin for active owned
   expect(response.headers.get('cache-control')).toBe('private, no-store');
   expect(response.headers.get('content-security-policy')).toContain(`connect-src ${origin};`);
   expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
-  expect(await response.text()).toContain('fetch("https://lists.example.test/leave?token=mail"');
+  const html=await response.text();
+  expect(html).toContain('fetch("https://lists.example.test/leave?token=mail"');
+  expect(html).not.toContain('flaremail-reply-authority-v1');
   db.query(`INSERT INTO workspace_email_states
     (id, user_id, email_message_id, quarantined_at)
     VALUES ('state-quarantined', 'user-1', 'email-deep', '2026-09-09T12:01:00.000Z')`).run();

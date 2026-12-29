@@ -8,7 +8,15 @@ import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { candidateDigest } from './draft-candidate';
 import { prepareBodyObject } from '$lib/server/body';
 import { createDraft, createFromSource, listCreateSenders, lookupCreation } from './draft-create';
-import { selectComposition, previewComposition, patchComposition, lookupComposition } from './composition';
+import { selectComposition, previewComposition, patchComposition, lookupComposition, replyAvailability,loadComposition } from './composition';
+import { POST as replyAvailabilityRoute } from '../../../routes/api/workspace/composition/v1/reply/availability/+server';
+import { POST as selectionRoute } from '../../../routes/api/workspace/composition/v1/selection/+server';
+import { POST as previewRoute } from '../../../routes/api/workspace/composition/v1/preview/+server';
+import { POST as sourceCreateRoute } from '../../../routes/api/workspace/composition/v1/create/from-source/+server';
+import { GET as receiptRoute } from '../../../routes/api/workspace/composition/v1/create/+server';
+import { hashSessionToken } from '$lib/server/auth/token';
+import { parseInboundMime } from '$lib/server/inbound/parser';
+import { appendReplyAuthority,rawReplyAuthority,storedReplyAuthority,inboundAddressLabel,proveReplyAuthority } from '$lib/server/inbound/reply-authority';
 import { createHash } from 'node:crypto';
 import { readDraftText, patchDraftText, lookupDraftText, requireTextSchema } from './draft-text';
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
@@ -524,7 +532,7 @@ describe('narrow draft text operations', () => {
 
 describe('draft composition v1', () => {
   const a = { id: 'session-1',userId: 'user-1',tokenHash: 'synthetic' };
-  const target = { entityKind: 'draft',id: 'same',folder: 'drafts',addressId: 'ada',domainId: 'zone' };
+  const target = { entityKind: 'draft',id: 'same',folder: 'drafts',addressId: 'ada',domainId: 'zone' } as const;
   const inbound = { ...target,entityKind: 'inbound',id: 'email:same',folder: 'inbox' } as const;
   const sent = { ...target,entityKind: 'message',folder: 'sent' } as const;
   const addr = (email: string,name = '') => ({ name,email });
@@ -561,7 +569,16 @@ describe('draft composition v1', () => {
         VALUES('same','user-1','sent','Ada','ada@example.test','Reader','reader@example.test','Out','','Sent text',
         '2026-08-10T00:00:00Z','[]',1,0,'ada','[{"name":"","email":"hidden@example.test"}]',
         '[{"name":"","email":"reply@example.test"}]','[{"name":"","email":"extra@example.test"}]')`);
-    const select = (t = target) => selectComposition(env,a,bytes({ ownerUserId: a.userId,target: t }));
+    const sourceHeaders=[{name:'from',value:'from@example.test'},{name:'reply-to',value:'reply@example.test'}];
+    const proof=rawReplyAuthority(new TextEncoder().encode([
+      'From: External <from@example.test>','Reply-To: Reply <reply@example.test>',
+      'Message-ID: <parent@example.test>','References: <root@example.test>','','Visible'
+    ].join('\r\n')).buffer);
+    const authority=storedReplyAuthority(proof,{name:'External',address:'from@example.test'},[addr('reply@example.test','Reply')],
+      {parent:'<parent@example.test>',inReplyTo:null,references:'<root@example.test>'});
+    if (!authority) throw new Error('missing synthetic source authority');
+    database.query('UPDATE email_messages SET headers_json=?').run(appendReplyAuthority(sourceHeaders,authority));
+    const select = (t: CollectionTarget = target) => selectComposition(env,a,bytes({ ownerUserId: a.userId,target: t }));
     const editor = async () => {
       const result = await select();
       if (!('updatedAt' in result)) throw new Error('expected editor');
@@ -666,7 +683,8 @@ describe('draft composition v1', () => {
     const forward = await preview(inbound,'forward');
     expect(forward.draft).toMatchObject({ to: [],cc: [],attachments: [],inReplyTo: null,references: null });
     expect(forward.draft.body).not.toContain('@');
-    expect(JSON.stringify([reply,original,forward])).not.toMatch(/hidden|bcc|secret|old@example|synthetic/i);
+    // Match the forbidden JSON member rather than random hexadecimal revision substrings.
+    expect(JSON.stringify([reply,original,forward])).not.toMatch(/hidden|"bcc"\s*:|secret|old@example|synthetic/i);
     expect(changes()).toEqual(before);
     expect(receipts()).toEqual({ n: 0 });
     database.exec(`UPDATE email_messages SET reply_to_json='[]',headers_json='[{"name":"from","value":"from@example.test"}]'`);
@@ -944,7 +962,7 @@ describe('draft composition v1', () => {
     })).toBe('81b83151e2f536d2e6487560b2f9ea101a89527fdf36902444a84ee55ad95433');
   });
 
-  async function reviewed(source: CollectionTarget = inbound,mode: 'replyAll'|'forward' = 'replyAll',includeText = true,
+  async function reviewed(source: CollectionTarget = inbound,mode: 'reply'|'replyAll'|'forward' = 'replyAll',includeText = true,
     configure?: (state: Awaited<ReturnType<typeof creation>>) => Promise<void>) {
     const state = await creation();
     await configure?.(state);
@@ -956,6 +974,317 @@ describe('draft composition v1', () => {
     const saved = () => state.database.query("SELECT * FROM workspace_drafts WHERE id<>'same'").get();
     return { ...state,draft,command,save,saved };
   }
+
+  test('single Reply has an independent literal-mode UTF-8 digest golden vector', () => {
+    expect(candidateDigest({ ownerUserId:'u',target:{ entityKind:'inbound',id:'email:m',folder:'inbox',
+      addressId:'a',domainId:'d' },revision:'0'.repeat(64),mode:'reply',includeText:true },{
+      from:{ addressId:'a',domainId:'d',name:'阿/达',email:'a@example.test',canSend:true,canReceive:true },
+      to:[addr('t@example.test','🙂')],cc:[],subject:'Re: e\u0301',body:'\n\n> A/B\r\n> 中文',
+      inReplyTo:null,references:null
+    })).toBe('80240150208c89b3e7b26868cbedee7409c99c54fb3adbe00495a13bdac72f95');
+  });
+
+  test('exercises selection, availability, preview, confirmation and receipt through real handlers with isolated storage', async () => {
+    const state = await creation(), { database,env,session,counts } = state;
+    const token = 'synthetic-route-token';
+    database.query("UPDATE workspace_sessions SET token_hash=? WHERE id='session-1'").run(await hashSessionToken(token));
+    const event = (path: string,body: unknown,headers: Record<string,string> = {},auth = true) => {
+      const url = new URL('https://mail.example.test/api/workspace/composition/v1/'+path);
+      return { url,request: new Request(url,{ method: body===null?'GET':'POST',headers: {
+        'content-type':'application/json',...headers }, body: body===null?undefined:JSON.stringify(body) }),
+        params:{},platform:{ env },locals:auth?{ workspaceSession:session,workspaceSessionToken:token }:{} } as never;
+    };
+    const selected = { ownerUserId:a.userId,target:inbound };
+    const selection = await selectionRoute(event('selection',selected));
+    expect(selection.status).toBe(200);
+    const { revision } = (await selection.json() as { data: { revision: string } }).data;
+    const availability = await replyAvailabilityRoute(event('reply/availability',{ ...selected,revision }));
+    expect(availability.status).toBe(200);
+    const base = { ...selected,revision,mode:'reply' as const,includeText:true,attachments:[] };
+    const preview = await previewRoute(event('preview',base));
+    expect(preview.status).toBe(200);
+    const { draft } = (await preview.json() as { data: { draft: Awaited<ReturnType<typeof previewComposition>>['draft'] } }).data;
+    expect(draft.to).toEqual([addr('reply@example.test','Reply')]);
+    expect(draft.cc).toEqual([]);
+    expect(counts()).toEqual({ drafts:0,receipts:0 });
+    const command = { ...base,operationId:op(),candidateDigest:candidateDigest(base,draft) };
+    const headers = { 'x-composition-operation-id':command.operationId,
+      'x-composition-request-sha256':createHash('sha256').update(bytes(command)).digest('hex') };
+    expect((await receiptRoute(event('create',null,headers))).status).toBe(404);
+    expect((await sourceCreateRoute(event('create/from-source',command,{},false))).status).toBe(401);
+    const saved = await sourceCreateRoute(event('create/from-source',command));
+    expect(saved.status).toBe(200);
+    const receipt = (await saved.json() as { data: { operation: unknown } }).data.operation;
+    expect(counts()).toEqual({ drafts:1,receipts:1 });
+    const lookup = await receiptRoute(event('create',null,headers));
+    expect(lookup.status).toBe(200);
+    expect((await lookup.json() as { data: { operation: unknown } }).data.operation).toEqual(receipt);
+    expect((await receiptRoute(event('create',null,{ ...headers,'x-composition-request-sha256':'a'.repeat(64) }))).status).toBe(409);
+    expect(database.query("SELECT count(*) n FROM workspace_messages WHERE folder='sent'").get()).toEqual({ n:1 });
+    expect(database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({ n:0 });
+  });
+
+  test('advertises single Reply only through the new authenticated exact availability route, without reads or writes outside selection', async () => {
+    const state = await creation();
+    const { database,env,bucket,session } = state;
+    const token = 'synthetic-session-token';
+    const hash = await hashSessionToken(token);
+    database.query("UPDATE workspace_sessions SET token_hash=? WHERE id='session-1'").run(hash);
+    const actor = { ...a,tokenHash: hash };
+    const { revision } = await selectComposition(env,actor,bytes({ ownerUserId: a.userId,target: inbound }));
+    const input = { ownerUserId: a.userId,target: inbound,revision };
+    const event = (body: unknown, options: { auth?: boolean; query?: string; headers?: Record<string,string> } = {}) => {
+      const url = new URL('https://mail.example.test/api/workspace/composition/v1/reply/availability'+(options.query ?? ''));
+      return { url,request: new Request(url,{ method: 'POST',headers: { 'content-type': 'application/json',...options.headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body) }),params: {},platform: { env },
+        locals: options.auth===false ? {} : { workspaceSession: session,workspaceSessionToken: token } } as never;
+    };
+    const changes = () => database.query('SELECT total_changes() n').get();
+    const before = changes();
+    bucket.get = async () => { throw new Error('availability must not load object bytes'); };
+    bucket.head = async () => { throw new Error('availability must not fetch file metadata'); };
+    const response = await replyAvailabilityRoute(event(input));
+    expect(response.status).toBe(200);
+    expect((await response.json() as { data: unknown }).data).toEqual({ version: 1,...input,mode: 'reply',available: true });
+    expect((await replyAvailabilityRoute(event(input,{ auth: false }))).status).toBe(401);
+    for (const invalid of [ { ...input,ownerUserId: 'foreign' },{ ...input,target: sent },{ ...input,target },
+      { ...input,revision: 'x' },{ ...input,mode: 'reply' },JSON.stringify(input).replace('"revision":','"revision":null,"revision":') ]) {
+      expect((await replyAvailabilityRoute(event(invalid))).status).toBe(400);
+    }
+    expect((await replyAvailabilityRoute(event(input,{ query: '?x=1' }))).status).toBe(400);
+    expect((await replyAvailabilityRoute(event(input,{ headers: { 'x-composition-operation-id': 'x' } }))).status).toBe(400);
+    for (const change of [{ revision: '0'.repeat(64) },{ target: { ...inbound,addressId: 'team' } }]) {
+      expect((await replyAvailabilityRoute(event({ ...input,...change }))).status).toBe(409);
+    }
+    expect(changes()).toEqual(before);
+    for (const schema of [43,48]) {
+      database.query('UPDATE workspace_schema_metadata SET schema_version=?').run(schema);
+      expect((await replyAvailabilityRoute(event(input))).status).toBe(503);
+    }
+    for (const schema of [49,50,51,52]) {
+      database.query('UPDATE workspace_schema_metadata SET schema_version=?').run(schema);
+      const { revision: current } = await selectComposition(env,actor,bytes({ ownerUserId: a.userId,target: inbound }));
+      expect((await replyAvailabilityRoute(event({ ...input,revision: current }))).status).toBe(200);
+    }
+    expect(state.counts()).toEqual({ drafts: 0,receipts: 0 });
+    expect(database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({ n: 0 });
+  });
+
+  async function replaceReplySource(database: Database,headers: string[]) {
+    const raw=new TextEncoder().encode([...headers,'Message-ID: <parent@example.test>',
+      'References: <root@example.test>','','Visible'].join('\r\n')).buffer;
+    const parsed=await parseInboundMime(raw);
+    const addresses=parsed.replyTo.map(r=>addr(r.address.toLowerCase(),r.name));
+    const authority=storedReplyAuthority(proveReplyAuthority(raw,parsed),parsed.from,addresses,
+      {parent:parsed.messageId,inReplyTo:parsed.inReplyTo,references:parsed.references});
+    if (!authority) throw new Error('fixture authority was not proven');
+    database.query('UPDATE email_messages SET "from"=?,headers_json=?,reply_to_json=?').run(
+      inboundAddressLabel(parsed.from,''),appendReplyAuthority(parsed.headers,authority),JSON.stringify(addresses));
+  }
+
+  test('single Reply derives exactly one authoritative To, never copies original To, Cc or Bcc, and never sends', async () => {
+    for (const includeText of [false,true]) {
+      const state = await reviewed(inbound,'reply',includeText);
+      const { save,saved,database,draft,command,lookupCreate,counts } = state;
+      const before = database.query('SELECT * FROM email_messages').get();
+      expect(draft).toMatchObject({ from: { addressId: 'ada',domainId: 'zone' },
+        to: [addr('reply@example.test','Reply')],cc: [],attachments: [],subject: 'Re: In',
+        body: includeText ? '\n\n> Visible' : '',inReplyTo: '<parent@example.test>',
+        references: '<root@example.test> <parent@example.test>' });
+      expect(counts()).toEqual({ drafts: 0,receipts: 0 });
+      const [one,two] = await Promise.all([save(),save()]);
+      expect(one).toEqual(two);
+      expect(await lookupCreate(command)).toEqual(one);
+      expect(saved()).toMatchObject({ to_json: JSON.stringify([addr('reply@example.test','Reply')]),cc_json: '[]',
+        bcc_json: '[]',reply_to_json: '[]',message_id: null,subject: 'Re: In',body: draft.body,
+        in_reply_to: draft.inReplyTo,references: draft.references,attachment_revision: 0 });
+      expect(database.query('SELECT * FROM email_messages').get()).toEqual(before);
+      expect(database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({ n: 0 });
+      expect(database.query('SELECT count(*) n FROM workspace_attachments').get()).toEqual({ n: 0 });
+      expect(database.query("SELECT count(*) n FROM workspace_messages WHERE folder='sent'").get()).toEqual({ n: 1 });
+      expect(counts()).toEqual({ drafts: 1,receipts: 1 });
+      await expect(save({ mode: 'replyAll' })).rejects.toMatchObject({ status: 409 });
+      await expect(save({ includeText: !includeText })).rejects.toMatchObject({ status: 409 });
+      database.exec('DELETE FROM email_messages');
+      expect(await lookupCreate(command)).toEqual(one);
+    }
+    const noReplyTo = await reviewed(inbound,'reply',false,async ({ database }) => {
+      await replaceReplySource(database,['From: External <From@EXAMPLE.test>']);
+    });
+    expect(noReplyTo.draft.to).toEqual([addr('from@example.test','External')]);
+    const quotedName = await reviewed(inbound,'reply',false,async ({ database }) => {
+      await replaceReplySource(database,['From: "Family, First" <FROM@example.test>']);
+    });
+    expect(quotedName.draft.to).toEqual([addr('from@example.test','Family, First')]);
+  });
+
+  test('single Reply availability and preview both reject malformed, ambiguous, missing or mismatched authority without fallback', async () => {
+    const from = { name: 'from',value:'from@example.test' };
+    const r = (value: unknown) => ({ name: 'reply-to',value });
+    const cases: Array<[unknown,string]> = [
+      [[], '[]'],
+      [[r('reply@example.test')],JSON.stringify([addr('reply@example.test')])],
+      [[from,from], '[]'], [[{ ...from,value:'other@example.test' }], '[]'],
+      [[from,r('')], '[]'], [[from,r('bad')], '[]'],
+      [[from,r('reply@example.test')], '[]'],
+      [[from], JSON.stringify([addr('reply@example.test')])],
+      [[from,r('reply@example.test'),r('reply@example.test')],JSON.stringify([addr('reply@example.test')])],
+      [[from,r('reply@example.test,second@example.test')],JSON.stringify([addr('reply@example.test'),addr('second@example.test')])],
+      [[from,r('reply@example.test,')],JSON.stringify([addr('reply@example.test')])],
+      [[from,r('Fake"Name <reply@example.test>')],JSON.stringify([addr('reply@example.test')])],
+      [[from,r('reply@example.test')],JSON.stringify([addr('other@example.test')])],
+      [[from,r('reply@example.test')],'[broken'],
+      [[from,r(['reply@example.test'])],JSON.stringify([addr('reply@example.test')])]
+    ];
+    for (const email of ['ADA@example.test','team+tag@EXAMPLE.test','old+tag@example.test','owner+tag@example.test']) {
+      cases.push([[from,r(email)],JSON.stringify([addr(email)])]);
+    }
+    for (const [headers,reply] of cases) {
+      const state = await creation();
+      state.database.query('UPDATE email_messages SET headers_json=?,reply_to_json=?').run(JSON.stringify(headers),reply);
+      const { revision } = await state.select(inbound);
+      const input = { ownerUserId: a.userId,target: inbound,revision };
+      await expect(replyAvailability(state.env,a,bytes(input))).rejects.toMatchObject({ status: 409 });
+      await expect(state.preview(inbound,'reply',revision)).rejects.toMatchObject({ status: 409 });
+      expect(state.counts()).toEqual({ drafts: 0,receipts: 0 });
+    }
+    const state = await creation();
+    state.database.exec("UPDATE mail_domains SET unknown_recipient_policy='collect',catch_all_target='this_worker'");
+    const { revision } = await state.select(inbound);
+    await expect(state.preview(inbound,'reply',revision)).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('single Reply requires a current unarchived typed Inbox source and complete thread before all phases', async () => {
+    for (const change of [
+      "INSERT INTO workspace_email_states(user_id,email_message_id,archived_at) VALUES('user-1','same','now')",
+      'UPDATE email_messages SET "references"=\'invalid <ok@example.test>\'',
+      "UPDATE email_messages SET message_id=NULL",
+      "UPDATE email_messages SET in_reply_to='<a@example.test> b@example.test'"
+    ]) {
+      const state = await creation();
+      state.database.exec(change);
+      const { revision } = await state.select(inbound);
+      const base = { ownerUserId: a.userId,target: inbound,revision };
+      await expect(replyAvailability(state.env,a,bytes(base))).rejects.toMatchObject({ status: 409 });
+      await expect(state.preview(inbound,'reply',revision)).rejects.toMatchObject({ status: 409 });
+      expect(state.counts()).toEqual({ drafts: 0,receipts: 0 });
+    }
+    const state = await creation();
+    const { revision } = await state.select(inbound);
+    for (const [source,files] of [[sent,[]],[target,[]],[inbound,[{ id:'x' }]]] as const) {
+      await expect(state.preview(source,'reply',revision,[...files])).rejects.toMatchObject({ status: 400 });
+    }
+    state.database.exec('UPDATE workspace_schema_metadata SET schema_version=48');
+    await expect(state.preview(inbound,'reply',revision)).rejects.toMatchObject({ status: 503 });
+    expect(state.counts()).toEqual({ drafts: 0,receipts: 0 });
+  });
+
+  test('single Reply rechecks the observed source and schema, and keeps an unknown create outcome recoverable by the original receipt only', async () => {
+    for (const change of ["UPDATE email_messages SET headers_json='[]'","UPDATE workspace_schema_metadata SET schema_version=48"]) {
+      const state = await creation();
+      const { revision } = await state.select(inbound);
+      const prepare = state.DB.prepare.bind(state.DB);
+      let projections = 0;
+      state.DB.prepare = sql => {
+        if (sql.includes('AS evidence') && ++projections===2) state.database.exec(change);
+        return prepare(sql);
+      };
+      await expect(replyAvailability(state.env,a,bytes({ ownerUserId:a.userId,target:inbound,revision })))
+        .rejects.toMatchObject({ status:change.includes('schema_version') ? 503 : 409 });
+      expect(state.counts()).toEqual({ drafts:0,receipts:0 });
+    }
+    const state = await reviewed(inbound,'reply',true);
+    const { DB,database,save,command,lookupCreate,counts } = state;
+    const prepare = DB.prepare.bind(DB);
+    DB.afterCommit = () => {
+      DB.prepare = () => { throw new Error('lost acknowledgement'); };
+      throw new Error('lost response');
+    };
+    await expect(save()).rejects.toMatchObject({ status:503 });
+    DB.prepare = prepare;
+    database.exec('DELETE FROM email_messages');
+    expect(await lookupCreate(command)).toMatchObject({ action:'create',outcome:'committed' });
+    expect(counts()).toEqual({ drafts:1,receipts:1 });
+    const other = await creation();
+    const { revision } = await other.select(inbound);
+    await expect(replyAvailability(other.env,{ ...a,userId:'other' },bytes({
+      ownerUserId:'other',target:inbound,revision }))).rejects.toMatchObject({ status:409 });
+    await expect(replyAvailability(other.env,a,bytes('\uFEFF'+JSON.stringify({ ownerUserId:a.userId,target:inbound,revision }))))
+      .rejects.toMatchObject({ status:400 });
+    await expect(previewComposition(other.env,a,bytes('\uFEFF'+JSON.stringify({ ownerUserId:a.userId,target:inbound,revision,
+      mode:'reply',includeText:false,attachments:[] })))).rejects.toMatchObject({ status:400 });
+  });
+
+  test('legacy or structurally inconsistent stored Reply proof fails closed without changing Reply All, and CAS binds proof', async () => {
+    const state=await creation();
+    const original=state.database.query('SELECT headers_json FROM email_messages').get() as {headers_json:string};
+    const all=JSON.parse(original.headers_json) as Array<Record<string,unknown>>;
+    const marker=all.find(h=>h.kind==='flaremail-reply-authority-v1')!;
+    const technical=all.filter(h=>h.kind!=='flaremail-reply-authority-v1');
+    const mutations:unknown[]=[
+      technical, [...technical,marker,marker],
+      [...technical,{...marker,sender:{ name:'Fake',address:'other@example.test' }}],
+      [...technical,{...marker,replyTo:{ name:'Reply',email:'other@example.test' }}],
+      [...technical,{...marker,thread:{ parent:'<other@example.test>',inReplyTo:null,references:null }}],
+      [...technical,{...marker,extra:true}],
+      [...technical,{...marker,kind:'unknown'}],
+      [...technical,{...marker,sender:{name:'x'.repeat(5000),address:'from@example.test'}}],
+      { proof:marker }
+    ];
+    for (const content of mutations) {
+      state.database.query('UPDATE email_messages SET headers_json=?').run(JSON.stringify(content));
+      const {revision}=await state.select(inbound);
+      await expect(replyAvailability(state.env,a,bytes({ownerUserId:a.userId,target:inbound,revision}))).rejects.toMatchObject({status:409});
+      await expect(state.preview(inbound,'reply',revision)).rejects.toMatchObject({status:409});
+    }
+    state.database.query('UPDATE email_messages SET headers_json=?').run(JSON.stringify(technical));
+    const legacy=await loadComposition(state.env,a,inbound);
+    const originalRevision=createHash('sha256').update(JSON.stringify([
+      (Object.keys(legacy.row) as Array<keyof typeof legacy.row>).filter(k=>k!=='replyAuthority').sort().map(k=>legacy.row[k]),
+      legacy.observed
+    ])).digest('hex');
+    expect(legacy.revision).toBe(originalRevision);
+    expect((await state.preview(inbound,'replyAll',legacy.revision)).draft.cc).toHaveLength(2);
+    state.database.query('UPDATE email_messages SET headers_json=?').run(original.headers_json);
+    const restored=await state.select(inbound);
+    expect(restored.revision).not.toBe(legacy.revision);
+    await expect(replyAvailability(state.env,a,bytes({ownerUserId:a.userId,target:inbound,revision:legacy.revision})))
+      .rejects.toMatchObject({status:409});
+    expect(await replyAvailability(state.env,a,bytes({ownerUserId:a.userId,target:inbound,revision:restored.revision})))
+      .toMatchObject({available:true});
+    const race=await reviewed(inbound,'reply',false);
+    race.DB.beforeBatch=()=>race.database.query('UPDATE email_messages SET headers_json=?').run(JSON.stringify(technical));
+    await expect(race.save()).rejects.toMatchObject({status:409});
+    expect(race.counts()).toEqual({drafts:0,receipts:0});
+  });
+
+  test('single Reply cannot be forged with legacy mode, copied recipients, stale source or same-time insert race', async () => {
+    const state = await reviewed(inbound,'reply',false);
+    const { save,counts,command,database } = state;
+    for (const change of [{ target:sent },{ attachments:[{ id:'x' }] },{ cc:[addr('copy@example.test')] },
+      { to:[addr('wrong@example.test')] },{ bcc:[addr('hidden@example.test')] }]) {
+      await expect(save(change)).rejects.toMatchObject({ status:400 });
+    }
+    await expect(save({ mode:'replyAll' })).rejects.toMatchObject({ status:409 });
+    await expect(save({ candidateDigest: 'f'.repeat(64) })).rejects.toMatchObject({ status:409 });
+    await expect(save({ ownerUserId:'other' })).rejects.toMatchObject({ status:400 });
+    expect(counts()).toEqual({ drafts:0,receipts:0 });
+    database.exec("UPDATE email_messages SET subject='Changed'");
+    await expect(save()).rejects.toMatchObject({ status:409 });
+    expect(counts()).toEqual({ drafts:0,receipts:0 });
+    for (const sql of [
+      "UPDATE email_messages SET headers_json='[]'",
+      "UPDATE mail_addresses SET email='reply@example.test',local_part='reply' WHERE id='old'",
+      "UPDATE workspace_sessions SET revoked_at='now'",
+      "INSERT INTO workspace_email_states(user_id,email_message_id,archived_at) VALUES('user-1','same','now')"
+    ]) {
+      const race = await reviewed(inbound,'reply',true);
+      race.DB.beforeBatch = () => race.database.exec(sql);
+      await expect(race.save()).rejects.toMatchObject({ status:409 });
+      expect(race.counts()).toEqual({ drafts:0,receipts:0 });
+    }
+    expect(command.mode).toBe('reply');
+  });
 
   test('commits only a confirmed reply once, preserving participants and thread but no envelope or Bcc', async () => {
     const { save,saved,lookupCreate,command,create,database,counts } = await reviewed();
