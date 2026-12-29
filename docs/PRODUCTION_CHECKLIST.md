@@ -275,11 +275,21 @@ functional routing, provider, authentication, storage and Secret bindings.
 - [ ] The checkout's latest migration filename and schema version are recorded;
   the repository's `schema-version.ts` and preflight output were checked rather
   than relying on an old number.
-- [ ] Every unapplied migration is approved and applied in numeric order:
+- [ ] Review the complete pending plan without applying:
 
   ```bash
-  bun run db:migrate:remote
+  bun run db:migrate:remote -- --dry-run
   ```
+
+  The general remote apply command is blocked before invoking cf. A separately
+  reviewed migration procedure is required even for a new remote database;
+  do not work around the guard. Record explicit authorization for the exact
+  account, target UUID, source SHA, from/to schema and all pending migrations;
+  independently verify every actual deployed reader/writer (including
+  production inbound routing into shared PRE), drain incompatible writers,
+  and retain the verified recovery point. Apply in numeric order only under
+  that procedure, then record the actual outcome. The local command is
+  unaffected.
 
 - [ ] No published migration was edited, skipped or downgraded.
 - [ ] `workspace_schema_metadata.schema_version` and every health-required table
