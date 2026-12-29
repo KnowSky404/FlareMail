@@ -1236,6 +1236,7 @@ test('staged 0053 is outside normal migrations, preserves the real 52 schema and
   db.transaction(()=>db.exec(candidate))();
   expect(db.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:53});
   expect(tableCount(db,'workspace_real_send_intents')).toBe(0);
+  expect(tableCount(db,'workspace_real_send_results')).toBe(0);
   expect(db.query('SELECT * FROM workspace_drafts').all()).toEqual(before.draft);
   expect(db.query('SELECT * FROM email_messages').all()).toEqual(before.inbound);
   expect(db.query('SELECT * FROM workspace_confirmed_sends').all()).toEqual(before.fake);

@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { projectBody } from '$lib/server/body';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { claimRealHandoff,claimRealSend,hasStagedRealSendStorage,hasRealReservationForDraft,realReceipt,reserveRealIntent,reserveRealSentBody,
-  verifyRealHandoff,type RealIntent,type RealReceipt } from '$lib/server/db/real-send';
+  verifyRealHandoff,recordRealObservation,type RealIntent,type RealReceipt } from '$lib/server/db/real-send';
 import type { Actor } from '$lib/server/db/organization';
 import { ApiError } from '$lib/server/http/api';
 import { consumeOutboundSend } from '$lib/server/outbound/rate-limit';
+import { prepareConfirmedResend,type PreparedConfirmedResend,type ConfirmedResendResult } from '$lib/server/outbound/confirmed-resend';
 import type { OutboundMailInput } from '$lib/server/outbound/gateway';
 import { freezeConfirmedDraft,sendDigest,type ConfirmedSender } from './confirmed-send';
 import { checkCompositionBody,parseComposition,uploadCompositionBody } from './composition';
@@ -50,13 +51,14 @@ function command(a:Actor,bytes:Uint8Array,confirm:boolean) {
 function publicReceipt(r:RealReceipt) {
   return {version:2,action:'real-send' as const,simulation:false,ownerUserId:r.ownerUserId,entityKind:'draft',folder:'drafts',
     id:r.id,messageId:r.claimedAt?r.id:null,operationId:r.operationId,requestSha256:r.requestSha256,previewSha256:r.previewSha256,
-    outcome:'unknown' as const,reservedAt:r.reservedAt,claimedAt:r.claimedAt,draftConsumed:r.claimedAt!==null,
-    handoffObserved:r.handoffAt!==null,retryAllowed:false};
+    outcome:r.outcome,reservedAt:r.reservedAt,claimedAt:r.claimedAt,draftConsumed:r.claimedAt!==null,
+    handoffObserved:r.handoffAt!==null,observedAt:r.observedAt,reason:r.reason,remoteStatus:r.remoteStatus,
+    providerMessageId:r.providerMessageId,retryAllowed:false};
 }
 async function lookup(env:CloudflareEnv,a:Actor,draftId:string,operationId:string,requestSha256:string) {
   const row=await realReceipt(env.DB,a,operationId).catch(unknown);
   if(!row) return null;
-  if(row.id!==draftId||row.ownerUserId!==a.userId||row.requestSha256!==requestSha256||row.outcome!=='unknown') conflict();
+  if(row.id!==draftId||row.ownerUserId!==a.userId||row.requestSha256!==requestSha256) conflict();
   return publicReceipt(row);
 }
 export async function lookupStagedRealSend(env:CloudflareEnv,a:Actor,q:URLSearchParams,h:Headers) {
@@ -162,7 +164,7 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
 
 /** No provider call. Gives the later orchestrator ONE live prepared payload only
  * if the same acknowledged claim wins the final durable handoff CAS. */
-export async function takeStagedRealHandoff<P extends PreparedRealPayload>(grant:LiveRealGrant<P>):Promise<P|null> {
+async function burnHandoff<P extends PreparedRealPayload>(grant:LiveRealGrant<P>) {
   const g=live.get(grant);
   if(!g)return null;
   live.delete(grant);
@@ -176,6 +178,45 @@ export async function takeStagedRealHandoff<P extends PreparedRealPayload>(grant
     if(!won.success||won.meta?.changes!==1)return null;
     await checkObjects();
     if(!await verifyRealHandoff(env.DB,a,source.row,pin,intent,sent,stage,time))return null;
-    return prepared as P;
+    return {g,time,prepared:prepared as P};
   }catch{return null;}
+}
+
+
+/** Source-only handoff probe retained for the staged kernel tests. */
+export async function takeStagedRealHandoff<P extends PreparedRealPayload>(grant:LiveRealGrant<P>):Promise<P|null> {
+  return (await burnHandoff(grant))?.prepared??null;
+}
+
+type Submission=Parameters<PreparedConfirmedResend['submitOnce']>[1];
+
+/** Dormant V2 orchestration. No route or live configuration calls this.
+ * Only the original fresh acknowledged claim can consume its grant and obtain
+ * the positively observed handoff. Prepare the actual adapter once in confirm,
+ * submit the same closure exactly once, and append a bounded safe observation.
+ * Never reconstruct a payload or invoke legacy retry after any uncertainty. */
+export async function dispatchStagedRealSend(env:CloudflareEnv,a:ConfirmedSender,bytes:Uint8Array,submission:Submission) {
+  const confirmed=await confirmStagedRealSend(env,a,bytes,prepareConfirmedResend);
+  if(!confirmed.grant)return confirmed.receipt;
+  const handoff=await burnHandoff(confirmed.grant);
+  const read=async()=>{
+    const receipt=await lookup(env,a,confirmed.receipt.id,confirmed.receipt.operationId,confirmed.receipt.requestSha256);
+    if(!receipt)unknown();
+    return receipt;
+  };
+  if(!handoff)return read();
+  const {g,time,prepared}=handoff;
+  let result:ConfirmedResendResult;
+  try {
+    const claim=Object.freeze({provider:prepared.provider,idempotencyKey:prepared.idempotencyKey,payloadSha256:g.intent.payloadSha256});
+    result=await prepared.submitOnce(claim,submission);
+  } catch {
+    result={outcome:'unknown',reason:'transport',remoteStatus:null,retryAllowed:false};
+  }
+  try {
+    // A lost result ACK never authorizes another append, call or release. Read
+    // only. Terminal projections and evidence are a single atomic statement.
+    await recordRealObservation(env.DB,g.a,g.source.row,g.intent,time,result,new Date().toISOString());
+  } catch { /* lookup-only; never retry write or network */ }
+  return read();
 }
