@@ -144,16 +144,46 @@ export function commitComposition(db: D1Database, a: Actor, row: CompositionRow,
   return db.batch(batch);
 }
 
+// Historical Reply reads only the original storage coordinates after a typed
+// active source selection. The exact same projection is pinned in both draft
+// creation writes (never persist a historical proof or rewrite original mail).
+export type HistoricalReplyRow = { key: string; size: number; dedupe: string; recipient: string;
+  date: string; headers: string; snapshot: string };
+const historicalReply = `SELECT m.raw_key AS key,m.raw_size AS size,m.dedupe_key AS dedupe,
+  m."to" AS recipient,m."timestamp" AS date,m.headers_json AS headers,
+  json_array(m.id,m.owner_user_id,m.mail_address_id,m.mail_domain_id,m.recipient_status,m.direction,
+    m.raw_key,m.raw_size,m.dedupe_key,m.idempotency_key,m."to",m."timestamp",m.headers_json,
+    c.dedupe_key,c.storage_id,c.raw_key,c.status,c.created_at,c.updated_at,c.completed_at,c.claim_token) AS snapshot
+  FROM email_messages m JOIN workspace_inbound_ingest_claims c
+    ON c.dedupe_key=m.dedupe_key AND c.storage_id=m.id AND c.raw_key=m.raw_key
+  WHERE m.id=? AND m.owner_user_id=? AND m.direction='inbound' AND m.recipient_status='managed'
+    AND m.mail_address_id=? AND m.mail_domain_id=? AND m.idempotency_key=m.dedupe_key
+    AND c.status='completed' AND c.completed_at IS NOT NULL
+    AND julianday(c.created_at)<=julianday(c.completed_at) AND julianday(c.created_at)<=julianday(c.updated_at)
+    AND length(c.created_at) BETWEEN 1 AND 64 AND length(c.updated_at) BETWEEN 1 AND 64
+    AND length(c.completed_at) BETWEEN 1 AND 64 AND length(c.claim_token) BETWEEN 1 AND 64
+    AND length(CAST(m.raw_key AS BLOB))<=128 AND length(CAST(m.dedupe_key AS BLOB))<=1024
+    AND length(CAST(m."to" AS BLOB))<=320 AND length(m."timestamp")<=64
+    AND length(CAST(m.headers_json AS BLOB))<=65536 AND m.raw_size BETWEEN 1 AND 26214400
+    AND NOT EXISTS (SELECT 1 FROM email_messages x WHERE x.raw_key=m.raw_key AND x.id IS NOT m.id)
+    AND NOT EXISTS (SELECT 1 FROM workspace_inbound_ingest_claims x
+      WHERE x.raw_key=c.raw_key AND x.dedupe_key IS NOT c.dedupe_key)`;
+const historicalBindings = (a: Actor,row: CompositionRow) => [row.entityId,a.userId,row.addressId,row.domainId];
+export function historicalReplyRow(db: D1Database,a: Actor,row: CompositionRow) {
+  return db.prepare(historicalReply).bind(...historicalBindings(a,row)).first<HistoricalReplyRow>();
+}
+
 // PATCH uses the draft generation. Original mail has no equivalent token.
 // Also compare every source field outside snapshot that contributes to the
 // revision or the derived candidate. Names here are constants, never input.
-export function candidateGuard(a: Actor,row: CompositionRow) {
+export function candidateGuard(a: Actor,row: CompositionRow,historical?: HistoricalReplyRow) {
   const fields = ['snapshot','selection','entityId','archivedAt','sentAt','subject','isRead','starred',
     'deliveryStatus','deliveryTime','sender','senderName','recipient','toJson','cc','ccJson','replyJson',
     'objectKind','hasHtml','inlineSource','selectedBody','catchAll','evidence','replyAuthority','parent','inReplyTo','refs'] as const;
   return {
-    sql: ` AND EXISTS (SELECT 1 FROM (${projection(row)}) WHERE ${fields.map(k => k+' COLLATE BINARY IS ?').join(' AND ')})`,
-    values: [...bindings(a,row),...fields.map(k => row[k] ?? null)]
+    sql: ` AND EXISTS (SELECT 1 FROM (${projection(row)}) WHERE ${fields.map(k => k+' COLLATE BINARY IS ?').join(' AND ')})`
+      + (historical ? ` AND EXISTS (SELECT 1 FROM (${historicalReply}) WHERE snapshot COLLATE BINARY=?)` : ''),
+    values: [...bindings(a,row),...fields.map(k => row[k] ?? null),...(historical ? [...historicalBindings(a,row),historical.snapshot] : [])]
   };
 }
 

@@ -984,6 +984,15 @@ describe('draft composition v1', () => {
     })).toBe('80240150208c89b3e7b26868cbedee7409c99c54fb3adbe00495a13bdac72f95');
   });
 
+  test('historical single Reply has separate 26-frame digest domain and independently computed UTF-8 vector', () => {
+    expect(candidateDigest({ ownerUserId:'u',target:{ entityKind:'inbound',id:'email:m',folder:'inbox',
+      addressId:'a',domainId:'d' },revision:'0'.repeat(64),mode:'reply',includeText:true,historicalProof:'ab'.repeat(32) },{
+      from:{ addressId:'a',domainId:'d',name:'阿/达',email:'a@example.test',canSend:true,canReceive:true },
+      to:[addr('t@example.test','🙂')],cc:[],subject:'Re: e\u0301',body:'\n\n> A/B\r\n> 中文',
+      inReplyTo:null,references:null
+    })).toBe('e2e6b2aeba0f39743492639d4d3a0b95659e54df44b049a8001c622fcbe47268');
+  });
+
   test('exercises selection, availability, preview, confirmation and receipt through real handlers with isolated storage', async () => {
     const state = await creation(), { database,env,session,counts } = state;
     const token = 'synthetic-route-token';

@@ -12,8 +12,12 @@ import { parseAddress, type WorkspaceContext } from './workspace/shared';
 import { toInboundMessageId } from '$lib/domain/mail';
 import { getTelegramSenderStatus, mutateTelegramMail } from './telegram/mail-actions';
 import { FLAREMAIL_SCHEMA_VERSION } from './db/schema-version';
-import { selectComposition,replyAvailability,previewComposition } from './workspace/composition';
+import { selectComposition,replyAvailability,previewComposition,historicalReplyAvailability } from './workspace/composition';
 import { candidateDigest } from './workspace/draft-candidate';
+import { POST as historicalAvailabilityRoute } from '../../routes/api/workspace/composition/v1/reply/historical/availability/+server';
+import { POST as historicalPreviewRoute } from '../../routes/api/workspace/composition/v1/reply/historical/preview/+server';
+import { POST as historicalCreateRoute } from '../../routes/api/workspace/composition/v1/create/from-source/+server';
+import { hashSessionToken } from './auth/token';
 import { createFromSource } from './workspace/draft-create';
 import { readInboundHeaders } from './inbound/headers';
 import { REPLY_AUTHORITY_KIND } from './inbound/reply-authority';
@@ -1012,6 +1016,210 @@ describe('inbound email persistence', () => {
       expect(database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({n:0});
       database.close();
     }
+  });
+
+  async function historicalFixture(headers: string[],parent=true) {
+    const {database,DB,env,BUCKET}=environment();
+    database.query("UPDATE mail_addresses SET send_enabled=1 WHERE id='address-1'").run();
+    database.query("INSERT INTO workspace_schema_metadata VALUES('flaremail',43,'now')").run();
+    const raw=new TextEncoder().encode([...headers,'To: owner@example.test, observer@example.com','Cc: copy@example.com',
+      ...(parent?['Message-ID: <historical@example.com>','References: <root@example.com>']:[]),
+      'Subject: Synthetic historical source','Content-Type: text/plain; charset=utf-8','','Synthetic body with private content',''].join('\r\n'));
+    const incoming=message(raw);
+    await handleInboundEmail(incoming.value,env);
+    expect(incoming.rejected()).toBe('');
+    const source=database.query('SELECT id,raw_key,headers_json FROM email_messages').get() as {id:string;raw_key:string;headers_json:string};
+    // Simulate a pre-#105 ingest row, retaining exactly the original technical
+    // projection; raw R2 object and completed claim are from real ingestion.
+    database.query('UPDATE email_messages SET headers_json=?').run(JSON.stringify(JSON.parse(source.headers_json)
+      .filter((h:{kind?:string})=>h.kind!==REPLY_AUTHORITY_KIND)));
+    database.query("UPDATE workspace_schema_metadata SET schema_version=49 WHERE schema_name='flaremail'").run();
+    const token='synthetic-historical-route-token',tokenHash=await hashSessionToken(token);
+    database.query("INSERT INTO workspace_sessions(id,user_id,token_hash,expires_at) VALUES('session-1','user-1',?,'2999-01-01T00:00:00Z')").run(tokenHash);
+    const a={id:'session-1',userId:'user-1',tokenHash};
+    const session={id:a.id,userId:a.userId,profile:{name:'Owner',role:'Owner',email:'profile@example.test',company:'',location:'',
+      timezone:'UTC',forwardingEnabled:false,signature:''},incomingSequence:0,createdAt:'',updatedAt:'',storage:'d1'} as const;
+    const target={entityKind:'inbound',id:'email:'+source.id,folder:'inbox',addressId:'address-1',domainId:'domain-1'} as const;
+    const bytes=(input:unknown)=>new TextEncoder().encode(JSON.stringify(input));
+    const selection=()=>selectComposition(env,a,bytes({ownerUserId:a.userId,target}));
+    const base=async()=>({ownerUserId:a.userId,target,revision:(await selection()).revision});
+    const data=async()=>({...await base(),mode:'reply' as const,includeText:false,attachments:[]});
+    const key=source.raw_key, original=BUCKET.objects.get(key)!,sum=BUCKET.checksums.get(key)!;
+    const metadata={key,version:'synthetic-version-1',size:original.byteLength,
+      checksums:{sha256:Uint8Array.from(sum.match(/../gu)!.map(v=>parseInt(v,16))).buffer},
+      httpMetadata:{contentType:'message/rfc822'},customMetadata:BUCKET.metadata.get(key)};
+    let getCount=0,headCount=0,streamed=0;
+    const stored={bytes:original,metadata,head:()=>metadata as unknown};
+    const bucket={
+      get:async (requested:string,...options:unknown[])=>{
+        getCount++;
+        expect(requested).toBe(key);expect(options).toEqual([]);
+        let offset=0;
+        return {...stored.metadata,body:new ReadableStream<Uint8Array>({pull(c) {
+          if(offset>=stored.bytes.byteLength){c.close();return;}
+          const chunk=stored.bytes.slice(offset,offset+7);offset+=chunk.byteLength;streamed+=chunk.byteLength;c.enqueue(chunk);
+        }}),arrayBuffer:()=>{throw Error('Must stream, never assemble body');}};
+      },
+      head:async (requested:string)=>{headCount++;expect(requested).toBe(key);return stored.head();},
+      put:()=>{throw Error('Unexpected draft R2 write');},delete:()=>{throw Error('Unexpected R2 deletion');}
+    };
+    const isolated={...env,BUCKET:bucket} as unknown as typeof env;
+    const event=(path:string,body:unknown,auth=true)=>{
+      const url=new URL('https://mail.example.test/api/workspace/composition/v1/'+path);
+      return {url,request:new Request(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),
+        params:{},platform:{env:isolated},locals:auth?{workspaceSession:session,workspaceSessionToken:token}:{}} as never;
+    };
+    const counts=()=>({gets:getCount,heads:headCount,streamed});
+    const writes=()=>database.query('SELECT total_changes() n').get();
+    const originalRow=()=>database.query('SELECT * FROM email_messages').get();
+    const claim=()=>database.query('SELECT * FROM workspace_inbound_ingest_claims').get();
+    const draftCount=()=>database.query('SELECT count(*) n FROM workspace_drafts').get();
+    const preview=async(input?: Awaited<ReturnType<typeof data>>)=>previewComposition(isolated,a,bytes(input??await data()),true);
+    const command=async()=>{const input=await data(),result=await preview(input);
+      if(!result.historicalProof)throw Error('missing proof');
+      const reviewed={...input,historicalProof:result.historicalProof};
+      return {...reviewed,operationId:Math.floor(Date.now()/1000)+'.'+crypto.randomUUID(),candidateDigest:candidateDigest(reviewed,result.draft)};
+    };
+    return {database,DB,a,isolated,base,data,bytes,event,counts,writes,originalRow,claim,draftCount,preview,command,stored,raw,key};
+  }
+
+  test('historical Reply actual ingest, eligibility, explicit preview and save routes pin full verified stream or no-ID content hash',async()=>{
+    for(const parent of [true,false]) {
+      const f=await historicalFixture(['From: "Family, First: Lead" <from@example.com>',
+        'Reply-To: "Support: West" <reply@example.com>'],parent);
+      const base=await f.base(),params=await f.data(),old=f.originalRow(),oldClaim=f.claim(),before=f.writes();
+      await expect(replyAvailability(f.isolated,f.a,f.bytes(base))).rejects.toMatchObject({status:409});
+      await expect(previewComposition(f.isolated,f.a,f.bytes(params))).rejects.toMatchObject({status:409});
+      expect((await historicalAvailabilityRoute(f.event('reply/historical/availability',base,false))).status).toBe(401);
+      const eligibility=await historicalAvailabilityRoute(f.event('reply/historical/availability',base));
+      expect(eligibility.status).toBe(200);
+      expect((await eligibility.json() as {data:unknown}).data).toEqual({version:1,...base,mode:'reply',verificationRequired:true});
+      expect(f.counts()).toEqual({gets:0,heads:0,streamed:0});expect(f.writes()).toEqual(before);
+      const preview=await historicalPreviewRoute(f.event('reply/historical/preview',params));
+      expect(preview.status).toBe(200);
+      const {draft,historicalProof}=(await preview.json() as {data:Awaited<ReturnType<typeof f.preview>>}).data;
+      expect(historicalProof).toMatch(/^[a-f0-9]{64}$/u);expect(draft.to).toEqual([{name:'Support: West',email:'reply@example.com'}]);
+      expect(draft.cc).toEqual([]);expect(draft.attachments).toEqual([]);expect(draft.body).toBe('');
+      expect(draft.inReplyTo).toBe(parent?'<historical@example.com>':null);
+      expect(JSON.stringify({draft,historicalProof})).not.toMatch(/Synthetic body|synthetic-version-1|observer@example|copy@example|raw_key|checksum|claim_token/);
+      expect(f.counts().streamed).toBe(f.raw.byteLength);expect(f.writes()).toEqual(before);
+      const command=await f.command();
+      expect(command.historicalProof).toBe(historicalProof!);
+      const res=await historicalCreateRoute(f.event('create/from-source',command));
+      expect(res.status).toBe(200);
+      const after=f.counts();
+      const duplicate=await historicalCreateRoute(f.event('create/from-source',command));
+      expect(duplicate.status).toBe(200);expect(f.counts()).toEqual(after);
+      expect(after.gets).toBe(3);expect(after.streamed).toBe(f.raw.byteLength*3);
+      expect(f.draftCount()).toEqual({n:1});
+      expect(f.database.query('SELECT to_json,cc_json,bcc_json FROM workspace_drafts').get()).toEqual({
+        to_json:'[{"name":"Support: West","email":"reply@example.com"}]',cc_json:'[]',bcc_json:'[]'});
+      expect(f.originalRow()).toEqual(old);expect(f.claim()).toEqual(oldClaim);
+      expect(f.database.query('SELECT count(*) n FROM workspace_email_states').get()).toEqual({n:0});
+      expect(f.database.query("SELECT count(*) n FROM workspace_messages WHERE folder='sent'").get()).toEqual({n:0});
+      f.database.close();
+    }
+  });
+
+  test('historical Reply permits explicit verified inline text quote without deriving recipients from source body',async()=>{
+    const f=await historicalFixture(['From: "Family, First" <sender@example.com>']);
+    const input={...await f.data(),includeText:true};
+    const result=await f.preview(input);
+    expect(result.draft.to).toEqual([{name:'Family, First',email:'sender@example.com'}]);
+    expect(result.draft.body).toBe('\n\n> Synthetic body with private content');
+    expect(result.draft.cc).toEqual([]);
+    expect(result.historicalProof).toMatch(/^[a-f0-9]{64}$/u);
+    const reviewed={...input,historicalProof:result.historicalProof!};
+    const command={...reviewed,operationId:Math.floor(Date.now()/1000)+'.'+crypto.randomUUID(),candidateDigest:candidateDigest(reviewed,result.draft)};
+    const before=f.originalRow();
+    await expect(createFromSource(f.isolated,f.a,f.bytes(command))).resolves.toMatchObject({outcome:'committed'});
+    expect(f.database.query('SELECT body FROM workspace_drafts').get()).toEqual({body:result.draft.body});
+    expect(f.originalRow()).toEqual(before);
+    f.database.close();
+  });
+
+  test('historical eligibility rejects malformed markers, lost claims, foreign identity and stale selection without any R2 call',async()=>{
+    const mutations=[
+      "UPDATE email_messages SET headers_json='[{\"kind\":\"flaremail-reply-authority-v1\"}]'",
+      "UPDATE email_messages SET headers_json='[{\"kind\":\"unknown\"}]'",
+      "UPDATE email_messages SET headers_json='invalid'",
+      "UPDATE email_messages SET headers_json='[{\"name\":\"flaremail-reply-authority-v1\",\"value\":\"malformed\"}]'",
+      "UPDATE email_messages SET headers_json='[{\"name\":\"from\",\"name\":\"reply-to\",\"value\":\"a@example.com\"}]'",
+      "UPDATE workspace_inbound_ingest_claims SET status='processing'",
+      "DELETE FROM workspace_inbound_ingest_claims",
+      "UPDATE workspace_inbound_ingest_claims SET raw_key='inbound/2026-01-01/incorrect/message.eml'",
+      "UPDATE email_messages SET idempotency_key='mismatch'",
+      "UPDATE email_messages SET raw_size=26214401",
+      "UPDATE email_messages SET raw_key='raw/foreign'",
+      "UPDATE email_messages SET dedupe_key='rfc:unrelated@example.com:to:owner@example.test',idempotency_key='rfc:unrelated@example.com:to:owner@example.test'"
+    ];
+    for(const sql of mutations){
+      const f=await historicalFixture(['From: sender@example.com']);
+      f.database.exec(sql);const base=await f.base();
+      await expect(historicalReplyAvailability(f.isolated,f.a,f.bytes(base)),sql).rejects.toMatchObject({status:409});
+      expect(f.counts()).toEqual({gets:0,heads:0,streamed:0});expect(f.draftCount()).toEqual({n:0});f.database.close();
+    }
+    const f=await historicalFixture(['From: sender@example.com']);
+    const base=await f.base();
+    for(const bad of [{...base,ownerUserId:'foreign'},{...base,target:{...base.target,addressId:'foreign'}},{...base,revision:'0'.repeat(64)}]){
+      await expect(historicalReplyAvailability(f.isolated,f.a,f.bytes(bad))).rejects.toMatchObject({status:bad.ownerUserId==='foreign'?400:409});
+    }
+    for (const schema of [43,48]) {
+      f.database.query('UPDATE workspace_schema_metadata SET schema_version=?').run(schema);
+      expect((await historicalAvailabilityRoute(f.event('reply/historical/availability',base))).status).toBe(503);
+    }
+    expect(f.counts()).toEqual({gets:0,heads:0,streamed:0});f.database.close();
+  });
+
+  test('historical preview rejects ambiguous raw authority, unproven bytes and metadata, including a changed BODY with the same header',async()=>{
+    for(const headers of [['From: sender@example.com','Reply-To:'],['From: sender@example.com','Reply-To: reply@example.com','Reply-To:'],
+      ['From: Group: <sender@example.com>'],['From: owner+tag@example.test'],['From: sender@example.com','References: invalid']]){
+      const f=await historicalFixture(headers);
+      await expect(f.preview()).rejects.toMatchObject({status:409});
+      expect(f.draftCount()).toEqual({n:0});f.database.close();
+    }
+    const mutations:Array<(f:Awaited<ReturnType<typeof historicalFixture>>)=>void>=[
+      f=>{f.stored.metadata.httpMetadata.contentType='application/octet-stream';},
+      f=>{f.stored.metadata.customMetadata={messageId:'foreign'};},
+      f=>{f.stored.metadata.checksums.sha256=new ArrayBuffer(0);},
+      f=>{f.stored.metadata.key='raw/foreign';},
+      f=>{f.stored.metadata.size++;},
+      f=>{f.stored.bytes=f.stored.bytes.slice();f.stored.bytes[f.stored.bytes.length-5]^=1;},
+      f=>{f.stored.bytes=f.stored.bytes.slice(0,-1);},
+      f=>{f.stored.bytes=new Uint8Array([...f.stored.bytes,0]);},
+      f=>{f.stored.head=()=>({...f.stored.metadata,version:'changed'});},
+      f=>{f.stored.head=()=>({...f.stored.metadata,checksums:{sha256:new ArrayBuffer(32)}});}
+    ];
+    for(const mutate of mutations){
+      const f=await historicalFixture(['From: sender@example.com']);mutate(f);
+      await expect(f.preview()).rejects.toMatchObject({status:409});
+      expect(f.draftCount()).toEqual({n:0});f.database.close();
+    }
+  });
+
+  test('historical preview proof binds new digest, R2 version and final atomic claim snapshot; reads never repair source',async()=>{
+    const change=async(what:string,mutate:(f:Awaited<ReturnType<typeof historicalFixture>>)=>void,status=409)=>{
+      const f=await historicalFixture(['From: sender@example.com']);
+      const command=await f.command();mutate(f);
+      await expect(createFromSource(f.isolated,f.a,f.bytes(command)),what).rejects.toMatchObject({status});
+      expect(f.draftCount()).toEqual({n:0});f.database.close();
+    };
+    await change('new R2 version',f=>{f.stored.metadata.version='new-version';});
+    await change('new claim',f=>{f.database.exec("UPDATE workspace_inbound_ingest_claims SET completed_at='different'");});
+    await change('new marker',f=>{f.database.exec("UPDATE email_messages SET headers_json='[{\"kind\":\"flaremail-reply-authority-v1\"}]'");});
+    await change('claim race during transaction',f=>{
+      const batch=f.DB.batch.bind(f.DB);
+      f.DB.batch=async statements=>{
+        f.database.exec("UPDATE workspace_inbound_ingest_claims SET completed_at='different'");
+        return batch(statements);
+      };
+    });
+    const f=await historicalFixture(['From: sender@example.com']);const command=await f.command();
+    for(const modified of [{...command,historicalProof:'0'.repeat(64)},{...command,candidateDigest:'0'.repeat(64)},
+      {...command,historicalProof:null},{...command,mode:'replyAll'},{...command,mode:'forward'}]){
+      await expect(createFromSource(f.isolated,f.a,f.bytes(modified))).rejects.toMatchObject({status:modified.historicalProof===null||modified.mode!=='reply'?400:409});
+    }
+    expect(f.draftCount()).toEqual({n:0});f.database.close();
   });
 
   test('cleans newly written R2 objects when D1 persistence fails', async () => {

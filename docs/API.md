@@ -1015,9 +1015,9 @@ checks the complete first RFC822 CRLF-delimited top-level header block within
 32 KiB, refusing malformed fields, truncated or duplicate authority and
 thread headers, invalid encoding or unsupported mailbox syntax. The persisted
 technical-header projection is intentionally lossy; its absence of Reply-To
-is **not** proof. Historic messages without the marker are unavailable for
-single Reply (no raw fetch, backfill or legacy fallback); Reply All and Forward
-remain separate existing workflows.
+is **not** proof. Historic messages without the marker are not admitted by this **ordinary**
+availability check. The explicit, separate historical verification flow below
+can qualify some such messages; Reply All and Forward remain separate workflows.
 
 The proof requires one valid visible From plus at most one explicit Reply-To,
 each exactly one mailbox. If Reply-To exists, it must match canonical stored
@@ -1042,6 +1042,68 @@ availability check, preview and saved draft. No Sent or archived sources;
 invalid input is 400, an unsafe or changed source is 409, unavailable schema
 or create storage is 503. The existing schema 43 and legacy client contracts
 are unchanged. No schema migration is required. No send or automatic read.
+
+#### Verify an existing historical Inbox message (explicit user action)
+
+A normal availability 409 remains the generic `COMPOSITION_CONFLICT`, never
+permission or evidence that historical verification is possible. An opt-in
+client may check `POST /api/workspace/composition/v1/reply/historical/availability`
+with the exact same `{ownerUserId,target,revision}`. On success `data` is
+exactly `{version:1,ownerUserId,target,revision,mode:"reply",verificationRequired:true}`.
+This is only D1 eligibility for a *verification attempt*. No R2 request, mark
+read, body return, source write, backfill, background scan or sending occurs.
+Require exact current owner, session, typed unarchived managed Inbox target
+and revision. Only a genuinely absent marker in known legacy technical-header
+records, unique canonical original path, matching completed ingest claim,
+current recipient and canonical dedupe namespace, and bounded original size
+can qualify. A malformed or unknown marker, stale target, missing claim or
+unavailable capability is not eligible (409/503); old backend route 404 is
+unavailable.
+
+Only after the user chooses Reply, call
+`POST /api/workspace/composition/v1/reply/historical/preview` with the ordinary
+preview request and literal `mode:"reply"`, explicit `includeText` and
+`attachments:[]`. Both endpoints require an authenticated same-origin JSON
+request at most 8192 bytes, no BOM, query or receipt headers. Verification
+requires original R2 key, size (1 byte to 25 MiB),
+`message/rfc822`, matching messageId, nonempty object version, native SHA-256,
+a full size-bounded streamed SHA-256 equal to the native checksum and, for
+hash-based ingest keys, the content digest in the D1 dedupe key. Only the
+first bounded complete 32 KiB top-level header block is retained; body and
+attachment MIME are not decoded in historical proof processing. The explicit
+quote option may separately read the ordinary verified canonical text body.
+The same strict authority scanner as the new ingest path and header-only MIME
+decode must agree with existing stored From, Reply-To and complete thread.
+No SMTP or lossy header fallback, no raw export and no proof backfill.
+Verification repeats current D1 and R2 metadata checks, and rejects any
+invalid or ambiguous evidence. A successful preview has the ordinary local
+candidate shape plus root `data.historicalProof`, exactly 64 lowercase hex
+characters, an opaque binding to current source revision, completed claim
+snapshot, verified R2 version/checksum and authority. It remains stable with
+the same session and evidence, cannot authorize other modes or other sources,
+and contains no raw key, original header bytes, claim token or raw body.
+
+Save via the existing `/create/from-source` request with the exact additional
+root field `historicalProof`. Historical candidate digest uses the same
+length-prefixed nullable UTF-8 frames as ordinary Reply with first frame
+`flaremail-candidate-historical-v1` and an additional final frame containing
+`historicalProof` (26 frames for the one-recipient test vector). For the
+ordinary direct-reply test case below with proof `"ab"` repeated 32 times,
+the historical digest is
+`e2e6b2aeba0f39743492639d4d3a0b95659e54df44b049a8001c622fcbe47268`.
+Ordinary Reply, Reply All and Forward digests and exact wire shapes do not
+change. Save re-streams and verifies the original independently, checks the
+same opaque proof and candidate digest, compares the exact source and ingest
+claim inside both guarded writes, and rechecks object version/checksum before
+commit. R2 is not a transactional D1 resource; the server checks the immutable
+original object version immediately before the atomic DB write, not an R2 lock.
+A lost response uses the existing exact operation receipt only. The old
+message and stored metadata are unchanged. If historical verification cannot
+prove the source, offer manual new compose instead; never infer a recipient
+from transport or Reply All. This source-only capability requires the existing
+composition schemas 49–52 and needs no new migration or live provider.
+The uniqueness check uses the existing schema (no new raw-key index); actual
+large-inbox D1 cost and latency remain to be measured before deployment.
 
 ### Build an unsaved reply-all or forward
 

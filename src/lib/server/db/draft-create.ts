@@ -1,12 +1,12 @@
 import type { PreparedBodyObject } from '$lib/server/body';
-import { activateCompositionBody, candidateGuard, type CompositionRow, type Edit } from './composition';
+import { activateCompositionBody, candidateGuard, type CompositionRow, type Edit, type HistoricalReplyRow } from './composition';
 import { assertOneDraftChange } from './drafts';
 import { actor, auth, type Actor } from './organization';
 
 export type Sender = { addressId: string; domainId: string; email: string; name: string; snapshot: string };
-export type Original = { row: CompositionRow; inReplyTo: string | null; references: string | null };
+export type Original = { row: CompositionRow; inReplyTo: string | null; references: string | null; historical?: HistoricalReplyRow };
 function guard(a: Actor,source?: Original) {
-  return source ? candidateGuard(a,source.row) : { sql: '',values: [] };
+  return source ? candidateGuard(a,source.row,source.historical) : { sql: '',values: [] };
 }
 type Draft = { id: string; subject: string; body: string; toEmail: string; cc: string;
   toJson: string; ccJson: string; bccJson: string };

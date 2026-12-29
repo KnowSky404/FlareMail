@@ -19,6 +19,7 @@ import { plainText } from './collection-detail';
 import { changedFields, composeLocal, conflict, decode, digest, editable, exact, identifier, identities, invalid, sourceMode, verifyThread } from './composition-fields';
 import { nextDraftTime } from './draft-version';
 import { cleanupKeyHasEntityScope } from './r2-cleanup';
+import { historicalEligibility,verifyHistoricalReply } from './historical-reply';
 
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const idPattern = /^[a-zA-Z0-9:._-]{1,256}$/u;
@@ -40,11 +41,11 @@ export async function compositionScope(event: RequestEvent) {
   return { env, a: { ...workspace,tokenHash: await hashSessionToken(token) } };
 }
 
-export function parseComposition(a: Actor, bytes: Uint8Array, fields: string[]) {
+export function parseComposition(a: Actor, bytes: Uint8Array, fields: string[],optional: string[] = []) {
   let input;
   try { input = decode(new TextDecoder('utf-8',{ fatal: true }).decode(bytes)); }
   catch { invalid(); }
-  if (!exact(input,['ownerUserId','target',...fields]) || input.ownerUserId !== a.userId ||
+  if (!exact(input,['ownerUserId','target',...fields,...optional.filter(k=>input && Object.hasOwn(input,k))]) || input.ownerUserId !== a.userId ||
     !exact(input.target,['entityKind','id','folder','addressId','domainId'])) invalid();
   const t = input.target as CollectionTarget;
   if (typeof t.id !== 'string' || !idPattern.test(t.id) || !identifier(t.addressId) || !identifier(t.domainId)
@@ -155,12 +156,28 @@ export async function replyAvailability(env: CloudflareEnv,a: Actor,bytes: Uint8
   return { version: 1,ownerUserId: a.userId,target: t,revision,mode: 'reply' as const,available: true };
 }
 
-export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
+// Eligibility is only permission to attempt verification on a user action.
+export async function historicalReplyAvailability(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
+  if (bytes[0]===0xef && bytes[1]===0xbb && bytes[2]===0xbf) invalid();
+  const { input,t } = parseComposition(a,bytes,['revision']);
+  const { revision }=input;
+  if (t.entityKind!=='inbound' || t.folder!=='inbox' || !digest(revision)) invalid();
+  await requireReplyStorage(env);
+  const source=await loadComposition(env,a,t);
+  if (source.revision!==revision) conflict();
+  const observed=await historicalEligibility(env,a,source.row);
+  await source.recheck();
+  if ((await historicalEligibility(env,a,source.row)).snapshot!==observed.snapshot) conflict();
+  await requireReplyStorage(env);
+  return {version:1,ownerUserId:a.userId,target:t,revision,mode:'reply' as const,verificationRequired:true};
+}
+
+export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint8Array,historical = false) {
   const { input,t } = parseComposition(a,bytes,['revision','mode','includeText','attachments']);
   const { revision,mode,includeText,attachments } = input;
   if (t.entityKind === 'draft' || !digest(revision) || !sourceMode(mode) || (mode === 'reply' && (t.entityKind !== 'inbound' || t.folder !== 'inbox'))
     || typeof includeText !== 'boolean' || !Array.isArray(attachments) || attachments.length>3
-    || (mode !== 'forward' && attachments.length) || (mode === 'forward' && !includeText && !attachments.length)) invalid();
+    || (historical && mode!=='reply') || (mode !== 'forward' && attachments.length) || (mode === 'forward' && !includeText && !attachments.length)) invalid();
   if (mode === 'reply') {
     if (bytes[0]===0xef && bytes[1]===0xbb && bytes[2]===0xbf) invalid();
     await requireReplyStorage(env);
@@ -171,8 +188,9 @@ export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint
     if (source.row.archivedAt !== null) conflict();
     verifyThread(source.row);
   }
+  const verified = historical ? await verifyHistoricalReply(env,a,source.row,revision) : null;
   const quote = includeText ? await plainText(env,source.row) : null;
-  const draft = composeLocal(source.row,mode,quote);
+  const draft = composeLocal(verified?.verifiedRow ?? source.row,mode,quote);
   const chosen = [];
   const seen = new Set<string>();
   for (const pin of attachments) {
@@ -193,10 +211,11 @@ export async function previewComposition(env: CloudflareEnv,a: Actor,bytes: Uint
     if (metadata instanceof Response || metadata.exportRevision !== pin.exportRevision || metadata.sha256 !== f.sha256) conflict();
     chosen.push({ ...fileInfo(f),exportRevision: pin.exportRevision,inboxRevision: pin.inboxRevision });
   }
+  await verified?.checkVersion();
   await source.recheck();
   if (mode === 'reply') await requireReplyStorage(env);
   return { version: 1,ownerUserId: a.userId,target: t,revision,mode,includeText,localOnly: true,
-    draft: { ...draft,attachments: chosen } };
+    draft: { ...draft,attachments: chosen },...(verified ? {historicalProof:verified.proof} : {}) };
 }
 
 export function expiry(operation: string) {
