@@ -11,7 +11,7 @@ type Confirmation = {
   id: string; updatedAt: string|null; bodyRevision: string|null; attachmentRevision: number|null; expiresAt: number;
 };
 const clock = "CAST(strftime('%s','now') AS INTEGER)";
-const enabled = "EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (50,51,52))";
+const enabled = "EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (50,51,52,53))";
 
 export function hasFileStorage(db: D1Database) {
   return db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_draft_file_operations'

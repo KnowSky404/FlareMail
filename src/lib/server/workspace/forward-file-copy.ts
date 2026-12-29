@@ -1,3 +1,4 @@
+import { requireUnreservedDraft } from './draft-reservation';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { RequestEvent } from '@sveltejs/kit';
@@ -166,6 +167,7 @@ export async function copyDraftFile(env:CloudflareEnv,a:Actor,bytes:Uint8Array) 
   if (prior) return prior;
   let reservedHere=false;
   try {
+    await requireUnreservedDraft(env.DB,a.userId,t.id);
     const destination=await loadComposition(env,a,t);
     const {row,files,recheckObjects}=destination;
     if (destination.revision!==revision || row.updatedAt!==expectedUpdatedAt || row.bodyId!==bodyRevision

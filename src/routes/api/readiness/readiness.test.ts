@@ -164,6 +164,17 @@ describe('/api/readiness', () => {
     }
   });
 
+  test('schema 53 readiness requires the complete real ledger/observation storage without enabling fake send',async()=>{
+    for(const missing of ['DROP TRIGGER real_send_result_project','DROP TABLE workspace_real_send_results',
+      'DROP TRIGGER real_send_reserved_file_update','DROP TRIGGER filing_inbound_delete','DELETE FROM workspace_send_clock']){
+      using database=new Database(':memory:');
+      applyMigrations(database,'0053_real_send_intents.sql');
+      expect((await health(database)).status).toBe(200);
+      database.exec(missing);
+      expect((await health(database)).status).toBe(503);
+    }
+  });
+
   test('requires durable send claims and identity generation on 51', async () => {
     for (const part of ['TABLE workspace_confirmed_sends','TABLE workspace_send_clock','TRIGGER confirmed_addresses_update']) {
       using database = new Database(':memory:');

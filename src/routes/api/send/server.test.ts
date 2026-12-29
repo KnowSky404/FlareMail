@@ -1,7 +1,6 @@
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
-import { FLAREMAIL_SCHEMA_VERSION } from '$lib/server/db/schema-version';
 import type { WorkspaceSession } from '$lib/server/workspace/shared';
 import { POST } from './+server';
 
@@ -33,7 +32,7 @@ function setup() {
   const database = new Database(':memory:');
   database.exec(readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8'));
   database.query(`INSERT INTO workspace_schema_metadata (schema_name, schema_version, updated_at)
-    VALUES ('flaremail', ?, '2026-08-19T00:00:00.000Z')`).run(FLAREMAIL_SCHEMA_VERSION);
+    VALUES ('flaremail', ?, '2026-08-19T00:00:00.000Z')`).run(52);
   database.query(`INSERT INTO workspace_users
     (id, login_email, name, role, email, company, location, timezone, forwarding_enabled, signature, incoming_sequence)
     VALUES ('user-1', 'owner@example.test', 'Owner', 'Owner', 'owner@example.test', '', '', 'UTC', 0, '', 0)`).run();

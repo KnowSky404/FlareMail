@@ -1,5 +1,5 @@
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync,readdirSync } from 'node:fs';
 import { describe, expect, spyOn, test } from 'bun:test';
 import { createInboundDedupeKey, handleInboundEmail } from './email';
 import { readPreInboundBindings } from './inbound/pre-inbound';
@@ -161,9 +161,13 @@ const message = (bytes = fixtureBytes(), to = 'owner@example.test', declaredSize
   return { value, rejected: () => rejected };
 };
 
-const environment = (failBatch = false) => {
+const environment = (failBatch = false, actualSchema?:43|53) => {
   const database = new Database(':memory:');
-  database.exec(readFileSync(new URL('../../../schema.sql', import.meta.url), 'utf8'));
+  if(actualSchema){
+    const dir=new URL('../../../migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>/^\d{4}_.*\.sql$/u.test(f)&&Number(f.slice(0,4))<=actualSchema).sort())
+      database.exec(readFileSync(new URL(file,dir),'utf8'));
+  }else database.exec(readFileSync(new URL('../../../schema.sql', import.meta.url), 'utf8'));
   database.query(`
     INSERT INTO workspace_users (
       id, login_email, name, role, email, company, location, timezone,
@@ -297,6 +301,29 @@ describe('single Worker PRE inbound', () => {
     expect(raw.map(([, bytes]) => bytes)).toEqual([fixtureBytes()]);
     expect(preview.database.query('SELECT id FROM workspace_telegram_deliveries').all()).toEqual([]);
     expect(preview.database.query('SELECT message_id FROM mail_ai_jobs').all()).toEqual([]);
+  });
+
+  test.each([43,53] as const)('new inbound writer retains shared PRE routing on actual migrated schema %i without production writes',async(schema)=>{
+    const production=notificationEnvironment(),preview=environment(false,schema);
+    addManagedAddress(preview.database,'address-pre','pre@example.test');
+    const env={...production.env,PRE_INBOUND_SETTINGS:{recipient:'pre@example.test',enabled:true},
+      PRE_INBOUND_DB:preview.env.DB,PRE_INBOUND_BUCKET:preview.env.BUCKET};
+    const {requests}=await captureResend(async()=>{
+      for(let i=0;i<2;i++){
+        const inbound=message(fixtureBytes(),'pre@example.test');
+        await handleInboundEmail(inbound.value,env);
+        expect(inbound.rejected()).toBe('');
+      }
+    });
+    expect(requests).toHaveLength(0);
+    expect(production.DB.batches).toHaveLength(0);expect(production.BUCKET.objects.size).toBe(0);
+    expect(preview.database.query('SELECT "to",mail_address_id FROM email_messages').all())
+      .toEqual([{to:'pre@example.test',mail_address_id:'address-pre'}]);
+    expect(preview.database.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:schema});
+    const raw=[...preview.BUCKET.objects.entries()].filter(([k])=>k.endsWith('/message.eml'));
+    expect(raw.map(([,bytes])=>bytes)).toEqual([fixtureBytes()]);
+    if(schema===53)expect(preview.database.query('SELECT count(*) n FROM workspace_real_send_intents').get()).toEqual({n:0});
+    else expect(preview.database.query("SELECT 1 FROM sqlite_master WHERE name='workspace_real_send_intents'").get()).toBeNull();
   });
 
   test('retains the local test marker while ignoring injected secret bindings', async () => {

@@ -1,3 +1,4 @@
+import { requireUnreservedDraft } from './draft-reservation';
 import { cleanupKeyHasEntityScope } from './r2-cleanup';
 import { sanitizeFilename } from '$lib/domain/mail';
 import { utf8ByteLength } from '$lib/domain/utf8';
@@ -254,6 +255,7 @@ export async function uploadDraftAttachment(
   const checksum = safeChecksum(input.sha256);
   const expectedRevision = safeRevision(input.attachmentRevision);
   const { draft } = await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision, input.version);
+  await requireUnreservedDraft(storage.DB,session.userId,input.draftId);
 
   const existing = await findOwnedDraftAttachment(storage.DB, session.userId, input.draftId, attachmentId);
   if (existing?.state === 'ready') {
@@ -377,6 +379,7 @@ export async function updateDraftAttachmentName(
   const attachmentId = safeAttachmentId(input.attachmentId);
   const filename = safeFilename(input.filename);
   const { draft } = await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision, input.version);
+  await requireUnreservedDraft(storage.DB,session.userId,input.draftId);
   const attachment = await findOwnedDraftAttachment(storage.DB, session.userId, input.draftId, attachmentId);
   if (!attachment || attachment.state !== 'ready') {
     throw new DraftAttachmentError('ATTACHMENT_NOT_FOUND', '找不到可重命名的附件。', 404);
@@ -396,6 +399,7 @@ export async function removeDraftAttachment(
   const expectedRevision = safeRevision(input.attachmentRevision);
   const attachmentId = safeAttachmentId(input.attachmentId);
   const { draft } = await ownedDraft(storage.DB, session.userId, input.draftId, expectedRevision, input.version);
+  await requireUnreservedDraft(storage.DB,session.userId,input.draftId);
   const attachment = await findOwnedDraftAttachment(storage.DB, session.userId, input.draftId, attachmentId);
   if (!attachment) {
     return commitAttachment(storage.DB, session.userId, draft, insertDraftAttachmentCancellation(storage.DB, {

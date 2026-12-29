@@ -158,7 +158,7 @@ describe('versioned D1 migrations', () => {
 
     const objects = (db: Database) => (db.query(`
       SELECT type, name FROM sqlite_master
-      WHERE type IN ('table', 'index')
+      WHERE type IN ('table', 'index', 'trigger')
         AND name NOT LIKE 'sqlite_%'
         AND name <> '_test_migrations'
       ORDER BY type, name
@@ -691,7 +691,8 @@ describe('versioned D1 migrations', () => {
       '0049_draft_create.sql',
       '0050_draft_file_operations.sql',
       '0051_confirmed_send.sql',
-      '0052_filing_generation.sql'
+      '0052_filing_generation.sql',
+      '0053_real_send_intents.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1207,7 +1208,7 @@ test('0052 preserves 51 claims and separately observes metadata ABA on both sour
     INSERT INTO email_messages(id,"from","to",subject,"timestamp",raw_key) VALUES('m','f','t','sub','now','key');
     INSERT INTO workspace_messages(id,user_id,folder,from_name,from_email,to_name,to_email,sent_at)
       VALUES('m','u','inbox','F','f','T','t','now')`);
-  applyMigrations(db);
+  db.exec(readFileSync(join(migrationsDirectory,'0052_filing_generation.sql'),'utf8'));
   expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({ schema_version: 52 });
   expect(tableCount(db,'workspace_confirmed_sends')).toBe(1);
   const generation = () => db.query('SELECT generation FROM workspace_filing_clock').get();
@@ -1220,14 +1221,44 @@ test('0052 preserves 51 claims and separately observes metadata ABA on both sour
   expect(generation()).toEqual({ generation: 4 });
 });
 
-test('staged 0053 is outside normal migrations, preserves the real 52 schema and permanently fences reservation/claim/handoff', () => {
-  const candidate=readFileSync(join(repositoryRoot,'docs/specs/schema-candidates/0053_real_send_intents.sql'),'utf8');
-  expect(migrationFiles).toHaveLength(52);
-  expect(FLAREMAIL_SCHEMA_VERSION).toBe(52);
-  expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
-  expect(isWorkspaceRuntimeSchemaVersion(53)).toBe(false);
+test('real append-only 43 to 53 preserves historical inbox ownership, stored draft bytes and old delivery facts',()=>{
   using db=createDatabase();
+  applyMigrationsThrough(db,'0043_mcp_integration.sql');
+  db.exec(`INSERT INTO workspace_users(id,name,role,email) VALUES('owner','Owner','Owner','owner@example.test');
+    INSERT INTO workspace_owner(singleton,user_id) VALUES(1,'owner');
+    INSERT INTO email_messages(id,owner_user_id,"from","to",subject,"timestamp",raw_key,text_body)
+      VALUES('in','owner','a@example.test','owner@example.test','inbound','created','raw/old','inbound body');
+    INSERT INTO workspace_drafts(id,user_id,subject,body,bcc_json) VALUES('draft','owner','draft','draft body','[opaque');
+    INSERT INTO workspace_messages(id,user_id,folder,from_name,from_email,to_name,to_email,subject,body,sent_at)
+      VALUES('sent','owner','sent','Owner','owner@example.test','Friend','friend@example.test','past','sent body','created');
+    INSERT INTO workspace_delivery_statuses(message_id,user_id,status,attempts,provider,provider_message_id,submitted_at)
+      VALUES('sent','owner','submitted',1,'resend','historical-provider-id','created')`);
+  const query=()=>{
+    return {inbound:db.query('SELECT id,owner_user_id,raw_key,text_body FROM email_messages').all(),
+      draft:db.query('SELECT id,user_id,subject,body,bcc_json FROM workspace_drafts').all(),
+      sent:db.query('SELECT id,user_id,subject,body FROM workspace_messages').all(),
+      delivery:db.query('SELECT message_id,user_id,status,attempts,provider,provider_message_id,submitted_at FROM workspace_delivery_statuses').all()};
+  };
+  const before=query();
+  expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
   applyMigrations(db);
+  expect(query()).toEqual(before);
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:53});
+  expect(tableCount(db,'workspace_real_send_intents')).toBe(0);
+  expect(tableCount(db,'workspace_real_send_results')).toBe(0);
+  expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('formal 0053 preserves the real 52 schema and permanently fences reservation/claim/handoff', () => {
+  const candidate=readFileSync(join(migrationsDirectory,'0053_real_send_intents.sql'),'utf8');
+  expect(migrationFiles).toHaveLength(53);
+  expect(FLAREMAIL_SCHEMA_VERSION).toBe(53);
+  expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
+  expect(isWorkspaceRuntimeSchemaVersion(52)).toBe(true);
+  expect(isWorkspaceRuntimeSchemaVersion(53)).toBe(true);
+  expect(isWorkspaceRuntimeSchemaVersion(54)).toBe(false);
+  using db=createDatabase();
+  applyMigrationsThrough(db,'0052_filing_generation.sql');
   db.exec(`INSERT INTO workspace_confirmed_sends VALUES('fake','old-draft','owner',printf('%064d',1),printf('%064d',2),'unknown','now',NULL);
     INSERT INTO workspace_drafts(id,user_id,bcc_json,body) VALUES('d','owner','[opaque','unchanged');
     INSERT INTO email_messages(id,"from","to",subject,"timestamp",raw_key) VALUES('m','f','t','sub','now','key')`);

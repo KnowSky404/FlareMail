@@ -26,7 +26,8 @@ export async function hasSendStorage(db: D1Database) {
 export function sendReceipt(db: D1Database,a: Actor,op: string) {
   return db.prepare(`${actor} SELECT operation_id AS operationId,draft_id AS id,request_sha256 AS requestSha256,
     preview_sha256 AS previewSha256,outcome,claimed_at AS claimedAt,completed_at AS completedAt
-    FROM workspace_confirmed_sends JOIN actor ON owner_user_id=actor.owner WHERE operation_id=?`)
+    FROM workspace_confirmed_sends JOIN actor ON owner_user_id=actor.owner WHERE operation_id=?
+      AND EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (51,52))`)
     .bind(...auth(a),op).first<Receipt>();
 }
 
@@ -144,6 +145,7 @@ export function canSubmit(db: D1Database,a: Actor,r: CompositionRow,pin: string,
 export function finishSend(db: D1Database,a: Actor,intent: SendIntent,outcome: Exclude<Receipt['outcome'],'unknown'>,
   time: string,steps: D1PreparedStatement[]) {
   return db.batch([db.prepare(`UPDATE workspace_confirmed_sends SET outcome=?,completed_at=?
-    WHERE operation_id=? AND owner_user_id=? AND request_sha256=? AND outcome='unknown'`)
+    WHERE operation_id=? AND owner_user_id=? AND request_sha256=? AND outcome='unknown'
+      AND EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (51,52))`)
     .bind(outcome,time,intent.operationId,a.userId,intent.requestSha256),assertOneDraftChange(db),...steps]);
 }

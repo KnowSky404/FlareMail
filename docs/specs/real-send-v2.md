@@ -1,14 +1,28 @@
 # Native real send v2 · S4B/C staged durable intent and outcome (source-only)
 
-This is not a release, executable migration, real send route or new deployment
-capability. The repository's production schema remains 52; schema 42/43 and
-all current runtime gates are unchanged. The SQL file
-[`schema-candidates/0053_real_send_intents.sql`](schema-candidates/0053_real_send_intents.sql)
-is intentionally **outside** the normal migrations directory and excluded from
-normal bootstrap. Tests alone explicitly apply it to isolated local schema-52
-fixtures. The release migration, all schema-53 compatibility gates, actual
-provider wiring, environment enablement, user-facing recovery, and real PRE
-acceptance require a separate reviewed integration.
+Schema 53 is now registered **in source** as the formal append-only
+[migration 0053](../../migrations/0053_real_send_intents.sql), with matching
+schema.sql table/trigger definitions and explicit runtime compatibility.
+This is not a deployment, enabled real send route, live migration,
+or evidence that any hosted database is at 53. Existing storage schemas
+42–52 remain supported (including the shared PRE schema43); only real
+storage at 53 is eligible for the dormant kernel. Fixture tests apply the
+actual migration from 52 and follow the full historical chain from 43.
+The actual hosted production/PRE inventory and physical native/Web
+acceptance remain separately gated.
+
+**Do not apply 0053 to any shared or production D1 yet.** Existing older
+deployed readers/writers reject 53, including production inbound routing
+into shared PRE. Before any migration update and independently verify all
+actual writers/readers (including inbound, old preview deployments and
+scheduled tasks), drain old in-flight requests, preserve a verified recovery
+point, isolate a synthetic PRE with the full 53 chain, and preserve existing
+Web write/send behavior by migrating it to reviewed V2 or another independently
+approved compatible path. Legacy direct send/retry is explicitly blocked on
+53 before rate/claim/provider access; simulation V1 remains 51–52 only.
+Neither normal readiness nor schema version alone enables any new dispatch.
+The separate real V2 API/config, signed provider event handling and
+user-driven recovery are not activated by this migration.
 
 ## Current kernel (internal, no HTTP route)
 
@@ -168,13 +182,13 @@ namespace. Tombstones and one-attempt guards are permanent even after Sent clean
 
 | Surface | Candidate treatment | Later activation requirement |
 |---|---|---|
-| Normal migration registry (`migrations/`), schema.sql, FLAREMAIL_SCHEMA_VERSION | Unchanged 52 | Move exactly the reviewed candidate into registry, update snapshot and latest-schema tests together |
-| Core capability/readiness (`db/schema-version.ts`, `db/capabilities.ts`, inbound writer routing) | Unchanged old 42/43–52; normal runtime refuses staged 53 | Coordinated runtime, production inbound writer/PRE binding compatibility; never migrate shared PRE first |
-| Typed scope (`db/organization.ts`, `db/composition.ts`, `workspace/composition.ts`, `db/confirmed-send.ts`) | Explicit dormant 53-only internal selector; normal queries remain the same | Audit every role/scope, permit 53 deliberately in normal paths, isolate fake from real |
-| Draft create/file/text (`db/draft-create.ts`, `db/draft-files.ts`, `workspace/draft-text.ts`) | Existing gates unchanged | Confirm reservation freezes edits, uploads, copy, labels, removal; UI recovery explicit |
-| Filing/labels/collection/trash (`db/organization.ts`, `workspace/organization.ts`, `workspace/collection-detail.ts`, `workspace/trash-restore.ts`, `db/inline.ts`) | Existing 52-only/legacy ranges unchanged | Preserve unknown claims and block inappropriate removal/retry; recheck all current schema gates |
-| Legacy send/delivery/retry/webhooks | No new route/config; staged live orchestrator and immutable atomic outcome; legacy receipt/status mutation blocked | Wire mutually exclusive V2 policy, expose scoped receipt, separately allow verified exact-provider-ID event projections; unknown no replay, late/reconciled receipts |
-| Scripts (`mail-identity-backfill-core.ts` and schema-dependent deploy/migration/readiness scripts) | No version bump or remote changes | Audit every version constant, SQL allowlist, capability source, operational script and automated build trigger |
+| Normal migration registry (`migrations/`), schema.sql, FLAREMAIL_SCHEMA_VERSION | Formal 53 registered in source only; exact reviewed tables/triggers, snapshot excludes migration prerequisite | Apply only after coordinated release gates below; do not migrate shared PRE first |
+| Core capability/readiness (`db/schema-version.ts`, `db/capabilities.ts`, inbound writer routing) | 42–53 supported; 53 readiness requires all 52 prerequisites and real ledger/observation guards | Coordinated actual hosted writer/reader compatibility; existing deployed old writers do not accept 53 |
+| Typed scope (`db/organization.ts`, `db/composition.ts`, `workspace/composition.ts`, `db/confirmed-send.ts`) | Existing safe typed scopes include 53; real selector remains 53-only and fake send 51–52 only | Keep actual V2 config/read/dispatch boundaries separate |
+| Draft create/file/text (`db/draft-create.ts`, `db/draft-files.ts`, `workspace/draft-text.ts`) | 53 enabled for ordinary unreserved drafts; mutation precheck avoids staging on reserved drafts; transaction triggers remain authoritative | UI recovery explicit, no compensating delete or re-create |
+| Filing/labels/collection/trash (`db/organization.ts`, `workspace/organization.ts`, `workspace/collection-detail.ts`, `workspace/trash-restore.ts`, `db/inline.ts`) | Explicit safe selectors include 53; original proof scopes/unknown delivery freezes unchanged | Hosted performance, UI and privacy acceptance; preserve immutable receipt and no retry |
+| Legacy send/delivery/retry/webhooks | Legacy direct and retry fail closed on 53; old 42–52 preserved; real status/receipt writes protected | Web send parity is a hard rollout gate; wire mutually exclusive V2 policy and scoped receipt; separately allow verified exact-provider-ID event projections |
+| Scripts (`mail-identity-backfill-core.ts` and schema-dependent deploy/migration/readiness scripts) | Formal latest source version 53; S5A local fake HTTP harness explicitly pins migrations through 52 | Actual maintenance/deploy/backfill requires separately approved compatibility plan; no remote command |
 | Native iPhone/iPad | No new wire route, no TestFlight | Exact explicit user confirmation and current owner/draft scope; no legacy fallback; test unknown reservation/claim and manual verified recovery |
 
 Use `rg -n 'FLAREMAIL_SCHEMA_VERSION|schema_version.*52' src scripts` as
