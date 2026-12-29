@@ -275,6 +275,11 @@ function buildResendBody(input: OutboundMailInput) {
   return body;
 }
 
+/** Pure shared REST serialization. Does not authorize or perform submission. */
+export function serializeResendRequest(input: OutboundMailInput) {
+  return JSON.stringify(buildResendBody(input));
+}
+
 const looksLikePayloadMismatch = (message: string) =>
   /payload|idempotenc|same request|request body|parameters/i.test(message);
 
@@ -349,7 +354,7 @@ export class ResendOutboundGateway implements OutboundMailGateway {
     options.signal?.addEventListener('abort', forwardAbort, { once: true });
     if (options.signal?.aborted) controller.abort(options.signal.reason);
 
-    const requestBody = JSON.stringify(buildResendBody(input));
+    const requestBody = serializeResendRequest(input);
     if (utf8ByteLength(requestBody) > MAX_OUTBOUND_ATTACHMENT_JSON_BYTES) {
       throw new OutboundGatewayError('configuration', `Outbound attachment payload must be smaller than ${MAX_OUTBOUND_ATTACHMENT_JSON_BYTES} serialized bytes.`);
     }
