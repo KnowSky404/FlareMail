@@ -4,6 +4,7 @@ import { utf8ByteLength } from '$lib/domain/utf8';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import type { Actor } from '$lib/server/db/organization';
+import type { CreationLineage } from '$lib/server/db/draft-lineage';
 import { canonicalCoordinates, plainText } from './collection-detail';
 import { compositionHead, loadComposition, parseComposition } from './composition';
 import { composeLocal, conflict, digest, invalid, sourceMode, verifyThread, type SourceMode } from './composition-fields';
@@ -53,6 +54,11 @@ export function candidateCommand(a: Actor,bytes: Uint8Array) {
     const checkVersion = async () => { if (await version()!==before) conflict(); await verified?.checkVersion(); };
     await checkVersion();
     await recheck();
-    return { draft,source: { row,inReplyTo: draft.inReplyTo,references: draft.references,...(verified ? {historical:verified.historical} : {}) },checkVersion };
+    // Commit to the exact typed origin already reviewed above, never raw
+    // source coordinates, headers, recipients or body in the durable ledger.
+    const lineage:CreationLineage={kind:mode,sourceTargetSha256:createHash('sha256').update(JSON.stringify([
+      'flaremail-draft-lineage-source-v1',a.userId,t.entityKind,t.id,t.folder,t.addressId,t.domainId])).digest('hex'),
+      sourceRevisionSha256:revision,candidateSha256:approved};
+    return { draft,lineage,source: { row,inReplyTo: draft.inReplyTo,references: draft.references,...(verified ? {historical:verified.historical} : {}) },checkVersion };
   } };
 }

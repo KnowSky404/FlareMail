@@ -1,6 +1,6 @@
 # Native real send v2 · durable intent and outcome (source-only)
 
-Schemas 53–55 are registered **in source**. The formal append-only
+Schemas 53–56 are registered **in source**. The formal append-only
 [migration 0053](../../migrations/0053_real_send_intents.sql), [0054](../../migrations/0054_real_send_delivery_evidence.sql) and [0055](../../migrations/0055_real_delivery_expression_depth.sql) have matching
 schema.sql table/trigger definitions and explicit runtime compatibility.
 This is not a deployment, enabled real send runtime, live migration,
@@ -19,7 +19,7 @@ scheduled tasks), drain old in-flight requests, preserve a verified recovery
 point, isolate a synthetic PRE with the full 55 chain, and preserve existing
 Web write/send behavior by migrating it to reviewed V2 or another independently
 approved compatible path. Legacy direct send/retry is explicitly blocked on
-53–55 before rate/claim/provider access; simulation V1 remains 51–52 only.
+53–56 before rate/claim/provider access; simulation V1 remains 51–52 only.
 Neither normal readiness nor schema version alone enables any new dispatch.
 The [default-closed real V2 API/config source](real-send-v2-http.md) is
 separate from formal schema compatibility; signed provider event handling,
@@ -181,16 +181,16 @@ including after the dedicated provider flag or key is removed. Existing legacy/f
 or keys; ordinary retry already blocks the entire `flaremail:confirmed:`
 namespace. Tombstones and one-attempt guards are permanent even after Sent cleanup.
 
-## Release gating matrix (must be completed before active schema 55)
+## Release gating matrix (must be completed before active real-v2 deployment)
 
 | Surface | Candidate treatment | Later activation requirement |
 |---|---|---|
-| Normal migration registry (`migrations/`), schema.sql, FLAREMAIL_SCHEMA_VERSION | Formal 53–55 registered in source only; exact reviewed tables/triggers, snapshot excludes migration prerequisite | Apply only after coordinated release gates below; do not migrate shared PRE first |
-| Core capability/readiness (`db/schema-version.ts`, `db/capabilities.ts`, inbound writer routing) | 42–55 supported; 53 readiness requires all 52 prerequisites and real ledger/observation guards; 54/55 also require delivery evidence storage; new submission is 55 only | Coordinated actual hosted writer/reader compatibility; existing deployed old writers do not accept 53 |
-| Typed scope (`db/organization.ts`, `db/composition.ts`, `workspace/composition.ts`, `db/confirmed-send.ts`) | Existing safe typed scopes include 53–55; real lookup supports all three and new claims require complete 55; fake send 51–52 only | Keep actual V2 config/read/dispatch boundaries separate |
-| Draft create/file/text (`db/draft-create.ts`, `db/draft-files.ts`, `workspace/draft-text.ts`) | 53–55 enabled for ordinary unreserved drafts; mutation precheck avoids staging on reserved drafts; transaction triggers remain authoritative | UI recovery explicit, no compensating delete or re-create |
-| Filing/labels/collection/trash (`db/organization.ts`, `workspace/organization.ts`, `workspace/collection-detail.ts`, `workspace/trash-restore.ts`, `db/inline.ts`) | Explicit safe selectors include 53–55; original proof scopes/unknown delivery freezes unchanged | Hosted performance, UI and privacy acceptance; preserve immutable receipt and no retry |
-| Legacy send/delivery/retry/webhooks | Legacy direct and retry fail closed on 53–55; old 42–52 preserved; real status/receipt writes protected | Web send parity is a hard rollout gate; V2 HTTP, scoped receipt and dedicated signed evidence source complete; real provider and Web parity still independently gated |
+| Normal migration registry (`migrations/`), schema.sql, FLAREMAIL_SCHEMA_VERSION | Formal 53–56 registered in source only; exact reviewed tables/triggers, snapshot excludes migration prerequisite | Apply only after coordinated release gates below; do not migrate shared PRE first |
+| Core capability/readiness (`db/schema-version.ts`, `db/capabilities.ts`, inbound writer routing) | 42–56 supported; 53 readiness requires all 52 prerequisites and real ledger/observation guards; 54–56 also require historical delivery evidence storage; 56 additionally requires typed lineage storage; new submission is 55 only | Coordinated actual hosted writer/reader compatibility; existing deployed old writers do not accept 53 |
+| Typed scope (`db/organization.ts`, `db/composition.ts`, `workspace/composition.ts`, `db/confirmed-send.ts`) | Existing safe typed scopes include 53–56; real receipt lookup supports all four and new claims require complete 55; fake send 51–52 only | Keep actual V2 config/read/dispatch boundaries separate |
+| Draft create/file/text (`db/draft-create.ts`, `db/draft-files.ts`, `workspace/draft-text.ts`) | 53–56 enabled for ordinary unreserved drafts; mutation precheck avoids staging on reserved drafts; transaction triggers remain authoritative | UI recovery explicit, no compensating delete or re-create |
+| Filing/labels/collection/trash (`db/organization.ts`, `workspace/organization.ts`, `workspace/collection-detail.ts`, `workspace/trash-restore.ts`, `db/inline.ts`) | Explicit safe selectors include 53–56; original proof scopes/unknown delivery freezes unchanged | Hosted performance, UI and privacy acceptance; preserve immutable receipt and no retry |
+| Legacy send/delivery/retry/webhooks | Legacy direct and retry fail closed on 53–56; old 42–52 preserved; real status/receipt writes protected | Web send parity is a hard rollout gate; V2 HTTP, scoped receipt and dedicated signed evidence source complete; real provider and Web parity still independently gated |
 | Scripts (`mail-identity-backfill-core.ts` and schema-dependent deploy/migration/readiness scripts) | Formal latest source version 55; S5A local fake HTTP harness explicitly pins migrations through 52 | Actual maintenance/deploy/backfill requires separately approved compatibility plan; no remote command |
 | Native iPhone/iPad | Exact real-v2 wire route defined, no TestFlight | Exact explicit user confirmation and current owner/draft scope; no legacy fallback; test unknown reservation/claim and manual verified recovery |
 
@@ -230,9 +230,9 @@ now supply this separate proof. Early/unmatched notifications create no
 evidence or send authority and receive a bounded provider-notification retry
 response. A committed write with a lost acknowledgement is recovered only
 by an immutable scoped read. Ordinary typed operations and historical
-submission receipt lookup support 53–55; current new claims, handoff and
+submission receipt lookup support 53–56; current new claims, handoff and
 dispatch require complete 55 storage and both dedicated configuration lanes.
-An already-authorized 53–55 handoff observation remains recordable after
+An already-authorized 53–56 handoff observation remains recordable after
 configuration disables new sends. Actual system readiness uses the separate
 55 lane only when explicitly configured, leaving old <=52 legacy checks
 unchanged. Signed event association is not provider-wide or aggregate
@@ -263,3 +263,5 @@ with no additional provider call, and one durable attempt per draft.
 This is local runtime evidence, not hosted migration, actual Resend,
 PRE, or real recipient delivery acceptance.
 
+
+Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.

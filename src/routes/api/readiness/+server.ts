@@ -1,4 +1,5 @@
 import { hasStagedRealSendStorage,hasRealSubmissionStorage } from '$lib/server/db/real-send';
+import { hasDraftLineageStorage } from '$lib/server/db/draft-lineage';
 import { hasHistoricalRealDeliveryStorage } from '$lib/server/db/real-send-delivery';
 import { hasSendStorage } from '$lib/server/db/confirmed-send';
 import { hasFileStorage } from '$lib/server/db/draft-files';
@@ -77,6 +78,7 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   if (version.schema_version >= 52 && !await hasFilingStorage(db)) return false;
   if (version.schema_version >= 53 && !await hasStagedRealSendStorage(db)) return false;
   if (version.schema_version >= 54 && !await hasHistoricalRealDeliveryStorage(db)) return false;
+  if (version.schema_version === 56 && !await hasDraftLineageStorage(db)) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 

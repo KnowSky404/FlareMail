@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { readFile, realpath, readdir } from 'node:fs/promises';
 
 const args=process.argv.slice(2);
-assert(args.length===0 || (args.length===1 && ['--schema53','--schema54','--schema55','--schema55-callback'].includes(args[0])),'Only local synthetic schema53, schema54, schema55 and schema55-callback modes are supported');
+assert(args.length===0 || (args.length===1 && ['--schema53','--schema54','--schema55','--schema56','--schema55-callback'].includes(args[0])),'Only local synthetic schema53, schema54, schema55, schema56 and schema55-callback modes are supported');
 const callbackOnly=args[0]==='--schema55-callback';
 const schema=callbackOnly?55:args.length?Number(args[0].slice(-2)):52;
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -209,16 +209,36 @@ try {
   const beforeObjects = await Promise.all([...before.map(r=>r.raw_key),...beforeFiles.map(f=>f.r2_key)].map(async k=>({key:k,version:(await bucket.head(k)).version,sha:sha(Buffer.from(await (await bucket.get(k)).arrayBuffer()))})));
   assert.equal(before.length,2); assert.equal(beforeFiles.length,2);
   stage('receive','2 real local email events, persisted raw MIME, attachment and completed ingest evidence');
-  const create = async (to = [{name:'Reader',email:'reader@external.test'}]) => {
-    const c={ownerUserId:owner,operationId:op(),from:sender,to,cc:[],bcc:[],subject:'Synthetic compose',body:'Initial text.'};
-    const bytes=encode(c);const r=(await data('/create',c)).operation;
-    assert.equal(r.requestSha256,sha(bytes)); assert.deepEqual(await lookup('/create',c.operationId,bytes),r);return target(r.id);
+  const v2='/api/workspace/composition/v2';
+  const classify=async(t,kind)=>{
+    if(schema!==56)return;
+    const s=await selection(t),input={ownerUserId:owner,target:t,revision:s.revision};
+    assert.deepEqual((await (await http(v2+'/draft-lineage',{method:'POST',body:encode(input)})).json()).data,
+      {version:1,action:'draft-lineage',...input,kind});
+    await http(v2+'/draft-lineage',{method:'POST',body:encode({...input,revision:'f'.repeat(64)}),status:409});
   };
-  const draft=await create();const d0=await selection(draft);
+  const durable=async(c,r,kind)=>{
+    if(schema!==56)return;
+    const headers=receiptHeaders(c.operationId,encode(c));
+    const read=async()=> (await (await http(v2+'/create/operation',{headers})).json()).data;
+    const expected={version:1,action:'draft-lineage-create',outcome:'committed',ownerUserId:owner,id:r.id,
+      operationId:c.operationId,requestSha256:sha(encode(c)),kind,draftAvailability:'active'};
+    assert.deepEqual(await read(),expected);
+    await http(v2+'/create/operation',{headers:{...headers,'X-Composition-Request-SHA256':'f'.repeat(64)},status:409});
+    await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',c.operationId);
+    assert.deepEqual(await read(),expected);
+  };
+  const create = async (to = [{name:'Reader',email:'reader@external.test'}],body='Initial text.') => {
+    const c={ownerUserId:owner,operationId:op(),from:sender,to,cc:[],bcc:[],subject:'Synthetic compose',body};
+    const bytes=encode(c);const r=(await data('/create',c)).operation;
+    assert.equal(r.requestSha256,sha(bytes)); assert.deepEqual(await lookup('/create',c.operationId,bytes),r);await durable(c,r,'manual');return target(r.id);
+  };
+  const draft=await create();await classify(draft,'manual');const d0=await selection(draft);
+  if(schema===56){const large='Synthetic typed R2 origin 😀'.repeat(12000),t=await create(undefined,large);await classify(t,'manual');assert.equal((await selection(t)).body,large);}
   const command={...ids(d0),operationId:op(),patch:{body:'Explicit saved text.',subject:'Edited synthetic compose'}};
   const save=(await data('',command,{method:'PATCH'})).operation;
   assert.deepEqual(await lookup(query(draft.id),command.operationId,encode(command)),save);
-  assert.equal((await selection(draft)).body,'Explicit saved text.');
+  assert.equal((await selection(draft)).body,'Explicit saved text.');await classify(draft,'manual');
   await data('',{...command,operationId:op()},{method:'PATCH',status:409});
   await data('/selection',{ownerUserId:'foreign-owner',target:draft},{status:400});
   await run("INSERT INTO workspace_users(id,name,role,email,forwarding_enabled) VALUES('foreign-owner','Foreign synthetic','Owner','foreign@native.test',0)");
@@ -226,7 +246,19 @@ try {
   await data('/selection',{ownerUserId:owner,target:target('foreign-draft')},{status:409});
   assert.equal((await first("SELECT body FROM workspace_drafts WHERE id='foreign-draft'")).body,'Other private synthetic text');
   await data('/selection',{ownerUserId:owner,target:{...draft,extra:true}},{status:400});
-  stage('compose','create+exact receipt+explicit field update; stale/foreign/malformed rejected');
+  if(schema===56){
+    const key='flaremail:draft:'+draft.id;
+    await assert.rejects(run("INSERT OR REPLACE INTO workspace_drafts(id,user_id,idempotency_key) VALUES('replacement',?,?)",owner,key));
+    await assert.rejects(run("UPDATE OR REPLACE workspace_drafts SET idempotency_key=? WHERE id='foreign-draft'",key));
+    await classify(draft,'manual');
+    const discarded=await create();
+    await run('DELETE FROM workspace_drafts WHERE id=?',discarded.id);
+    await assert.rejects(run("INSERT OR REPLACE INTO workspace_drafts(id,user_id,idempotency_key) VALUES('replacement',?,?)",owner,'flaremail:draft:'+discarded.id));
+    await assert.rejects(run("UPDATE OR REPLACE workspace_drafts SET idempotency_key=? WHERE id='foreign-draft'",'flaremail:draft:'+discarded.id));
+    assert.equal(await first('SELECT id FROM workspace_drafts WHERE id=?',discarded.id),null);
+    assert.equal((await first('SELECT kind FROM workspace_draft_lineage WHERE draft_id=?',discarded.id)).kind,'manual');
+  }
+  stage('compose','create+exact receipt+explicit field update; stale/foreign/malformed rejected; schema56 durable origin after receipt prune');
   async function originalBase(row) { const t=target(row.id,true), s=await selection(t); return { ownerUserId:owner,target:t,revision:s.revision }; }
   const fromSource=async (base,mode,historical=false) => {
     const preview={...base,mode,includeText:true,attachments:[]};
@@ -241,7 +273,7 @@ try {
     const c={...reviewed,operationId:op(),candidateDigest:candidateDigest(reviewed,p.draft)};
     const result=(await data('/create/from-source',c)).operation;
     assert.deepEqual(await lookup('/create',c.operationId,encode(c)),result);
-    return target(result.id);
+    const t=target(result.id);await classify(t,mode);await durable(c,result,mode);return t;
   };
   const base=await originalBase(current);assert.equal((await data('/reply/availability',base)).available,true);
   await fromSource(base,'reply'); await fromSource(base,'replyAll');const forward=await fromSource(base,'forward');
@@ -254,7 +286,7 @@ try {
   assert.equal(choice.attachment.sha256,sha(file));
   const copy={...files(await selection(forward)),source:{target:choice.target,revision:choice.revision,attachment:choice.attachment,copyRevision:choice.copyRevision},operationId:op(),confirm:true};
   await data('/attachments/copy',{...copy,confirm:false},{status:400});
-  const copied=(await data('/attachments/copy',copy)).operation;assert.notEqual(copied.attachmentId,original.id);
+  const copied=(await data('/attachments/copy',copy)).operation;await classify(forward,'forward');assert.notEqual(copied.attachmentId,original.id);
   assert.deepEqual(await lookup('/attachments'+query(forward.id),copy.operationId,encode(copy)),copied);
   async function change(t,change,bytes=Buffer.alloc(0)) {
     const c={...files(await selection(t)),operationId:op(),change}, json=encode(c), prefix=Buffer.alloc(4);prefix.writeUInt32BE(json.length);

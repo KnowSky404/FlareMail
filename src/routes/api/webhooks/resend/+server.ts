@@ -99,7 +99,7 @@ export const POST: RequestHandler = async (event) => {
     // store from account-level callbacks for new/unknown real-v2 IDs. Exact
     // known historical legacy associations still use the unchanged handler.
     const marker=await env?.DB?.prepare("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").first<{schema_version:number}>();
-    if(marker?.schema_version===53||marker?.schema_version===54||marker?.schema_version===55){
+    if(marker?.schema_version===53||marker?.schema_version===54||marker?.schema_version===55||marker?.schema_version===56){
       const normalized=normalizeResendWebhookEvent(verified.payload);
       const association=await env!.DB.prepare(`WITH candidate AS (
         SELECT s.message_id,s.user_id FROM workspace_delivery_statuses s

@@ -22,6 +22,8 @@ const deliveryMigration=readFileSync(new URL('../../../../migrations/0054_real_s
 const deliveryTail=deliveryMigration.slice(deliveryMigration.indexOf('CREATE TABLE workspace_real_send_delivery_evidence'));
 const depthMigration=readFileSync(new URL('../../../../migrations/0055_real_delivery_expression_depth.sql',import.meta.url),'utf8');
 const depthTail=depthMigration.slice(depthMigration.indexOf('DROP TRIGGER real_delivery_evidence_insert;'));
+const lineageMigration=readFileSync(new URL('../../../../migrations/0056_draft_lineage.sql',import.meta.url),'utf8');
+const lineageTail=lineageMigration.slice(lineageMigration.indexOf('DROP TRIGGER real_delivery_evidence_insert_v55;'));
 const hash=(v:string|Uint8Array)=>createHash('sha256').update(v).digest('hex');
 const providerID='12345678-1234-4abc-8abc-123456789abc';
 const key='re_synthetic_only_not_a_real_key';
@@ -100,7 +102,9 @@ async function fixture(file=true,body='Original route body',viaRegistry=false,sc
     for(const name of readdirSync(directory).filter(file=>file.endsWith('.sql')&&Number(file.slice(0,4))<=schema).sort())
       database.exec(readFileSync(join(directory,name),'utf8'));
   }else{
-    const snapshot=readFileSync(new URL('../../../../schema.sql',import.meta.url),'utf8');
+    const schema56=readFileSync(new URL('../../../../schema.sql',import.meta.url),'utf8');
+    if(!schema56.endsWith(lineageTail))throw Error('snapshot must end with 0056 lineage');
+    const snapshot=schema56.slice(0,-lineageTail.length);
     if(!snapshot.endsWith(depthTail))throw Error('snapshot must end with 0055 depth correction');
     const schema54=snapshot.slice(0,-depthTail.length);
     if(!schema54.endsWith(deliveryTail))throw Error('snapshot must retain 0054 evidence');
@@ -569,6 +573,22 @@ describe('signed real-v2 delivery HTTP lane (synthetic HMAC only)',()=>{
     expect(['workspace_real_send_delivery_evidence','workspace_real_send_results','workspace_real_send_intents','workspace_delivery_statuses','workspace_delivery_attempts'].map(table=>db.query('SELECT * FROM '+table).all())).toEqual(before);
     expect((await (await f.delivery(raw)).json() as {data:{evidence:unknown}}).data.evidence).toEqual({observed:true,scope:'at-least-one-recipient',eventAt:stamp,observedAt:stamp});
     expect(()=>db.exec('DELETE FROM workspace_real_send_delivery_evidence')).toThrow();expect(f.requests).toHaveLength(0);
+  });
+
+  test('inert schema56 denies real submission and callback despite explicit policy; previous accepted receipt survives',async()=>{
+    const f=await fixture(),{raw}=await f.command();
+    const accepted=(await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation;
+    expect(accepted.outcome).toBe('accepted');
+    f.database.exec(lineageMigration);
+    const before=f.changes();
+    expect((await f.capability(f.event(root+'/preflight','GET'))).status).toBe(503);
+    expect((await f.preflight(f.event(root+'/preflight','POST',JSON.stringify(f.pins)))).status).toBe(503);
+    expect((await f.confirm(f.event(root,'POST',raw))).status).toBe(503);
+    expect((await f.delivery(raw)).status).toBe(503);
+    expect((await signedWebhook(signedEvent(f,JSON.stringify(deliveryPayload())))).status).toBe(503);
+    expect((await readEnvelope(await f.read(raw))).data.operation).toEqual(accepted);
+    expect(f.changes()).toEqual(before);
+    expect(f.requests).toHaveLength(1);
   });
 
   test('marker55 with old or simultaneous insert triggers is not delivery or dispatch readiness; receipt stays recoverable',async()=>{

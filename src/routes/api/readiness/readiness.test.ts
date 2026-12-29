@@ -180,8 +180,8 @@ describe('/api/readiness', () => {
     const base={APP_ENV:'production',REAL_V2_ENABLED:'true',REAL_V2_PROVIDER:'resend',REAL_V2_OWNER_USER_ID:'owner-1',
       REAL_V2_RESEND_API_KEY:'re_synthetic_only_no_provider',REAL_V2_WEBHOOK_ENABLED:'true',REAL_V2_RESEND_WEBHOOK_SECRET:secret,
       BUCKET:{async head(){return null;}}};
-    for(const version of [53,54,55]){
-      using db=new Database(':memory:');applyMigrations(db,version===53?'0053_real_send_intents.sql':version===54?'0054_real_send_delivery_evidence.sql':'0055_real_delivery_expression_depth.sql');
+    for(const version of [53,54,55,56]){
+      using db=new Database(':memory:');applyMigrations(db,version===53?'0053_real_send_intents.sql':version===54?'0054_real_send_delivery_evidence.sql':version===55?'0055_real_delivery_expression_depth.sql':'0056_draft_lineage.sql');
       db.exec("INSERT INTO workspace_users(id,name,role,email) VALUES('owner-1','Owner','Owner','owner@example.test');INSERT INTO workspace_owner VALUES(1,'owner-1')");
       const env={...base,DB:new D1(db)},probe=(change:Record<string,unknown>={})=>GET(event({...env,...change},'real-v2-system',true,'?scope=system'));
       const correct=await probe();expect(correct.status).toBe(version===55?200:503);
@@ -197,13 +197,23 @@ describe('/api/readiness', () => {
     }
   });
 
-  test.each([54,55])('schema %i requires all immutable delivery evidence storage without enabling any new send by default',async(schema)=>{
-    for(const missing of [schema===54?'DROP TRIGGER real_delivery_evidence_insert':'DROP TRIGGER real_delivery_evidence_insert_v55','DROP TRIGGER real_delivery_evidence_update','DROP TRIGGER real_delivery_evidence_delete','DROP TABLE workspace_real_send_delivery_evidence']){
+  test.each([54,55,56])('schema %i requires all immutable delivery evidence storage without enabling any new send by default',async(schema)=>{
+    for(const missing of [schema===54?'DROP TRIGGER real_delivery_evidence_insert':schema===55?'DROP TRIGGER real_delivery_evidence_insert_v55':'DROP TRIGGER real_delivery_evidence_insert_v56','DROP TRIGGER real_delivery_evidence_update','DROP TRIGGER real_delivery_evidence_delete','DROP TABLE workspace_real_send_delivery_evidence']){
       using database=new Database(':memory:');
-      applyMigrations(database,schema===54?'0054_real_send_delivery_evidence.sql':'0055_real_delivery_expression_depth.sql');
+      applyMigrations(database,schema===54?'0054_real_send_delivery_evidence.sql':schema===55?'0055_real_delivery_expression_depth.sql':'0056_draft_lineage.sql');
       expect((await health(database)).status).toBe(200);
       database.exec(missing);
       expect((await health(database)).status).toBe(503);
+    }
+  });
+
+  test('schema56 requires all durable typed lineage storage and does not enable new V2 dispatch',async()=>{
+    for(const object of ['TABLE workspace_draft_lineage','TRIGGER draft_lineage_insert','TRIGGER draft_lineage_update',
+      'TRIGGER draft_lineage_delete','TRIGGER draft_lineage_no_recreate','TRIGGER draft_lineage_draft_identity',
+      'TRIGGER draft_lineage_no_receipt_replay','TRIGGER draft_lineage_receipt_update']){
+      using database=new Database(':memory:');applyMigrations(database,'0056_draft_lineage.sql');
+      expect((await health(database)).status).toBe(200);
+      database.exec('DROP '+object);expect((await health(database)).status).toBe(503);
     }
   });
 

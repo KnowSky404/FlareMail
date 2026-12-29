@@ -197,7 +197,7 @@ Telegram 交互需要迁移 0044。先核对读取该 D1 的所有 Worker 均兼
 Follow the [MCP deployment guide](docs/MCP.md) for optional KV, URL and Access configuration, migration 0043, PRE acceptance and rollback.
 
 
-### Schema 53–55 real-send source compatibility (deployment NOT approved)
+### Schema 53–56 real-send source compatibility (deployment NOT approved)
 
 0053–0055 are formal append-only migrations in source only. 0053 creates
 an empty real intent ledger and immutable result evidence with atomic guards;
@@ -207,7 +207,7 @@ replaces only its insert guard with a distinct versioned trigger using a logical
 tree after actual Workerd D1 rejected the earlier expression depth. No
 configuration or deployment activates actual dispatch here. The real-v2
 HTTP source is default closed; safe typed draft,
-file, text, read and organization scopes accept 53–55, but legacy direct
+file, text, read and organization scopes accept 53–56, but legacy direct
 send/retry deliberately fail closed on all three and simulation V1 stays 51–52.
 **Do not apply 0053–0055 to shared PRE or production.** All actual inbound
 writers, deployed Web/native readers, scheduled jobs and legacy endpoints
@@ -241,4 +241,6 @@ not actual provider receipt. Subscribe only the separate
 authorized provider namespace. Unknown signed IDs are notification-retry
 503, not resend; account-wide unrelated IDs can exhaust provider retries,
 so verify provider scope/isolation before enabling. Keep old <=52 legacy
-callback semantics; on 53–55 only existing legacy or exact historical attempt IDs may enter that store.
+callback semantics; on 53–56 only existing legacy or exact historical attempt IDs may enter that store.
+
+Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./docs/specs/draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.

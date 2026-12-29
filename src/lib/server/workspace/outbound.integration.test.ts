@@ -279,7 +279,7 @@ describe('Telegram reply submission', () => {
 });
 
 describe('outbound workspace persistence', () => {
-  test.each([53,54,55])('schema %i disables direct/legacy retry before rate limits, storage mutation or provider dispatch',async(schema)=>{
+  test.each([53,54,55,56])('schema %i disables direct/legacy retry before rate limits, storage mutation or provider dispatch',async(schema)=>{
     const {env,database,session}=setup();
     const msg={toEmail:'alice@example.net',subject:'Old send',body:'Synthetic'};
     // Preserve ordinary schema52 direct send and an old receipt.
@@ -309,7 +309,7 @@ describe('outbound workspace persistence', () => {
     database.close();
   });
 
-  test.each([53,54,55])('legacy claim batch rejects concurrent upgrade to %i before persisted Sent or attempt',async(schema)=>{
+  test.each([53,54,55,56])('legacy claim batch rejects concurrent upgrade to %i before persisted Sent or attempt',async(schema)=>{
     const {env,database,session}=setup(),d1=env.DB as unknown as TestD1;
     d1.beforeBatch=async()=>{d1.beforeBatch=undefined;database.query('UPDATE workspace_schema_metadata SET schema_version=?').run(schema);};
     let calls=0;
