@@ -399,3 +399,33 @@ known saved files, or add local attachments. Aged transient copy receipts
 may remain unresolved; no new original-source grants are inferred from
 lineage. Modern HTML, Reply All and failed/pending attachment recovery
 remain separately gated. No hosted migration or real provider activity.
+
+## F4A ready-file typed add, rename and remove core (source only)
+
+For verified modern schema53–56, explicit ready-file actions use the existing
+binary-framed composition attachment endpoint. The exact previously observed
+saved draft must still match current owner, managed identity, target,
+revision, body generation, attachment revision, every recipient/body field,
+lineage and ordered ready-file pins. A newer saved draft is never silently
+substituted. Metadata is a bounded UTF-8 JSON frame (four-byte big-endian
+length), followed only by the exact new file bytes for add. Add bounds are
+8 MiB per file, ten files and 12 MiB total; names/MIME match server rules.
+Rename and remove use a zero-byte payload and an exact current attachment ID.
+
+The existing owner lock and one-use typed plan retain only the full frame
+SHA-256 and domain-separated expected readback commitment before a single
+POST. The proof includes its actual schema and previous revisions, not the
+file bytes, name, recipient addresses or draft body. The exact operation
+receipt must match the action, designated attachment, revision increment and
+current readback. Add verifies the server-generated final appended ID and
+all earlier pins; rename/remove verify the expected ordered result and the
+receipt ID. All preserve the exact canonical content, body generation and
+lineage. The original scoped attachment-operation GET is the only recovery
+and requires the issued schema. No retries, auto deletion, fallback to an
+older schema or legacy attachment endpoint. Aged/unavailable receipts remain
+unresolved. No new backend migration or real-provider activity.
+
+This core is not yet used by the rendered composer. Legacy42–52 behavior is
+unchanged. Rendering the modern ready-file actions is a separate batch;
+historical uploading/failed rows require separately reviewed scoped recovery
+and are not made sendable by this change.

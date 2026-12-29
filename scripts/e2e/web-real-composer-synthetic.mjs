@@ -10,8 +10,9 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
-const schema=arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56'].includes(arg)?56:55;
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-files53','--ready-files54','--ready-files55','--ready-files56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const readyFilesCase=/^--ready-files(53|54|55|56)$/.test(arg);
+const schema=readyFilesCase?Number(arg.slice(-2)):arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56'].includes(arg)?56:55;
 const copyCase=arg==='--copy56'||arg==='--copy-ui56';
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
@@ -124,6 +125,7 @@ try{
   let legacyCalls=0,legacyDraftWrites=0,confirmCalls=0,lookupCalls=0,browserUnexpected=0;
   let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
   let attachmentWrites=[],trashWrites=0,releaseLateAttachment,forwardCreatePosts=0,forwardProofBeforePost=0,loseForwardAck=false,copySelections=0,copyWrites=0,copyProofs=0,copyLookups=0,originalDownloads=0,copyLegacyFileWrites=0,loseCopyAck=false;
+  let readyFileWrites=0,readyProofs=0,readyLookups=0,loseReadyAck=false,readyLegacyFileWrites=0;
   let typedCreates=0,typedPatches=0,typedLookups=0,typedProofsBeforeWrite=0,durableLookups=0,typedClassifies=0,releasePatchAck;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
@@ -136,6 +138,22 @@ try{
       }
     }
     if(req.method()==='DELETE'&&u.pathname.startsWith('/api/workspace/messages/'))trashWrites++;
+    if(readyFilesCase){
+      if(/\/api\/workspace\/drafts\/[^/]+\/attachments(?:\/|$)/.test(u.pathname)&&req.method()!=='GET')readyLegacyFileWrites++;
+      if(u.pathname==='/api/workspace/composition/v1/attachments'&&req.method()==='POST'){
+        readyFileWrites++;const frame=req.postDataBuffer(),end=4+frame.readUInt32BE(0),c=JSON.parse(frame.subarray(4,end).toString('utf8')),payload=frame.subarray(end);
+        assert.equal(req.headers()['content-type'],'application/octet-stream');assert.deepEqual(Object.keys(c).sort(),['ownerUserId','target','revision','operationId','expectedUpdatedAt','bodyRevision','attachmentRevision','attachments','change'].sort());
+        const proof=await page.evaluate(id=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k))).find(p=>p.operationId===id),c.operationId);
+        assert(proof);assert.equal(proof.kind,'file-'+c.change.action);assert.equal(proof.issuedSchema,schema);assert.equal(proof.requestSha256,createHash('sha256').update(frame).digest('hex'));
+        assert.equal(proof.draftId,c.target.id);assert.equal(proof.attachmentRevision,c.attachmentRevision);assert.equal(proof.previousUpdatedAt,c.expectedUpdatedAt);
+        assert.deepEqual(Object.keys(proof).sort(),['version','kind','ownerUserId','issuedSchema','draftId','addressId','domainId','operationId','requestSha256','expectedDraftSha256','attachmentRevision','previousUpdatedAt'].sort());
+        if(c.change.action==='add'){assert.equal(c.change.size,payload.length);assert.equal(c.change.sha256,createHash('sha256').update(payload).digest('hex'));}
+        else assert.equal(payload.length,0);
+        readyProofs++;
+        if(loseReadyAck){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
+      }
+      if(u.pathname==='/api/workspace/composition/v1/attachments'&&req.method()==='GET')readyLookups++;
+    }
     if(copyCase){
       if(/\/api\/workspace\/drafts\/[^/]+\/attachments(?:\/|$)/.test(u.pathname)&&req.method()!=='GET')copyLegacyFileWrites++;
       if(/\/api\/workspace\/messages\/[^/]+\/attachments/.test(u.pathname)||u.pathname.endsWith('/attachments/export'))originalDownloads++;
@@ -256,7 +274,47 @@ try{
     await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='查询保存结果'));
     while(await page.locator('.toast button.dismiss').count())await page.locator('.toast button.dismiss').first().click();
   }
-  if(arg==='--copy56'){
+  if(readyFilesCase){
+    const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
+    assert.equal(fixture.status,0);console.log('ready-file-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
+    const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
+    await context.route(fixtureUrl,r=>r.fulfill({status:200,contentType:'application/javascript',body:fixture.stdout}));await page.addScriptTag({url:fixtureUrl});
+    const prepare=change=>page.evaluate(change=>window.__flaremailTypedSynthetic.prepareReadyChange(change),change);
+    const commit=lost=>page.evaluate(lost=>window.__flaremailTypedSynthetic.commitReadyChange(lost),lost);
+    const recover=active=>page.evaluate(active=>window.__flaremailTypedSynthetic.recoverReadyChange(active),active);
+    const bucket=await mf.getR2Bucket('BUCKET'),a=Buffer.from([0,255,13,10,42]),b=Buffer.from('Exact synthetic document 中文');
+    const row=await page.evaluate(schema=>window.__flaremailTypedSynthetic.startReadyDraft('Ready file '+schema),schema);
+    const verifyFile=async(id,expected,name)=>{
+      const f=await first("SELECT id,r2_key,sha256,filename,size,state FROM workspace_attachments WHERE id=? AND message_id=? AND relation_type='draft'",id,row.draftId);
+      assert(f);assert.equal(f.state,'ready');assert.equal(f.filename,name);assert.equal(f.sha256,createHash('sha256').update(expected).digest('hex'));assert.equal(f.size,expected.length);
+      const obj=await bucket.get(f.r2_key);assert(obj);assert.deepEqual(Buffer.from(await obj.arrayBuffer()),expected);
+      assert.equal(Buffer.from(obj.checksums.sha256).toString('hex'),f.sha256);assert.equal(obj.customMetadata.attachmentId,id);return f;
+    };
+    await prepare({action:'add',filename:'first.bin',contentType:'application/octet-stream',bytes:[...a]});assert.equal(readyFileWrites,0);
+    const one=await commit(false);assert.equal(one.revision,1);assert.equal(one.files.length,1);const firstId=one.files[0].id,firstObject=await verifyFile(firstId,a,'first.bin');
+    assert.equal(one.bcc[0].email,'bcc@external.test');assert(one.body.includes('Synthetic draft 中文'));
+    await prepare({action:'rename',attachmentId:firstId,filename:'renamed.bin'});const two=await commit(false);
+    assert.equal(two.revision,2);assert.equal(two.files[0].id,firstId);const renamed=await verifyFile(firstId,a,'renamed.bin');assert.equal(renamed.r2_key,firstObject.r2_key);
+    await prepare({action:'add',filename:'second.txt',contentType:'text/plain',bytes:[...b]});loseReadyAck=true;const lost=await commit(true);assert.equal(lost.kind,'file-add');
+    const actualSecond=await first("SELECT id FROM workspace_attachments WHERE message_id=? AND filename='second.txt' AND state='ready'",row.draftId);assert(actualSecond);await verifyFile(actualSecond.id,b,'second.txt');
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();await page.addScriptTag({url:fixtureUrl});
+    const recovered=await recover(true);assert.equal(recovered.revision,3);assert.deepEqual(recovered.files.map(f=>f.id),[firstId,actualSecond.id]);assert.equal(readyLookups,1);assert.equal(readyFileWrites,3);
+    loseReadyAck=false;await prepare({action:'remove',attachmentId:firstId});const removed=await commit(false);assert.equal(removed.revision,4);assert.deepEqual(removed.files.map(f=>f.id),[actualSecond.id]);
+    const old=await first('SELECT state FROM workspace_attachments WHERE id=?',firstId);assert(!old||old.state==='delete_pending');await verifyFile(actualSecond.id,b,'second.txt');
+    // Another client changes the saved editor before prepare: no operation,
+    // proof, or file write. Then change it again after a verified preparation;
+    // the backend exact CAS rejects, proof remains and only receipt GET follows.
+    const changeDraft=async subject=>{const d=await first('SELECT updated_at FROM workspace_drafts WHERE id=?',row.draftId);await run('UPDATE workspace_drafts SET subject=?,updated_at=? WHERE id=?',subject,new Date(Date.parse(d.updated_at)+1000).toISOString(),row.draftId);};
+    await changeDraft('Changed by another client');
+    await assert.rejects(prepare({action:'remove',attachmentId:actualSecond.id}));assert.equal(readyFileWrites,4);
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).length),0);
+    await page.evaluate(id=>window.__flaremailTypedSynthetic.observeReadyDraft(id),row.draftId);
+    await prepare({action:'remove',attachmentId:actualSecond.id});await changeDraft('Changed after file prepare');const stale=await commit(true);assert.equal(stale.kind,'file-remove');
+    assert.equal(await recover(false),'lookup-only');assert.equal(readyLookups,2);assert.equal(readyFileWrites,5);assert.equal(readyProofs,5);await verifyFile(actualSecond.id,b,'second.txt');
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).length),1);
+    assert.equal(typedCreates,1);assert.equal(typedPatches,0);assert.equal(readyLegacyFileWrites,0);assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,0);assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS actual schema'+schema+' ready-file binary add/rename/remove: exact frame+digest before POST, native R2 bytes and checksum, same object on rename, ordered add, lost ACK exact GET after reload, stale saved editor denied before POST and stale server CAS denied/GET-only, zero legacy/provider/external.');
+  }else if(arg==='--copy56'){
     const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
     assert.equal(fixture.status,0);console.log('copy-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
     const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;

@@ -1,6 +1,6 @@
 import { describe,expect,test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,type WebTypedDraftProof } from './web-typed-draft';
+import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,type WebReadyFileChange,type WebTypedDraftProof } from './web-typed-draft';
 import { requestWebTypedDraft } from './web-real-send';
 import type { ComposeInput,MailAttachmentSummary,MailMessage,WorkspaceSnapshot } from '$lib/domain/mail';
 
@@ -30,9 +30,11 @@ function fixture(initial:ComposeInput=original){
   const storage=new Storage(),store=webTypedDraftStore(storage),calls:{path:string;method?:string;body?:Record<string,unknown>}[]=[];
   let current:ComposeInput=structuredClone(initial),receipt:Record<string,unknown>|null=null,lost=false,mutateAfter:(i:ComposeInput)=>ComposeInput=i=>i;
   let transform:(path:string,data:Record<string,unknown>)=>unknown=(_p,d)=>d;
-  let lineage='manual',availability='active',copyCount=0;
+  let lineage='manual',availability='active',copyCount=0,fileCount=0;
   const api=async(path:string,init?:RequestInit)=>{
-    const body=init?.body?JSON.parse(String(init.body)):null;
+    const frame=init?.body instanceof ArrayBuffer?Buffer.from(init.body):undefined;
+    const end=frame?4+frame.readUInt32BE(0):0;
+    const body=frame?JSON.parse(frame.subarray(4,end).toString('utf8')):init?.body?JSON.parse(String(init.body)):null;
     calls.push({path,method:init?.method,body:body??undefined});
     const sender=current.senderAddressId==='b'?other:from,files=current.attachments??[];
     if(path===root+'/create/senders')return transform(path,{version:1,ownerUserId:'owner',senders:[from,other].map(s=>({name:s.name,email:s.email,addressId:s.addressId,domainId:s.domainId,revision:rev}))});
@@ -49,6 +51,28 @@ function fixture(initial:ComposeInput=original){
     if(path===root+'/attachments/copy/selection'){
       const selected=body.attachmentId==='file2'?pin2:pin;
       return transform(path,{version:1,ownerUserId:'owner',target:body.target,revision:body.revision,attachment:selected,copyRevision:'fc1.'+'e'.repeat(64)});
+    }
+    if(path===root+'/attachments'&&init?.method==='POST'){
+      expect(frame).toBeDefined();expect(new Headers(init.headers).get('content-type')).toBe('application/octet-stream');
+      const proof=store.list('owner').find(p=>p.operationId===body.operationId)!;expect(String(proof.kind)).toBe('file-'+body.change.action);
+      expect(proof.requestSha256).toBe(createHash('sha256').update(frame!).digest('hex'));
+      expect(Object.keys(body).sort()).toEqual(['ownerUserId','target','revision','operationId','expectedUpdatedAt','bodyRevision','attachmentRevision','attachments','change'].sort());
+      expect(body.expectedUpdatedAt).toBe(current.expectedUpdatedAt);expect(body.bodyRevision).toBe(current.bodyRevision??null);
+      expect(body.attachmentRevision).toBe(current.attachmentRevision);expect(body.revision).toBe(rev);
+      expect(body.attachments).toEqual(files.map(({id,filename,contentType,size,sha256})=>({id,filename,contentType,size,sha256})));
+      const change=body.change,bytes=frame!.subarray(end);let nextFiles:MailAttachmentSummary[],attachmentId:string;
+      if(change.action==='add'){
+        expect(change.size).toBe(bytes.length);expect(change.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+        attachmentId='abcdefab-1234-4abc-8abc-123456789ab'+(++fileCount);
+        nextFiles=[...files,{id:attachmentId,filename:change.filename,contentType:change.contentType,size:change.size,sha256:change.sha256,inline:false,contentId:null,disposition:'attachment',state:'ready'}];
+      }else{
+        expect(bytes.length).toBe(0);attachmentId=change.attachmentId;
+        nextFiles=change.action==='remove'?files.filter(f=>f.id!==attachmentId):files.map(f=>f.id===attachmentId?{...f,filename:change.filename}:f);
+      }
+      const updatedAt=new Date(Date.parse(current.expectedUpdatedAt!)+1000).toISOString();
+      current={...current,attachments:nextFiles,expectedUpdatedAt:updatedAt,attachmentRevision:(current.attachmentRevision??0)+1};
+      receipt={version:1,outcome:'committed',ownerUserId:'owner',entityKind:'draft',folder:'drafts',action:change.action,attachmentId,id:draft,updatedAt,bodyRevision:current.bodyRevision??null,attachmentRevision:current.attachmentRevision,operationId:body.operationId,requestSha256:proof.requestSha256,expiresAt:Number(body.operationId.slice(0,10))+86400};
+      current=mutateAfter(current);if(lost)throw Error('file ACK lost');return transform(path,{operation:receipt});
     }
     if(path===root+'/attachments/copy'&&init?.method==='POST'){
       const p=store.list('owner').find(p=>p.operationId===body.operationId)!;
@@ -92,7 +116,7 @@ function fixture(initial:ComposeInput=original){
   const run=async(input:ComposeInput,m=mode as typeof mode|typeof mode56)=>{const p=await prepare(input,m);if(p.kind!=='planned')throw Error('not planned');return commitWebTypedDraft(m,p.plan,store,directory,api,()=>true,admit);};
   return {storage,store,calls,api,prepare,run,lose:()=>{lost=true;},transform:(f:typeof transform)=>{transform=f;},mutate:(f:typeof mutateAfter)=>{mutateAfter=f;},replace:(f:typeof mutateAfter)=>{current=f(current);},lineage:(v:string)=>{lineage=v;},availability:(v:string)=>{availability=v;}};
 }
-const writes=(f:ReturnType<typeof fixture>)=>f.calls.filter(c=>c.method==='PATCH'||c.method==='POST'&&(c.path===root+'/create'||c.path===root+'/create/from-source'||c.path===root+'/attachments/copy'));
+const writes=(f:ReturnType<typeof fixture>)=>f.calls.filter(c=>c.method==='PATCH'||c.method==='POST'&&(c.path===root+'/create'||c.path===root+'/create/from-source'||c.path===root+'/attachments/copy'||c.path===root+'/attachments'));
 const fresh:ComposeInput={senderAddressId:'a',subject:'',body:'  Draft text 中文  ',to,cc:[],bcc,replyTo:[]};
 
 describe('typed Web draft save without legacy fallback',()=>{
@@ -397,5 +421,63 @@ describe('same-window typed original Forward file copy',()=>{
     f.transform((path,d)=>{if(path.startsWith(root+'/attachments?'))throw Error('expired');return d;});
     expect((await lookupWebTypedDraft(mode56,f.store.list('owner')[0],directory,f.api)).kind).toBe('lookup-only');expect(f.store.list('owner')).toHaveLength(1);
     expect(writes(f)).toHaveLength(2);await expect(choose(f,b)).rejects.toThrow();
+  });
+});
+
+
+describe('ready-file binary typed actions from exact saved editor',()=>{
+  test('binary path rejects loose JSON, wrong media type and query/external methods before fetch',()=>{
+    for(const init of [{method:'POST',body:'{}',headers:{'content-type':'application/json'}},{method:'POST',body:new ArrayBuffer(8),headers:{'content-type':'application/json'}},{method:'POST',body:new ArrayBuffer(3),headers:{'content-type':'application/octet-stream'}},{method:'POST',body:new ArrayBuffer(4+16*1024+8*1024*1024+1),headers:{'content-type':'application/octet-stream'}},{method:'GET'},{method:'PUT',body:new ArrayBuffer(8),headers:{'content-type':'application/octet-stream'}}])expect(()=>requestWebTypedDraft(root+'/attachments',init)).toThrow();
+    expect(()=>requestWebTypedDraft(root+'/attachments?extra=1',{method:'POST',body:new ArrayBuffer(8),headers:{'content-type':'application/octet-stream'}})).toThrow();
+  });
+  const observe=(f:ReturnType<typeof fixture>,m=mode56 as typeof mode56|typeof mode)=>readWebTypedDraft(m,draft,directory,f.api);
+  const edit=async(f:ReturnType<typeof fixture>,change:WebReadyFileChange,m=mode56 as typeof mode56|typeof mode)=>{
+    const before=await observe(f,m);return prepareWebReadyFileChange(m,before,change,directory,f.api);
+  };
+  const commit=(f:ReturnType<typeof fixture>,plan:Awaited<ReturnType<typeof edit>>,m=mode56 as typeof mode56|typeof mode)=>commitWebTypedDraft(m,plan,f.store,directory,f.api,()=>true,admit);
+  test('binary add then rename and remove preserve canonical roles, body, lineage and ordered file pins',async()=>{
+    for(const schema of [53,54,55,56]){
+      const m={...mode56,schemaVersion:schema} as unknown as typeof mode56,f=fixture();
+      const bytes=new Uint8Array([0,255,13,10,1]),wanted=createHash('sha256').update(bytes).digest('hex');
+      const plan=await edit(f,{action:'add',filename:'新增.pdf',contentType:'application/pdf',bytes},m);bytes.fill(9);
+      expect(writes(f)).toHaveLength(0);
+      const a=await commit(f,plan,m);if(a.kind!=='saved')throw Error('add not verified');
+      const added=a.draft.content.attachments.at(-1)!;
+      expect(added).toMatchObject({filename:'新增.pdf',size:5,sha256:wanted});expect(a.draft.content.attachments[0]).toEqual(pin);
+      expect(a.draft.attachmentRevision).toBe(2);expect(a.draft.content.body).toBe(original.body);expect(a.draft.content.bcc).toEqual(bcc);
+      expect(JSON.stringify(a.proof)).not.toMatch(/新增|external\.test|Body|application\/pdf/);expect(a.proof.issuedSchema).toBe(schema);
+      await expect(commit(f,plan,m)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});f.store.dismiss(a.proof);
+      const r=await commit(f,await edit(f,{action:'rename',attachmentId:added.id,filename:'Renamed.pdf'},m),m);
+      if(r.kind!=='saved')throw Error('rename not verified');expect(r.draft.content.attachments).toEqual([pin,{...added,filename:'Renamed.pdf'}]);expect(r.draft.attachmentRevision).toBe(3);f.store.dismiss(r.proof);
+      const d=await commit(f,await edit(f,{action:'remove',attachmentId:pin.id},m),m);
+      if(d.kind!=='saved')throw Error('remove not verified');expect(d.draft.content.attachments).toEqual([{...added,filename:'Renamed.pdf'}]);expect(d.draft.attachmentRevision).toBe(4);
+      expect(d.draft.content.body).toBe(original.body);expect(d.draft.content.bcc).toEqual(bcc);f.store.dismiss(d.proof);expect(writes(f)).toHaveLength(3);
+    }
+  });
+  test('invalid names/types/size, stale saved source, unready rows, duplicate/no-op change and wrong scope never write',async()=>{
+    for(const change of [{action:'add',filename:'../unsafe',contentType:'text/plain',bytes:new Uint8Array(1)},{action:'add',filename:'a',contentType:'text/plain; charset=utf-8',bytes:new Uint8Array(1)},{action:'add',filename:'a',contentType:'text/plain',bytes:new Uint8Array(8*1024*1024+1)},{action:'rename',filename:pin.filename,attachmentId:pin.id},{action:'remove',attachmentId:'unknown'}] as WebReadyFileChange[]){
+      const f=fixture();await expect(edit(f,change)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});expect(writes(f)).toHaveLength(0);
+    }
+    for(const drift of [(i:ComposeInput)=>({...i,body:'Changed'}),(i:ComposeInput)=>({...i,bcc:[]}),(i:ComposeInput)=>({...i,attachments:[file,file2]}),(i:ComposeInput)=>({...i,attachmentRevision:2}),(i:ComposeInput)=>({...i,bodyRevision:'new-object'}),(i:ComposeInput)=>({...i,attachments:[{...file,state:'failed' as const}]})]){
+      const f=fixture(),expected=await observe(f);f.replace(drift);
+      await expect(prepareWebReadyFileChange(mode56,expected,{action:'remove',attachmentId:pin.id},directory,f.api)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});expect(writes(f)).toHaveLength(0);
+    }
+    const f=fixture(),expected=await observe(f);await expect(prepareWebReadyFileChange({...mode56,ownerUserId:'foreign'},expected,{action:'remove',attachmentId:pin.id},directory,f.api)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});
+    expect(writes(f)).toHaveLength(0);expect(f.store.list('owner')).toEqual([]);
+  });
+  test('ACK loss retains only exact digest proof; GET-only recovery pins schema, recipient/content/lineage/body revision and receipt ID',async()=>{
+    for(const action of ['add','rename','remove'] as const){
+      const f=fixture(),change:WebReadyFileChange=action==='add'?{action,filename:'a.txt',contentType:'text/plain',bytes:new Uint8Array([2,3])}:action==='rename'?{action,attachmentId:pin.id,filename:'new.txt'}:{action,attachmentId:pin.id};
+      const plan=await edit(f,change);f.lose();const u=await commit(f,plan);expect(u.kind).toBe('lookup-only');expect(writes(f)).toHaveLength(1);
+      const proof=f.store.list('owner')[0];expect(String(proof.kind)).toBe('file-'+action);expect(()=>f.store.dismiss(proof)).toThrow();
+      const before=f.calls.length;expect((await lookupWebTypedDraft(mode,proof,directory,f.api)).kind).toBe('lookup-only');expect(f.calls).toHaveLength(before);
+      await expect(commit(f,plan)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});
+      f.transform((path,d)=>path.startsWith(root+'/attachments?')?{operation:{...(d.operation as object),attachmentId:'abcdefab-1234-4abc-8abc-123456789ab9'}}:d);
+      expect((await lookupWebTypedDraft(mode56,proof,directory,f.api)).kind).toBe('lookup-only');
+      f.transform((_path,d)=>d);f.lineage('forward');expect((await lookupWebTypedDraft(mode56,proof,directory,f.api)).kind).toBe('lookup-only');
+      f.lineage('manual');f.replace(i=>({...i,bcc:[]}));expect((await lookupWebTypedDraft(mode56,proof,directory,f.api)).kind).toBe('lookup-only');
+      f.replace(i=>({...i,bcc}));const r=await lookupWebTypedDraft(mode56,proof,directory,f.api);
+      if(r.kind!=='saved')throw Error('receipt not recovered');f.store.dismiss(r.proof);expect(f.store.list('owner')).toEqual([]);expect(writes(f)).toHaveLength(1);
+    }
   });
 });
