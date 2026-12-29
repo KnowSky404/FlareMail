@@ -1,6 +1,6 @@
 /** Local-only integrated Native Composition HTTP acceptance. Run after local Worker build. */
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -8,8 +8,9 @@ import { resolve } from 'node:path';
 import { readFile, realpath, readdir } from 'node:fs/promises';
 
 const args=process.argv.slice(2);
-assert(args.length===0 || (args.length===1 && ['--schema53','--schema54'].includes(args[0])),'Only the local synthetic --schema53/--schema54 options is supported');
-const schema=args.length?Number(args[0].slice(-2)):52;
+assert(args.length===0 || (args.length===1 && ['--schema53','--schema54','--schema55','--schema55-callback'].includes(args[0])),'Only local synthetic schema53, schema54, schema55 and schema55-callback modes are supported');
+const callbackOnly=args[0]==='--schema55-callback';
+const schema=callbackOnly?55:args.length?Number(args[0].slice(-2)):52;
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const dir = resolve(root, 'worker/.cloudflare/output/v1/workers/default');
 // Use the exact locked Miniflare dependency of the existing Vite adapter, not a new runtime dependency.
@@ -24,10 +25,19 @@ const builtModules=['index.js',...(await readdir(resolve(dir,'bundle/assets'),{r
 const bundleHash=createHash('sha256');
 for(const path of builtModules) {const bytes=await readFile(resolve(dir,'bundle',path)); bundleHash.update(`${path}\0${bytes.length}\0`).update(bytes);}
 console.log(`SOURCE ${source} tree=${tree} bundle-js-sha256=${bundleHash.digest('hex')} node=${process.version} (fresh local build required)`);
+const owner = 'synthetic-owner', addressId = 'synthetic-address', domainId = 'synthetic-domain';
 const vars = { ...local.vars, APP_ENV: 'development', AUTH_MODE: 'local', OUTBOUND_PROVIDER: 'demo',
   ALLOW_FAKE_SERVICES: 'true', AUTO_REPLY_ENABLED: 'false', INBOUND_NOTIFICATION_ENABLED: 'false', TELEGRAM_ENABLED: 'false' };
 assert.equal(local.vars.APP_ENV, 'development');
 assert(!Object.keys(vars).some(k => /SECRET|TOKEN|API_KEY|PRE_INBOUND|CLOUDFLARE_ACCESS/iu.test(k)));
+// Local one-off HMAC keys; no other secret inputs and no provider API key.
+const callbackKey=randomBytes(32),legacyCallbackKey=randomBytes(32);
+if(callbackOnly){
+  delete vars.OUTBOUND_PROVIDER;
+  Object.assign(vars,{APP_ENV:'preview',ALLOW_FAKE_SERVICES:'false',REAL_V2_ENABLED:'false',REAL_V2_OWNER_USER_ID:owner,
+    REAL_V2_PROVIDER:'resend',REAL_V2_WEBHOOK_ENABLED:'true',REAL_V2_RESEND_WEBHOOK_SECRET:'whsec_'+callbackKey.toString('base64'),
+    RESEND_WEBHOOK_SECRET:'whsec_'+legacyCallbackKey.toString('base64')});
+}
 let egress = 0, requests = 0;
 const mf = new Miniflare(convertV4MiniflareOptions({ host: '127.0.0.1', port: 0, unsafeTriggerHandlers: true,
   telemetry: { enabled: false }, compatibilityDate: local.compatibilityDate, compatibilityFlags: local.compatibilityFlags,
@@ -57,7 +67,6 @@ function sendDigest(p, bcc) {
     p.subject, p.text, p.messageId, p.inReplyTo, p.references, String(p.attachments.length),
     ...p.attachments.flatMap(f => [f.id, f.filename, f.contentType, String(f.size), f.sha256])]);
 }
-const owner = 'synthetic-owner', addressId = 'synthetic-address', domainId = 'synthetic-domain';
 const ownerEmail = 'owner@native.test', externalEmail = 'author@external.test', replyEmail = 'reply@external.test';
 const file = Buffer.from('Synthetic attachment.\n');
 const target = (id, source = false) => ({ entityKind: source ? 'inbound' : 'draft', id: source ? `email:${id}` : id,
@@ -95,10 +104,10 @@ try {
   await run("INSERT INTO workspace_auth_credentials VALUES(?,'syntheticowner',?,?)", owner, hash, new Date().toISOString());
   await run("INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name,enabled,resend_status,resend_sending_status,resend_checked_at) VALUES(?,?,'native.test','synthetic-zone','flaremail',1,'verified','enabled',?)", domainId, owner, new Date().toISOString());
   await run("INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,display_name,receive_enabled,send_enabled,lifecycle_status,routing_state,routing_owner,is_default_sender) VALUES(?,?,?,?,'owner','Synthetic owner',1,1,'active','active','flaremail',1)", addressId, owner, domainId, ownerEmail);
-  const http = async (path, { method = 'GET', body, auth = true, headers = {}, status = 200 } = {}) => {
+  const http = async (path, { method = 'GET', body, auth = true, headers = {}, status = 200, sendOrigin=true } = {}) => {
     const url = new URL(path, endpoint); assert.equal(url.origin, endpoint.origin);
     const result = await fetch(url, { method, redirect: 'error', headers: { ...(auth && cookie ? { cookie } : {}),
-      ...(!['GET','HEAD'].includes(method) ? { origin: endpoint.origin } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body });
+      ...(sendOrigin&&!['GET','HEAD'].includes(method) ? { origin: endpoint.origin } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body });
     requests++;
     // Log only route labels and errors, never full request content, cookies or response bodies.
     if (result.status !== status) { const failure = await result.clone().json().catch(() => null); throw Error(`${method} ${url.pathname}: expected ${status}, got ${result.status} (${failure?.error?.code ?? 'non-envelope'})`); }
@@ -119,6 +128,62 @@ try {
   const readiness=await (await http('/api/readiness?scope=system')).json();assert.equal(readiness.ok,true);assert.equal(readiness.version,'development');
   await http(api+'/selection',{method:'POST',body:encode({ownerUserId:owner,target:target('missing')}),headers:{origin:'http://untrusted.test'},status:403});
   stage('runtime + auth',`schema=${schema}, version=${readiness.version}, ${migrationFiles.length} migrations; actual Worker health/readiness/login/sender; authentication/CSRF denials`);
+  if(callbackOnly){
+    const real='/api/workspace/composition/v2/send',hook='/api/webhooks/resend/real-v2',legacyHook='/api/webhooks/resend';
+    assert.equal((await (await http('/api/workspace/send-mode')).json()).data.mode,'real-v2');
+    await http(real+'/preflight',{status:503}); // no API key, dispatch remains disabled
+    const providerId=randomUUID(),draftId='synthetic-receipt-draft',operationId='real-v1.'+randomUUID(),request=encode({synthetic:'exact historic bytes'});
+    const sum=sha(Buffer.from('synthetic immutable proof')),stamp=new Date().toISOString(),key='flaremail:confirmed:'+operationId;
+    const payload=encode({type:'email.delivered',created_at:stamp,data:{email_id:providerId,to:['reader@external.test'],subject:'Private synthetic subject'}});
+    const signed=(bytes,id='msg_local_exact_delivery',secret=callbackKey,ts=String(Math.floor(Date.now()/1000)))=>({
+      'svix-id':id,'svix-timestamp':ts,'svix-signature':'v1,'+createHmac('sha256',secret).update(`${id}.${ts}.`).update(bytes).digest('base64')});
+    const receive=(bytes,{status=200,id,secret,ts,route=hook,headers={}}={})=>http(route,{method:'POST',body:bytes,status,auth:false,sendOrigin:false,
+      headers:{...signed(bytes,id,secret,ts),...headers}});
+    const absent=await receive(payload,{status:503});assert.equal((await absent.json()).code,'REAL_DELIVERY_NOT_ASSOCIATED');
+    await receive(payload,{status:401,secret:legacyCallbackKey});
+    await receive(payload,{status:401,ts:String(Math.floor(Date.now()/1000)-301)});
+    await receive(Buffer.concat([Buffer.from('{"type":"email.delivered",'),payload.subarray(1)]),{status:400});
+    assert.equal((await first('SELECT count(*) n FROM workspace_real_send_delivery_evidence')).n,0);
+    // Seed a known historical accepted synthetic operation using the actual
+    // immutable D1 triggers. This is NOT provider acceptance, no send called.
+    await run(`INSERT INTO workspace_real_send_intents(operation_id,draft_id,owner_user_id,request_sha256,preview_sha256,payload_sha256,
+      source_revision,identity_revision,executor_sha256,object_pins_sha256,outcome,reserved_at) VALUES(?,?,?,?,?,?,?,?,?,?,'unknown',?)`,
+      operationId,draftId,owner,sha(request),sum,sum,sum,sum,sum,sum,stamp);
+    await run('UPDATE workspace_real_send_intents SET claimed_at=? WHERE operation_id=?',stamp,operationId);
+    await run(`INSERT INTO workspace_messages(id,user_id,folder,direction,idempotency_key,from_name,from_email,to_name,to_email,subject,body,sent_at)
+      VALUES(?,?,'sent','outbound',?,'Owner',?,'Reader','reader@external.test','Synthetic','Body',?)`,draftId,owner,key,ownerEmail,stamp);
+    await run(`INSERT INTO workspace_delivery_statuses(message_id,user_id,status,attempts,idempotency_key,provider,last_event,last_event_at,created_at,updated_at)
+      VALUES(?,?,'submitting',1,?,'resend','submission',?,?,?)`,draftId,owner,key,stamp,stamp,stamp);
+    await run(`INSERT INTO workspace_delivery_attempts(id,message_id,user_id,attempt_number,idempotency_key,provider,status,started_at,created_at)
+      VALUES(?,?,?,1,?,'resend','submitting',?,?)`,randomUUID(),draftId,owner,key,stamp,stamp);
+    await run('UPDATE workspace_real_send_intents SET handoff_at=? WHERE operation_id=?',stamp,operationId);
+    await run(`INSERT INTO workspace_real_send_results(operation_id,draft_id,owner_user_id,executor_sha256,payload_sha256,handoff_at,observed_at,outcome,remote_status,provider_message_id)
+      VALUES(?,?,?,?,?,?,?,'accepted',200,?)`,operationId,draftId,owner,sum,sum,stamp,stamp,providerId);
+    const read=path=>http(real+path+query(draftId),{headers:receiptHeaders(operationId,request)});
+    const accepted=(await (await read('')).json()).data.operation;assert.equal(accepted.outcome,'accepted');assert.equal(accepted.retryAllowed,false);
+    assert.equal((await (await read('/delivery')).json()).data.evidence,null);
+    const result=await receive(payload);assert.deepEqual(await result.json(),{ok:true,result:'observed'});
+    assert.deepEqual(await (await receive(payload)).json(),{ok:true,result:'duplicate'});
+    const second=encode({...JSON.parse(payload),data:{email_id:providerId,to:['other@external.test']}});
+    assert.deepEqual(await (await receive(second,{id:'msg_local_second_recipient'})).json(),{ok:true,result:'already_observed'});
+    await receive(second,{status:409});
+    const old=await receive(payload,{route:legacyHook,secret:legacyCallbackKey,id:'msg_local_legacy_cross_lane'});
+    assert.deepEqual(await old.json(),{ok:true,duplicate:false,ignored:true,matched:false,messageId:null});
+    const proof=(await (await read('/delivery')).json()).data;
+    assert.equal(proof.version,2);assert.equal(proof.action,'real-send-delivery');assert.equal(proof.evidence.scope,'at-least-one-recipient');
+    assert.equal(proof.evidence.eventAt,stamp);assert.equal(proof.requestSha256,sha(request));
+    await http(real+'/delivery'+query(draftId),{auth:false,headers:receiptHeaders(operationId,request),status:401});
+    await http(real+'/delivery'+query(draftId),{headers:receiptHeaders(operationId,Buffer.from('wrong')),status:409});
+    assert.deepEqual((await (await read('')).json()).data.operation,accepted);
+    assert.deepEqual(await first('SELECT status,attempts,delivered_at FROM workspace_delivery_statuses WHERE message_id=?',draftId),{status:'submitted',attempts:1,delivered_at:null});
+    assert.equal((await first('SELECT count(*) n FROM workspace_real_send_delivery_evidence')).n,1);
+    const row=JSON.stringify(await first('SELECT * FROM workspace_real_send_delivery_evidence'));
+    assert(!row.includes('reader@external.test')&&!row.includes('Private synthetic subject'));
+    for(const table of ['workspace_outbound_events','workspace_outbound_receipts','workspace_outbound_rate_limits'])assert.equal((await first('SELECT count(*) n FROM '+table)).n,0);
+    assert.equal((await bucket.list()).objects.length,0);assert.equal(egress,0);
+    stage('signed callback and receipt','synthesized historical D1 acceptance row only; exact signed local HTTP early/invalid/replayed/known events, one immutable recipient observation, old lane ignores V2, current owner lookup after dispatch disabled, zero provider requests');
+    console.log(`PASS real-v2 delivery callback synthetic HTTP; ${requests} HTTP requests; egress=${egress}; schema=${schema}`);
+  }else{
   const raw = id => Buffer.from([
     `From: Author <${externalEmail}>`, `To: ${ownerEmail}, Reader <reader@external.test>`, 'Cc: Team <team@external.test>',
     `Reply-To: Support <${replyEmail}>`, `Message-ID: <${id}@external.test>`, 'Subject: Native synthetic source',
@@ -270,12 +335,14 @@ try {
       assert.equal(error.code,'REAL_SEND_UNAVAILABLE');assert.equal(error.retryable,false);
     }
     const absent=await http(real+query(forward.id),{headers:receiptHeaders(realPins.operationId,encode(confirm)),status:404});
+    await http(real+'/delivery'+query(forward.id),{headers:receiptHeaders(realPins.operationId,encode(confirm)),status:schema===55?404:503});
+    await http('/api/webhooks/resend/real-v2',{method:'POST',auth:false,sendOrigin:false,body:encode({}),status:503});
     assert.equal((await absent.json()).error.code,'REAL_SEND_UNCONFIRMED');
     await http(real,{method:'POST',body:encode(confirm),headers:{origin:'http://untrusted.test'},status:403});
     assert(await first('SELECT id FROM workspace_drafts WHERE id=?',forward.id));
     for(const table of ['workspace_confirmed_sends','workspace_delivery_attempts','workspace_real_send_intents','workspace_real_send_results',
       'workspace_outbound_rate_limits','workspace_outbound_receipts'])assert.equal((await first('SELECT count(*) AS n FROM '+table)).n,0);
-    if(schema===54)assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_delivery_evidence')).n,0);
+    if(schema>=54)assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_delivery_evidence')).n,0);
     stage(`schema${schema} send denial`,'formal real storage present, safe compose/reply/forward/file operations work; V1 fake and legacy direct denied; V2 capability/confirm default closed, empty scoped receipt lookup remains available; no intent, receipt, attempt, rate write or provider call');
   }
   assert.deepEqual(await rows('SELECT * FROM email_messages ORDER BY id'),before);
@@ -285,4 +352,5 @@ try {
   assert.equal(egress,0); assert.equal((await first('SELECT count(*) AS n FROM workspace_outbound_receipts WHERE provider<>\'fake\'')).n,0);
   stage('isolation','original D1/R2 versions/digests unchanged; no egress');
   console.log(`PASS native-composition synthetic HTTP; ${requests} HTTP requests; egress=${egress}; schema=${schema}; Miniflare=${mpath.split('/').find(p=>p.startsWith('miniflare@')) ?? 'locked'}`);
+  }
 } finally { await stop(); }

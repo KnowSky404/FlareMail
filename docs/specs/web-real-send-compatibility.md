@@ -11,8 +11,8 @@ batch. The existing Web behavior on schemas 42–52 is unchanged.
 `GET /api/workspace/send-mode` requires the current authenticated Owner's exact
 D1-backed session (token, actor and current expiry checked against D1).
 Returns only `{version:1,ownerUserId,schemaVersion,mode}`: `legacy` for
-supported 42–52; `real-v2` for supported 53/54. Schema54 is recognized only
-once the separately reviewed backend registry supports it. Unsupported schema,
+supported 42–52; `real-v2` for supported 53–55. Schemas 53/54 are receipt-only for real send; the separately reviewed complete
+schema55 configuration is required for new capability/preflight/confirm. Unsupported schema,
 missing/stale session or storage does not return a mode. No key or provider
 configuration is returned. It is read-only and private no-store.
 
@@ -29,7 +29,7 @@ capability GET at `/api/workspace/composition/v2/send/preflight`. 403/404/503,
 unknown responses, expiry, network failure or disabled V2 must never be
 interpreted as legacy permission. New UI must choose legacy explicitly only
 from the transport probe, retain old behavior on 42–52 and never call the
-legacy direct endpoint on 53/54.
+legacy direct endpoint on 53–55.
 
 ## Explicit saved draft and review
 

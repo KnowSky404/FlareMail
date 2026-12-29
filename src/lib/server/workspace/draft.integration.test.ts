@@ -92,12 +92,16 @@ class Bucket {
 const realMigration=readFileSync(new URL('../../../../migrations/0053_real_send_intents.sql',import.meta.url),'utf8');
 const deliveryMigration=readFileSync(new URL('../../../../migrations/0054_real_send_delivery_evidence.sql',import.meta.url),'utf8');
 const deliveryTail=deliveryMigration.slice(deliveryMigration.indexOf('CREATE TABLE workspace_real_send_delivery_evidence'));
+const depthMigration=readFileSync(new URL('../../../../migrations/0055_real_delivery_expression_depth.sql',import.meta.url),'utf8');
+const depthTail=depthMigration.slice(depthMigration.indexOf('DROP TRIGGER real_delivery_evidence_insert;'));
 const fixture = () => {
   const database = new Database(':memory:');
   // Existing historical/fake fixtures intentionally start at 52; realSetup
   // applies the exact formal 0053 migration. Do not fabricate older markers
   // atop an already migrated ledger with active guards.
-  const snapshot=readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8');
+  const currentSnapshot=readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8');
+  if(!currentSnapshot.endsWith(depthTail))throw Error('snapshot must end with 0055 depth correction');
+  const snapshot=currentSnapshot.slice(0,-depthTail.length);
   if(!snapshot.endsWith(deliveryTail))throw Error('snapshot must end with 0054 evidence');
   const latest=snapshot.slice(0,-deliveryTail.length);
   const snapshotTail=realMigration.slice(realMigration.indexOf('CREATE TABLE workspace_real_send_intents'));
@@ -1020,9 +1024,9 @@ describe('draft composition v1', () => {
     })).toBe('e2e6b2aeba0f39743492639d4d3a0b95659e54df44b049a8001c622fcbe47268');
   });
 
-  test.each([49,53,54])('exercises selection, availability, preview, confirmation and receipt through real handlers on schema %i', async (schema) => {
+  test.each([49,53,54,55])('exercises selection, availability, preview, confirmation and receipt through real handlers on schema %i', async (schema) => {
     const state = await creation(), { database,env,session,counts } = state;
-    if(schema>=53){database.exec('UPDATE workspace_schema_metadata SET schema_version=52');database.exec(realMigration);if(schema===54)database.exec(deliveryMigration);}
+    if(schema>=53){database.exec('UPDATE workspace_schema_metadata SET schema_version=52');database.exec(realMigration);if(schema>=54)database.exec(deliveryMigration);if(schema===55)database.exec(depthMigration);}
     const token = 'synthetic-route-token';
     database.query("UPDATE workspace_sessions SET token_hash=? WHERE id='session-1'").run(await hashSessionToken(token));
     const event = (path: string,body: unknown,headers: Record<string,string> = {},auth = true) => {
@@ -1843,6 +1847,8 @@ describe('draft composition v1', () => {
     }
     const oldDraft=database.query('SELECT * FROM workspace_drafts').get();
     database.exec(realMigration);
+    database.exec(deliveryMigration);
+    database.exec(depthMigration);
     expect(database.query('SELECT * FROM workspace_drafts').get()).toEqual(oldDraft);
     DB.enforceD1Bindings=true;
     const actor={...session,...a},current=await loadComposition(env,actor,target,true);
@@ -1874,11 +1880,12 @@ describe('draft composition v1', () => {
       calls:()=>({preparations,providerCalls}),poison:()=>{poison=true;}};
   }
 
-  test.each([53,54])('formal schema %i retains ordinary typed compose, body edit and attachment CRUD without any send intent',async(schema)=>{
+  test.each([53,54,55])('formal schema %i retains ordinary typed compose, body edit and attachment CRUD without any send intent',async(schema)=>{
     const f=await fileSetup();
     f.database.exec('UPDATE workspace_schema_metadata SET schema_version=52');
     f.database.exec(realMigration);
-    if(schema===54)f.database.exec(deliveryMigration);
+    if(schema>=54)f.database.exec(deliveryMigration);
+    if(schema===55)f.database.exec(depthMigration);
     const {senders}=await listCreateSenders(f.DB as unknown as D1Database,a);
     const created=await createDraft(f.env,a,bytes({ownerUserId:a.userId,operationId:op(),from:senders[0],to:[],cc:[],bcc:[],subject:'New',body:'New body'}));
     expect(created).toMatchObject({action:'create',outcome:'committed'});
@@ -1898,7 +1905,7 @@ describe('draft composition v1', () => {
     expect(f.database.query('SELECT count(*) n FROM workspace_real_send_intents').get()).toEqual({n:0});
   });
 
-  test('formal schema53 reserved unconsumed drafts are read-only before staging any ordinary edit object',async()=>{
+  test('formal schema55 reserved unconsumed drafts are read-only before staging any ordinary edit object',async()=>{
     const f=await realSetup(false);
     const orig=f.DB.prepare.bind(f.DB);
     f.DB.prepare=(sql:string)=>{
@@ -2407,7 +2414,7 @@ describe('draft composition v1', () => {
   test('staged real send is unavailable on all existing schema versions and leaves ordinary schema52/fake contracts alone',async()=>{
     const f=await realSetup(false);
     expect(await hasStagedRealSendStorage(f.env.DB)).toBe(true);
-    expect((await getWorkspaceCapabilities(f.env)).drafts).toBe(true); // formal 53 safe ordinary reads
+    expect((await getWorkspaceCapabilities(f.env)).drafts).toBe(true); // formal 55 safe ordinary reads
     for(const version of [43,44,48,49,50,51,52]){
       f.database.query("UPDATE workspace_schema_metadata SET schema_version=? WHERE schema_name='flaremail'").run(version);
       expect(await hasStagedRealSendStorage(f.env.DB)).toBe(false);
@@ -2415,10 +2422,15 @@ describe('draft composition v1', () => {
       expect((await getWorkspaceCapabilities(f.env)).drafts).toBe(true);
     }
     f.database.exec("UPDATE workspace_schema_metadata SET schema_version=53 WHERE schema_name='flaremail'");
+    expect(await hasStagedRealSendStorage(f.env.DB)).toBe(true);
+    await expect(f.preflight()).rejects.toMatchObject({status:503});
+    f.database.exec("UPDATE workspace_schema_metadata SET schema_version=54 WHERE schema_name='flaremail'");
+    await expect(f.preflight()).rejects.toMatchObject({status:503});
+    f.database.exec("UPDATE workspace_schema_metadata SET schema_version=55 WHERE schema_name='flaremail'");
     await expect(f.preflight({operationId:'confirmed-v1.'+crypto.randomUUID()})).rejects.toMatchObject({status:400});
     const fakeEnv={...f.env,APP_ENV:'test',ALLOW_FAKE_SERVICES:'true',OUTBOUND_PROVIDER:'fake'} as CloudflareEnv;
-    // Direct fake helper cannot claim on 53, even though safe ordinary
-    // runtime reads, draft writes and typed selection now accept 53.
+    // Direct fake helper cannot claim on 55, even though safe ordinary
+    // runtime reads, draft writes and typed selection now accept 55.
     const {to:_,cc:__,...fakePins}=f.pins;
     await expect(preflightSend(fakeEnv,f.actor,bytes({...fakePins,operationId:'confirmed-v1.'+crypto.randomUUID()}))).rejects.toMatchObject({status:409});
     expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});

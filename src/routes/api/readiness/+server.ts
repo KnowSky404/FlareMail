@@ -1,5 +1,5 @@
-import { hasStagedRealSendStorage } from '$lib/server/db/real-send';
-import { hasRealDeliveryEvidenceStorage } from '$lib/server/db/real-send-delivery';
+import { hasStagedRealSendStorage,hasRealSubmissionStorage } from '$lib/server/db/real-send';
+import { hasHistoricalRealDeliveryStorage } from '$lib/server/db/real-send-delivery';
 import { hasSendStorage } from '$lib/server/db/confirmed-send';
 import { hasFileStorage } from '$lib/server/db/draft-files';
 import { hasCreateStorage } from '$lib/server/db/draft-create';
@@ -15,6 +15,8 @@ import { listManagedMailDomains } from '$lib/server/db/mail-identities';
 import { isSupportedWorkspaceSchemaVersion, isWorkspaceRuntimeSchemaVersion } from '$lib/server/db/schema-version';
 import { hasInteractiveTelegramTables } from '$lib/server/db/telegram';
 import { isValidResendWebhookSecret } from '$lib/server/resend-webhook';
+import { realV2SubmissionPolicy } from '$lib/server/outbound/real-v2-policy';
+import { findWorkspaceOwnerId } from '$lib/server/db/users';
 import { readInboundRouting } from '$lib/server/inbound/routing-ownership';
 import { readPreInboundBindings } from '$lib/server/inbound/pre-inbound';
 import { getRequestId, withApiHandler } from '$lib/server/http/api';
@@ -74,7 +76,7 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
   if ((version.schema_version === 51 || version.schema_version === 52) && !await hasSendStorage(db)) return false;
   if (version.schema_version >= 52 && !await hasFilingStorage(db)) return false;
   if (version.schema_version >= 53 && !await hasStagedRealSendStorage(db)) return false;
-  if (version.schema_version === 54 && !await hasRealDeliveryEvidenceStorage(db)) return false;
+  if (version.schema_version >= 54 && !await hasHistoricalRealDeliveryStorage(db)) return false;
   return !isSupportedWorkspaceSchemaVersion(version?.schema_version) || await hasInteractiveTelegramTables(db);
 }
 
@@ -86,24 +88,30 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
   const env = platform?.env as CloudflareEnv | undefined;
   const validation = validateEnvironment((env ?? {}) as unknown as Record<string, unknown>);
   const usesResend = validation.config.outboundProvider?.toLowerCase() === 'resend';
-  const resendKeyMissing = systemOnly && usesResend && !validation.config.hasResendApiKey;
+  const realV2Requested = systemOnly && env?.REAL_V2_ENABLED === 'true';
+  const invalidRealV2Flag = systemOnly && env?.REAL_V2_ENABLED !== undefined &&
+    env.REAL_V2_ENABLED !== 'true' && env.REAL_V2_ENABLED !== 'false';
+  const realPolicy = realV2Requested && env?.REAL_V2_OWNER_USER_ID
+    ? realV2SubmissionPolicy(env,env.REAL_V2_OWNER_USER_ID) : null;
+  // Old <=52 checks remain intact unless the dedicated real-v2 mode is
+  // deliberately selected. Invalid V2 never falls back to a legacy provider.
+  const resendKeyMissing = systemOnly && !realV2Requested && usesResend && !validation.config.hasResendApiKey;
   const productionSystem = systemOnly && validation.config.appEnv === 'production';
-  const sendProviderMissing = productionSystem && !validation.config.outboundProvider;
+  const sendProviderMissing = productionSystem && !realV2Requested && !validation.config.outboundProvider;
   const resendPreview = systemOnly && validation.config.appEnv === 'preview' && usesResend;
   const signingSecret = env?.RESEND_WEBHOOK_SECRET?.trim() ?? '';
-  const resendWebhookInvalid = (productionSystem || resendPreview) && !isValidResendWebhookSecret(signingSecret);
-  const configurationReady = validation.ok && !resendKeyMissing && !resendWebhookInvalid && !sendProviderMissing;
+  const resendWebhookInvalid = !realV2Requested && (productionSystem || resendPreview) && !isValidResendWebhookSecret(signingSecret);
+  let configurationReady = validation.ok && !resendKeyMissing && !resendWebhookInvalid && !sendProviderMissing &&
+    !invalidRealV2Flag && (!realV2Requested || realPolicy!==null);
   if (!configurationReady) {
     console.error(JSON.stringify({
-      level: 'error',
-      event: 'readiness_check_failed',
-      requestId,
-      code: 'CONFIG_INVALID',
+      level: 'error', event: 'readiness_check_failed', requestId, code: 'CONFIG_INVALID',
       diagnostics: [
         ...validation.errors.map(({ code }) => code),
         ...(resendKeyMissing ? ['missing_resend_api_key'] : []),
         ...(sendProviderMissing ? ['missing_outbound_provider'] : []),
-        ...(resendWebhookInvalid ? [signingSecret ? 'invalid_resend_webhook_secret' : 'missing_resend_webhook_secret'] : [])
+        ...(resendWebhookInvalid ? [signingSecret ? 'invalid_resend_webhook_secret' : 'missing_resend_webhook_secret'] : []),
+        ...(invalidRealV2Flag || (realV2Requested&&!realPolicy) ? ['invalid_real_v2_policy'] : [])
       ]
     }));
   }
@@ -129,6 +137,23 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
     try {
       schemaReady = await hasSupportedWorkspaceSchema(env.DB);
       schemaCode = 'SCHEMA_NOT_READY';
+      if(schemaReady&&systemOnly){
+        if(realV2Requested){
+          // Exact complete 55 only. This read-only readiness check neither
+          // calls Resend nor asserts live provider/recipient delivery evidence.
+          schemaReady=await hasRealSubmissionStorage(env.DB);
+          if(!env.REAL_V2_OWNER_USER_ID||await findWorkspaceOwnerId(env.DB)!==env.REAL_V2_OWNER_USER_ID){
+            configurationReady=false;
+            console.error(JSON.stringify({level:'error',event:'readiness_check_failed',requestId,code:'CONFIG_INVALID',diagnostics:['real_v2_owner_mismatch']}));
+          }
+        }else if((productionSystem||resendPreview)&&usesResend){
+          const marker=await env.DB.prepare("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").first<{schema_version:number}>();
+          if((marker?.schema_version??0)>=53){
+            configurationReady=false;
+            console.error(JSON.stringify({level:'error',event:'readiness_check_failed',requestId,code:'CONFIG_INVALID',diagnostics:['legacy_outbound_not_supported_on_real_schema']}));
+          }
+        }
+      }
       if (schemaReady && !systemOnly) {
         const queue = await env.DB.prepare(`
           SELECT

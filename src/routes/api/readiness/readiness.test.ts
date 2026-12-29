@@ -83,7 +83,7 @@ describe('/api/readiness', () => {
 
   test('reports a missing production webhook secret through authenticated system readiness', async () => {
     using database = new Database(':memory:');
-    applyMigrations(database);
+    applyMigrations(database,'0052_filing_generation.sql');
     const env = {
       APP_ENV: 'production', OUTBOUND_PROVIDER: 'resend', RESEND_API_KEY: 'synthetic-key',
       DB: new D1(database), BUCKET: { async head() { return null; } }
@@ -175,10 +175,32 @@ describe('/api/readiness', () => {
     }
   });
 
-  test('schema 54 requires all immutable delivery evidence storage without enabling any new send',async()=>{
-    for(const missing of ['DROP TRIGGER real_delivery_evidence_insert','DROP TRIGGER real_delivery_evidence_update','DROP TRIGGER real_delivery_evidence_delete','DROP TABLE workspace_real_send_delivery_evidence']){
+  test('production real-v2 system readiness requires complete schema55, exact owner and both separate lanes',async()=>{
+    const secret=`whsec_${btoa(String.fromCharCode(...new Uint8Array(32).fill(7)))}`;
+    const base={APP_ENV:'production',REAL_V2_ENABLED:'true',REAL_V2_PROVIDER:'resend',REAL_V2_OWNER_USER_ID:'owner-1',
+      REAL_V2_RESEND_API_KEY:'re_synthetic_only_no_provider',REAL_V2_WEBHOOK_ENABLED:'true',REAL_V2_RESEND_WEBHOOK_SECRET:secret,
+      BUCKET:{async head(){return null;}}};
+    for(const version of [53,54,55]){
+      using db=new Database(':memory:');applyMigrations(db,version===53?'0053_real_send_intents.sql':version===54?'0054_real_send_delivery_evidence.sql':'0055_real_delivery_expression_depth.sql');
+      db.exec("INSERT INTO workspace_users(id,name,role,email) VALUES('owner-1','Owner','Owner','owner@example.test');INSERT INTO workspace_owner VALUES(1,'owner-1')");
+      const env={...base,DB:new D1(db)},probe=(change:Record<string,unknown>={})=>GET(event({...env,...change},'real-v2-system',true,'?scope=system'));
+      const correct=await probe();expect(correct.status).toBe(version===55?200:503);
+      const before=db.query('SELECT total_changes() n').get();
+      for(const change of [{REAL_V2_WEBHOOK_ENABLED:'false'},{REAL_V2_RESEND_WEBHOOK_SECRET:undefined},{REAL_V2_RESEND_API_KEY:'bad'},
+        {REAL_V2_OWNER_USER_ID:'other'},{REAL_V2_ENABLED:'TRUE'},{RESEND_WEBHOOK_SECRET:secret.slice(6).replace(/=+$/,'')},
+        {OUTBOUND_PROVIDER:'resend'},{ALLOW_FAKE_SERVICES:'true'},{AUTO_REPLY_ENABLED:'true'},
+        {REAL_V2_ENABLED:'false',OUTBOUND_PROVIDER:'resend',RESEND_API_KEY:'legacy',RESEND_WEBHOOK_SECRET:secret}]){
+        const failed=await probe(change);expect(failed.status).toBe(503);expect(await failed.json()).toMatchObject({error:{code:'CONFIG_INVALID'}});
+      }
+      expect(db.query('SELECT total_changes() n').get()).toEqual(before);
+      expect((await health(db,{...env,REAL_V2_ENABLED:'false'})).status).toBe(200);
+    }
+  });
+
+  test.each([54,55])('schema %i requires all immutable delivery evidence storage without enabling any new send by default',async(schema)=>{
+    for(const missing of [schema===54?'DROP TRIGGER real_delivery_evidence_insert':'DROP TRIGGER real_delivery_evidence_insert_v55','DROP TRIGGER real_delivery_evidence_update','DROP TRIGGER real_delivery_evidence_delete','DROP TABLE workspace_real_send_delivery_evidence']){
       using database=new Database(':memory:');
-      applyMigrations(database,'0054_real_send_delivery_evidence.sql');
+      applyMigrations(database,schema===54?'0054_real_send_delivery_evidence.sql':'0055_real_delivery_expression_depth.sql');
       expect((await health(database)).status).toBe(200);
       database.exec(missing);
       expect((await health(database)).status).toBe(503);

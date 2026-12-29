@@ -1,6 +1,6 @@
 /** Real built Worker + isolated Workerd/D1/R2: D1 depth and one-shot send. Never forwards external requests. */
 import assert from 'node:assert/strict';
-import { randomBytes, scryptSync, randomUUID, createHash } from 'node:crypto';
+import { randomBytes, scryptSync, randomUUID, createHash, createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -22,6 +22,7 @@ const bundleHash=createHash('sha256');
 for(const path of modules){const bytes=await readFile(resolve(dir,'bundle',path));bundleHash.update(path+'\0'+bytes.length+'\0').update(bytes);}
 console.log('SOURCE',source,'tree='+tree,'bundle-js-sha256='+bundleHash.digest('hex'));
 const owner='synthetic-owner', addressId='synthetic-address',domainId='synthetic-domain';
+const webhookKey=randomBytes(32);
 let providerCalls=[],unexpectedEgress=0;
 const config=convertV4MiniflareOptions({
   host:'127.0.0.1',port:0,telemetry:{enabled:false},compatibilityDate:local.compatibilityDate,compatibilityFlags:local.compatibilityFlags,
@@ -31,7 +32,8 @@ const config=convertV4MiniflareOptions({
   // APP_ENV preview exercises the exact deployed handler, not a test-only route.
   bindings:{APP_ENV:'preview',AUTH_MODE:'local',ALLOW_FAKE_SERVICES:'false',
     AUTO_REPLY_ENABLED:'false',INBOUND_NOTIFICATION_ENABLED:'false',TELEGRAM_ENABLED:'false',
-    REAL_V2_ENABLED:'true',REAL_V2_PROVIDER:'resend',REAL_V2_OWNER_USER_ID:owner,REAL_V2_RESEND_API_KEY:'re_SYNTHETIC_INVALID_ONLY_NOT_A_REAL_KEY'},
+    REAL_V2_ENABLED:'true',REAL_V2_PROVIDER:'resend',REAL_V2_OWNER_USER_ID:owner,REAL_V2_RESEND_API_KEY:'re_SYNTHETIC_INVALID_ONLY_NOT_A_REAL_KEY',
+    REAL_V2_WEBHOOK_ENABLED:'true',REAL_V2_RESEND_WEBHOOK_SECRET:'whsec_'+webhookKey.toString('base64')},
   d1Databases:{DB:'web-real-composer-synthetic'},r2Buckets:{BUCKET:'web-real-composer-synthetic'},kvNamespaces:{OAUTH_KV:'web-real-composer-synthetic'},
   outboundService:async request=>{
     if(request.url!=='https://api.resend.com/emails'||request.method!=='POST'){
@@ -51,12 +53,12 @@ const mf=new Miniflare(config);
 try{
   const endpoint=await mf.ready;assert.equal(endpoint.hostname,'127.0.0.1');
   const db=await mf.getD1Database('DB'), first=(sql,...args)=>db.prepare(sql).bind(...args).first(),run=(sql,...args)=>db.prepare(sql).bind(...args).run();
-  const migrationFiles=(await readdir(resolve(root,'migrations'))).filter(f=>/^\d+.*\.sql$/u.test(f)&&Number(f.slice(0,4))<=53).sort();
+  const migrationFiles=(await readdir(resolve(root,'migrations'))).filter(f=>/^\d+.*\.sql$/u.test(f)&&Number(f.slice(0,4))<=55).sort();
   const parser='import json,sqlite3,sys\nfor p in sys.argv[1:]:\n s="";a=[]\n for l in open(p,encoding="utf-8"):\n  s+=l\n  if sqlite3.complete_statement(s):\n   a.append(s.strip());s=""\n if s.strip() and any(x.strip() and not x.lstrip().startswith("--") for x in s.splitlines()): raise ValueError("unfinished SQL")\n print(json.dumps(a))';
   const parsed=spawnSync('python3',['-c',parser,...migrationFiles.map(f=>resolve(root,'migrations',f))],{encoding:'utf8',maxBuffer:8*1024*1024});
   assert.equal(parsed.status,0);
   for(const line of parsed.stdout.trim().split('\n')){const statements=JSON.parse(line);if(statements.length)await db.batch(statements.map(s=>db.prepare(s)));}
-  assert.equal((await first("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'")).schema_version,53);
+  assert.equal((await first("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'")).schema_version,55);
   const pass=randomBytes(24).toString('base64url'),salt=randomBytes(16);
   const hash=`scrypt-v1$65536$8$2$${salt.toString('base64url')}$${scryptSync(pass,salt,32,{N:65536,r:8,p:2,maxmem:96*1024*1024}).toString('base64url')}`;
   await run("INSERT INTO workspace_users(id,name,role,email,forwarding_enabled) VALUES(?,'Synthetic owner','Owner','owner@native.test',0)",owner);
@@ -68,9 +70,9 @@ try{
   let cookie='';
   const sha=b=>createHash('sha256').update(b).digest('hex');
   const v1='/api/workspace/composition/v1',v2='/api/workspace/composition/v2/send';
-  async function http(path,{method='GET',body,headers={},status=200}={}){
+  async function http(path,{method='GET',body,headers={},status=200,auth=true,sendOrigin=true}={}){
     const url=new URL(path,endpoint);assert.equal(url.origin,endpoint.origin);
-    const response=await fetch(url,{method,redirect:'error',headers:{...(cookie?{cookie}:{}),...(method!=='GET'?{origin:endpoint.origin}:{}),...(body?{'content-type':'application/json'}:{}),...headers},body});
+    const response=await fetch(url,{method,redirect:'error',headers:{...(auth&&cookie?{cookie}:{}),...(sendOrigin&&method!=='GET'?{origin:endpoint.origin}:{}),...(body?{'content-type':'application/json'}:{}),...headers},body});
     if(response.status!==status){const problem=await response.json().catch(()=>null);throw Error(method+' '+url.pathname+' expected '+status+' got '+response.status+' '+(problem?.error?.code??''));}
     return response;
   }
@@ -79,6 +81,8 @@ try{
   const login=await post('/api/workspace/session',{username:'syntheticowner',password:pass,remember:false});
   cookie=login.headers.getSetCookie().find(c=>/session=/u.test(c))?.split(';')[0]??'';assert(cookie);
   assert.deepEqual((await(await http(v2+'/preflight')).json()).data,{version:2,action:'real-send',simulation:false,available:true});
+  assert.equal((await(await http('/api/readiness?scope=system')).json()).ok,true);
+  assert.equal(providerCalls.length,0);
   const recipient={name:'Reader',email:'recipient@external.test'};
   const target=id=>({entityKind:'draft',folder:'drafts',id,addressId,domainId});
   const select=t=>data(v1+'/selection',{ownerUserId:owner,target:t});
@@ -127,7 +131,23 @@ try{
   assert.equal(providerCalls.length,0);assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_intents')).n,0);
   assert.equal((await first('SELECT subject FROM workspace_drafts WHERE id=?',stale.target.id)).subject,'Changed synthetic stale');
   const inline=await create('Synthetic accepted','Initial short body');assert.equal(inline.bodyRevision,null);
-  await send(inline,'accepted');assert.equal(providerCalls.length,1);
+  const accepted=await send(inline,'accepted');assert.equal(providerCalls.length,1);
+  const deliveryPath=v2+'/delivery?entityKind=draft&folder=drafts&id='+encodeURIComponent(inline.target.id);
+  const deliveryHeaders={'x-composition-operation-id':accepted.operationId,'x-composition-request-sha256':accepted.requestSha256};
+  assert.equal((await(await http(deliveryPath,{headers:deliveryHeaders})).json()).data.evidence,null);
+  const eventAt=new Date().toISOString(),payload=JSON.stringify({type:'email.delivered',created_at:eventAt,
+    data:{email_id:accepted.providerMessageId,to:[recipient.email],subject:'Synthetic accepted'}});
+  const svixId='msg_synthetic_combined_delivery',timestamp=String(Math.floor(Date.now()/1000));
+  const signature='v1,'+createHmac('sha256',webhookKey).update(`${svixId}.${timestamp}.${payload}`).digest('base64');
+  const callback=()=>http('/api/webhooks/resend/real-v2',{method:'POST',auth:false,sendOrigin:false,body:payload,
+    headers:{'svix-id':svixId,'svix-timestamp':timestamp,'svix-signature':signature}});
+  assert.deepEqual(await(await callback()).json(),{ok:true,result:'observed'});
+  assert.deepEqual(await(await callback()).json(),{ok:true,result:'duplicate'});
+  const proof=(await(await http(deliveryPath,{headers:deliveryHeaders})).json()).data;
+  assert.equal(proof.evidence.scope,'at-least-one-recipient');assert.equal(proof.evidence.eventAt,eventAt);
+  assert.equal(proof.requestSha256,accepted.requestSha256);assert.equal(providerCalls.length,1);
+  assert.deepEqual(await first('SELECT status,delivered_at,attempts FROM workspace_delivery_statuses WHERE message_id=?',inline.target.id),{status:'submitted',delivered_at:null,attempts:1});
+  assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_delivery_evidence')).n,1);
   const large=await create('Synthetic unknown','Long body '.repeat(60000),10);assert(large.bodyRevision);assert.equal(large.attachments.length,10);
   await send(large,'unknown');assert.equal(providerCalls.length,2);
   assert.equal(providerCalls[1].attachments.length,10);
@@ -135,5 +155,5 @@ try{
   const redir=await send(redirect,'unknown');assert.equal(redir.remoteStatus,307);assert.equal(providerCalls.length,3);
   assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_results')).n,3);
   assert.equal(unexpectedEgress,0);
-  console.log('PASS actual Workerd D1 reservation/claim/handoff/result/GET/replay: inline accepted; large typed body and 10 R2 attachments unknown; 3 synthetic calls incl redirect denied, 0 external egress.');
+  console.log('PASS actual Workerd D1 reservation/claim/handoff/result/GET/replay: inline accepted + exact signed individual-recipient evidence; large typed body and 10 R2 attachments unknown; 3 synthetic calls incl redirect denied, 0 external egress.');
 }finally{await mf.dispose();}

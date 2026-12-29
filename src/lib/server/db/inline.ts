@@ -34,7 +34,7 @@ export function inlineSource(db: D1Database, a: Actor, target: InlineTarget) {
     JOIN workspace_sessions s ON s.id=? AND s.user_id=actor.owner
     JOIN workspace_filing_clock v ON v.singleton=1 JOIN workspace_send_clock i ON i.singleton=1
   WHERE (t.archivedAt IS NOT NULL)=? AND t.addressEmail COLLATE BINARY=?
-    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (52,53,54))
+    AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (52,53,54,55))
     AND (t.bodyId IS NOT NULL OR (t.inlineSource=1 AND length(CAST(m.html_body AS BLOB)) BETWEEN 1 AND 65532))
     AND (SELECT count(*) FROM files)<=50
     AND NOT EXISTS (SELECT 1 FROM files WHERE user_id<>actor.owner OR length(content_id)>256 OR

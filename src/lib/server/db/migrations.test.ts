@@ -693,7 +693,8 @@ describe('versioned D1 migrations', () => {
       '0051_confirmed_send.sql',
       '0052_filing_generation.sql',
       '0053_real_send_intents.sql',
-      '0054_real_send_delivery_evidence.sql'
+      '0054_real_send_delivery_evidence.sql',
+      '0055_real_delivery_expression_depth.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1222,7 +1223,7 @@ test('0052 preserves 51 claims and separately observes metadata ABA on both sour
   expect(generation()).toEqual({ generation: 4 });
 });
 
-test('real append-only 43 to 54 preserves historical inbox ownership, stored draft bytes and old delivery facts',()=>{
+test('real append-only 43 to 55 preserves historical inbox ownership, stored draft bytes and old delivery facts',()=>{
   using db=createDatabase();
   applyMigrationsThrough(db,'0043_mcp_integration.sql');
   db.exec(`INSERT INTO workspace_users(id,name,role,email) VALUES('owner','Owner','Owner','owner@example.test');
@@ -1244,7 +1245,7 @@ test('real append-only 43 to 54 preserves historical inbox ownership, stored dra
   expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
   applyMigrations(db);
   expect(query()).toEqual(before);
-  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:54});
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:55});
   expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
   expect(tableCount(db,'workspace_real_send_intents')).toBe(0);
   expect(tableCount(db,'workspace_real_send_results')).toBe(0);
@@ -1253,13 +1254,14 @@ test('real append-only 43 to 54 preserves historical inbox ownership, stored dra
 
 test('formal 0053 preserves the real 52 schema and permanently fences reservation/claim/handoff', () => {
   const candidate=readFileSync(join(migrationsDirectory,'0053_real_send_intents.sql'),'utf8');
-  expect(migrationFiles).toHaveLength(54);
-  expect(FLAREMAIL_SCHEMA_VERSION).toBe(54);
+  expect(migrationFiles).toHaveLength(55);
+  expect(FLAREMAIL_SCHEMA_VERSION).toBe(55);
   expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(52)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(53)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(54)).toBe(true);
-  expect(isWorkspaceRuntimeSchemaVersion(55)).toBe(false);
+  expect(isWorkspaceRuntimeSchemaVersion(55)).toBe(true);
+  expect(isWorkspaceRuntimeSchemaVersion(56)).toBe(false);
   using db=createDatabase();
   applyMigrationsThrough(db,'0052_filing_generation.sql');
   db.exec(`INSERT INTO workspace_confirmed_sends VALUES('fake','old-draft','owner',printf('%064d',1),printf('%064d',2),'unknown','now',NULL);
@@ -1315,5 +1317,23 @@ test('0054 requires exactly prior 53, is append-only and rejects repeated migrat
   expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:54});
   expect(db.query("SELECT type,name,sql FROM sqlite_master WHERE name<>'workspace_schema_metadata' AND name NOT LIKE 'sqlite_autoindex_workspace_real_send_delivery_evidence_%' AND name NOT LIKE 'real_delivery_evidence_%' AND name<>'workspace_real_send_delivery_evidence' ORDER BY name").all()).toEqual(all);
   expect(()=>db.transaction(()=>db.exec(candidate))()).toThrow();
+  expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
+});
+
+
+test('0055 preserves every 0054 exact predicate token, changes only the balanced insert guard, requires previous 54',()=>{
+  const update=readFileSync(join(migrationsDirectory,'0055_real_delivery_expression_depth.sql'),'utf8');
+  using db=createDatabase();applyMigrationsThrough(db,'0053_real_send_intents.sql');
+  expect(()=>db.transaction(()=>db.exec(update))()).toThrow();
+  db.transaction(()=>db.exec(readFileSync(join(migrationsDirectory,'0054_real_send_delivery_evidence.sql'),'utf8')))();
+  const others=()=>db.query("SELECT type,name,sql FROM sqlite_master WHERE name NOT IN ('real_delivery_evidence_insert','real_delivery_evidence_insert_v55') ORDER BY name").all();
+  const original=db.query("SELECT sql FROM sqlite_master WHERE name='real_delivery_evidence_insert'").get() as {sql:string};
+  const before=others();db.transaction(()=>db.exec(update))();
+  const balanced=db.query("SELECT sql FROM sqlite_master WHERE name='real_delivery_evidence_insert_v55'").get() as {sql:string};
+  const tokens=(sql:string)=>sql.replace(/[()\s]/gu,'');
+  expect(tokens(balanced.sql)).toEqual(tokens(original.sql.replace('schema_version=54','schema_version=55').replace('CREATE TRIGGER real_delivery_evidence_insert ','CREATE TRIGGER real_delivery_evidence_insert_v55 ')));
+  expect(others()).toEqual(before);
+  expect(db.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:55});
+  expect(()=>db.transaction(()=>db.exec(update))()).toThrow();
   expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
 });

@@ -72,8 +72,8 @@ All entries in target `vars` are strings. Worker secrets use the separate target
 | Cloudflare APIs in FlareMail | Add the account ID as `CLOUDFLARE_ACCOUNT_ID` in the target's `vars`. Bind one Worker Secret named `FLAREMAIL_CLOUDFLARE_API_TOKEN` for diagnostics and Email Routing. Set `FLAREMAIL_CLOUDFLARE_ROUTING_MODE` to `read` for discovery and health checks or `manage` for route creation and deletion. The default `off` enables diagnostics only. Set `MAIL_IDENTITY_WORKER_NAME` to the receiving Worker when using domain onboarding or sync. [Minimum permissions](#cloudflare-runtime-token-permissions) |
 | Automatic messages | New installs leave `AUTO_REPLY_ENABLED` and `INBOUND_NOTIFICATION_ENABLED` off. When needed, set `OUTBOUND_FROM_EMAIL` to a verified sender, set `NOTIFICATION_EMAIL` for inbound notifications, and customize message text or prefixes as needed. Workspace mail uses the selected managed sender. |
 | Telegram | Set `TELEGRAM_ENABLED=true`, a real `TELEGRAM_BOT_USERNAME`, and the `TELEGRAM_BOT_TOKEN` Secret. `TELEGRAM_WEBHOOK_SECRET` is optional and the default timeout is 5 seconds. Keep Worker traces disabled. The username placeholder in the template can be left out of private targets with Telegram disabled. [Telegram setup](docs/TELEGRAM.md) |
-| Native inline images v1 (optional) | Requires schema 52, 53 or 54 and the same approved proof root as collection details. The Worker derives a separate inline session key. A missing or invalid root disables v1. Rotation invalidates all outstanding slots. No new binding or migration. For rollback, withdraw native v1 requests and use plain text. Check local MIME fixtures and hosted CPU, D1 scans for shared keys and R2 reads separately before release. |
-| Collection details (optional) | Requires schema 46 through 54 and the approved result-proof secret below. A separate domain-specific derivation isolates collection proofs from search. Missing or invalid material disables both collection routes. Rotation invalidates existing selections and cursors. No new configuration or migration. Roll back by removing the opt-in collection readers while keeping existing schema and search access. |
+| Native inline images v1 (optional) | Requires schema 52, 53, 54 or 55 and the same approved proof root as collection details. The Worker derives a separate inline session key. A missing or invalid root disables v1. Rotation invalidates all outstanding slots. No new binding or migration. For rollback, withdraw native v1 requests and use plain text. Check local MIME fixtures and hosted CPU, D1 scans for shared keys and R2 reads separately before release. |
+| Collection details (optional) | Requires schema 46 through 55 and the approved result-proof secret below. A separate domain-specific derivation isolates collection proofs from search. Missing or invalid material disables both collection routes. Rotation invalidates existing selections and cursors. No new configuration or migration. Roll back by removing the opt-in collection readers while keeping existing schema and search access. |
 | Active search proofs (optional) | Enabling these two routes requires separate approval for a dedicated Worker Secret `SEARCH_PROOF_SIGNING_KEY`. Use 32 bytes from a cryptographically secure random source encoded as 64 lowercase hex characters, independent for each target. Never reuse other credentials or log the value. Missing, malformed or repeated-byte keys disable both routes with 503. Rotation invalidates existing search proofs, revisions and cursors. Legacy Web search works without this binding. |
 | Mail AI | Set the `AI_SETTINGS_KEY` Secret before saving provider credentials in **Settings → AI settings**. Preserve the same key for existing encrypted settings. [AI setup](docs/AI.md) |
 | Remote MCP | Set `MCP_PUBLIC_URL` to the canonical origin plus `/mcp` and add the target's `oauthKvId` for its dedicated KV namespace. Enable MCP in **Settings → Integrations**. [MCP setup](docs/MCP.md) |
@@ -197,17 +197,19 @@ Telegram 交互需要迁移 0044。先核对读取该 D1 的所有 Worker 均兼
 Follow the [MCP deployment guide](docs/MCP.md) for optional KV, URL and Access configuration, migration 0043, PRE acceptance and rollback.
 
 
-### Schema 53/54 real-send source compatibility (deployment NOT approved)
+### Schema 53–55 real-send source compatibility (deployment NOT approved)
 
-0053 and 0054 are formal append-only migrations in source only. 0053 creates
+0053–0055 are formal append-only migrations in source only. 0053 creates
 an empty real intent ledger and immutable result evidence with atomic guards;
 0054 independently records at least one signed recipient delivery observation,
-not full delivery for multi-recipient mail. No
+not full delivery for multi-recipient mail. 0055 preserves 0054 exactly and
+replaces only its insert guard with a distinct versioned trigger using a logically equivalent balanced Boolean
+tree after actual Workerd D1 rejected the earlier expression depth. No
 configuration or deployment activates actual dispatch here. The real-v2
 HTTP source is default closed; safe typed draft,
-file, text, read and organization scopes accept 53/54, but legacy direct
-send/retry deliberately fail closed on both and simulation V1 stays 51–52.
-**Do not apply 0053 or 0054 to shared PRE or production.** All actual inbound
+file, text, read and organization scopes accept 53–55, but legacy direct
+send/retry deliberately fail closed on all three and simulation V1 stays 51–52.
+**Do not apply 0053–0055 to shared PRE or production.** All actual inbound
 writers, deployed Web/native readers, scheduled jobs and legacy endpoints
 must first be upgraded to verified compatible builds and old in-flight
 requests drained. Existing production inbound routing into shared PRE makes
@@ -228,7 +230,15 @@ legacy outbound, with no configurable endpoint. No production configuration,
 shared PRE migration or provider callback is implied. Before any rollout,
 prove new and old writers' schema compatibility, isolated PRE, signed delivery
 receipt, incumbent Web send parity, and exact private runtime configuration.
-Disabling real send does not disable authorized receipt lookup. In this
-transitional source batch, schema 54 can recover existing receipts but
-cannot reserve or dispatch a new send. The final runtime gate must require
-schema 54 and the dedicated signed callback configuration.
+Disabling real send does not disable authorized submission receipt lookup.
+New dispatch requires complete 55 and both explicit lanes; schemas 53/54
+remain submission lookup-only. `REAL_V2_WEBHOOK_ENABLED=true` and dedicated secret
+`REAL_V2_RESEND_WEBHOOK_SECRET` must validate independently of the send key
+(the callback may remain active after disable), with the exact same current
+Owner/provider. Production system readiness verifies this complete schema55 policy,
+not actual provider receipt. Subscribe only the separate
+`/api/webhooks/resend/real-v2` endpoint to `email.delivered` for the isolated
+authorized provider namespace. Unknown signed IDs are notification-retry
+503, not resend; account-wide unrelated IDs can exhaust provider retries,
+so verify provider scope/isolation before enabling. Keep old <=52 legacy
+callback semantics; on 53–55 only existing legacy or exact historical attempt IDs may enter that store.

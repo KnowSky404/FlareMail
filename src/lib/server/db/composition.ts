@@ -62,7 +62,7 @@ function projection(t: CollectionTarget,stagedReal=false) {
     FROM target CROSS JOIN actor JOIN workspace_users u ON u.id=actor.owner
     JOIN ${table} r ON r.id=target.entityId
     ${draft ? 'JOIN workspace_draft_generations g ON g.draft_id=r.id' : ''}
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53,54':'48,49,50,51,52,53,54'}))
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53,54,55':'48,49,50,51,52,53,54,55'}))
       AND length(CAST(coalesce(r."references",'')||coalesce(r.message_id,'')||coalesce(r.in_reply_to,'') AS BLOB))<=8192
       ${draft ? 'AND length(CAST(r.bcc_json AS BLOB))<=16384 AND coalesce(target.htmlBytes,0)=0' : ''})
     SELECT *,json_array('compose-v1',session,generation,entityKind,id,folder,entityVersion,identityVersion,addressId,

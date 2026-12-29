@@ -139,6 +139,9 @@ describe('request session cookie policy', () => {
     expect(isAccessExemptPath('/api/health')).toBe(true);
     expect(isAccessExemptPath('/api/readiness')).toBe(false);
     expect(isAccessExemptPath('/api/webhooks/resend')).toBe(true);
+    expect(isAccessExemptPath('/api/webhooks/resend/real-v2')).toBe(true);
+    expect(isAccessExemptPath('/api/webhooks/resend/real-v2/extra')).toBe(false);
+    expect(isAccessExemptPath('/api/webhooks/resend/real-v2/')).toBe(false);
     expect(isAccessExemptPath('/api/webhooks/telegram')).toBe(true);
     expect(isAccessExemptPath('/api/workspace/session')).toBe(false);
     expect(isAccessExemptPath('/api/webhooks/telegram/extra')).toBe(false);

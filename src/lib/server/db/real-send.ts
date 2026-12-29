@@ -7,6 +7,7 @@ import { assertOneDraftChange,deleteDraft } from './drafts';
 import { markBodyObjectDeletePending } from './body';
 import { insertMessage } from './messages';
 import { transferDraftAttachmentsToMessage } from './attachments';
+import { realStorage,realDeliveryStorage as submissionStorage } from './real-send-storage';
 
 export type RealIntent = {
   operationId:string; requestSha256:string; previewSha256:string; payloadSha256:string;
@@ -15,32 +16,11 @@ export type RealIntent = {
 export type RealReceipt = Omit<RealIntent,'claimedAt'|'executorSha256'> & {id:string;ownerUserId:string;outcome:ConfirmedResendResult['outcome'];reservedAt:string;claimedAt:string|null;handoffAt:string|null;observedAt:string|null;reason:string|null;remoteStatus:number|null;providerMessageId:string|null};
 type Sent=ReturnType<typeof serializeMessageForInsert>;
 
-// Keep this predicate identical at capability check and inside every write
-// boundary; dropping an essential trigger or changing schema cannot race a
-// previously observed capability into authorizing a new claim or handoff.
-export const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (53,54))
-  AND (SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
-    ('workspace_real_send_intents','workspace_send_clock','workspace_confirmed_sends',
-    'workspace_composition_operations','workspace_draft_generations','workspace_real_send_results'))=6
-  AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
-    ('real_send_no_recreate','real_send_no_rename_to_consumed','real_send_no_replace','real_send_no_delete',
-    'real_send_one_handoff','real_send_single_attempt','real_send_attempt_identity','real_send_single_attempt_delete',
-    'real_send_single_status_insert','real_send_single_status','real_send_single_status_delete',
-    'real_send_reserved_draft_update','real_send_reserved_draft_delete','real_send_reserved_file_insert','real_send_reserved_file_update',
-    'real_send_reserved_file_delete','real_send_reserved_body_insert','real_send_reserved_body_update','real_send_reserved_body_delete',
-    'confirmed_no_recreate','confirmed_addresses_insert','confirmed_addresses_update','confirmed_addresses_delete',
-    'confirmed_domains_insert','confirmed_domains_update','confirmed_domains_delete',
-    'composition_draft_insert','composition_draft_update','composition_draft_delete',
-    'composition_attachment_insert','composition_attachment_update','composition_attachment_delete',
-    'real_send_result_insert','real_send_result_update','real_send_result_delete','real_send_result_project',
-    'real_send_legacy_receipt_insert','real_send_legacy_receipt_update','real_send_legacy_receipt_delete'))=39
-  AND EXISTS(SELECT 1 FROM workspace_send_clock WHERE singleton=1)`;
-const submissionStorage=`${realStorage} AND EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=53)`;
 export async function hasRealSubmissionStorage(db:D1Database) {
   return !!await db.prepare(`SELECT 1 WHERE ${submissionStorage}`).first();
 }
 export async function hasStagedRealSendStorage(db:D1Database) {
-  // This is NOT normal runtime capability support.
+  // Receipt/observation storage is not new submission capability.
   return !!await db.prepare(`SELECT 1 WHERE ${realStorage}`).first();
 }
 export function hasRealReservationForDraft(db:D1Database,a:Actor,draftId:string) {
