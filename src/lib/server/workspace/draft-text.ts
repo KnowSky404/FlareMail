@@ -39,7 +39,7 @@ function expiry(operation: string) {
 export async function requireTextSchema(db: D1Database) {
   const row = await db.prepare("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name = 'flaremail'")
     .first<{ schema_version: number }>();
-  if (row?.schema_version !== 45 && row?.schema_version !== 46 && row?.schema_version !== 47 && row?.schema_version !== 48 && row?.schema_version !== 49 && row?.schema_version !== 50 && row?.schema_version !== 51 && row?.schema_version !== 52 && row?.schema_version !== 53 && row?.schema_version !== 54 && row?.schema_version !== 55) {
+  if (row?.schema_version !== 45 && row?.schema_version !== 46 && row?.schema_version !== 47 && row?.schema_version !== 48 && row?.schema_version !== 49 && row?.schema_version !== 50 && row?.schema_version !== 51 && row?.schema_version !== 52 && row?.schema_version !== 53 && row?.schema_version !== 54 && row?.schema_version !== 55 && row?.schema_version !== 56) {
     throw new ApiError(503, 'DRAFT_TEXT_UNAVAILABLE', '当前版本暂不支持草稿文本编辑。', undefined, undefined, false);
   }
 }

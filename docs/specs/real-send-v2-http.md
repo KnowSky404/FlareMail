@@ -10,7 +10,7 @@ not a delivery claim. See [durable intent and observation](real-send-v2.md).
 ## Runtime policy
 
 The authenticated, current singleton Owner session and exact real storage/trigger/clock gate must pass for every call.
-New claims, handoffs and provider dispatch require complete schema 55; existing submission receipt lookup remains supported at 53, 54 or 55.
+New claims, handoffs and provider dispatch require complete schema 55; existing submission receipt lookup remains supported at 53–56. Schema56 is a transitional source-only lineage schema: new send, callback and delivery lookup remain closed there pending lineage binding.
 Capability, preflight
 and confirmation additionally require all of the following **server-side**:
 
@@ -28,7 +28,7 @@ and confirmation additionally require all of the following **server-side**:
 - Legacy `OUTBOUND_PROVIDER` must be absent/unconfigured; no legacy
   configurable base URL. Fake flags, auto-reply and automatic inbound mail
   notifications must be absent or exactly false. The legacy direct send and
-  retry entrypoints on schemas 53–55 must remain unavailable; existing <=52
+  retry entrypoints on schemas 53–56 must remain unavailable; existing <=52
   behavior is outside this real-v2 contract. Real-only Web send parity and
   actual signed webhook acceptance are required before changing incumbent production.
 - All mutations require same-origin `Origin`; no `Idempotency-Key`, query,
@@ -139,7 +139,7 @@ or timing heuristic to match a send.
   expired; 413 too large. 503 for unavailable policy/storage or an early /
   unknown provider UUID. The latter requests a **notification-only** retry;
   never resend the email. No local pending queue or new send authority.
-- The old `/api/webhooks/resend` remains unchanged on <=52. On 53–55, it
+- The old `/api/webhooks/resend` remains unchanged on <=52. On 53–56, it
   processes only exactly identified historical legacy sends or their unambiguous older attempt IDs, ignores new V2
   or unknown provider IDs without touching its event store, and cannot supply
   real-v2 delivery evidence.
@@ -182,3 +182,5 @@ notification through separately authorized operations, never by sending again.
 合成环境、真实受控账号及签名回执、兼容桥、原生客户端与 Web 既有能力对齐验收，
 再按批准范围开启专用配置。不得写入或复制生产密钥、开启公共测试端点或发送真实
 邮件作为本源码 PR 的验证。清除启用开关后仍可查询原回执。
+
+Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.

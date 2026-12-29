@@ -35,7 +35,7 @@ export async function compositionScope(event: RequestEvent) {
   const env = getRequestEnv(event)!;
   if (event.request.method !== 'GET' && (event.url.search || event.request.headers.has('x-composition-operation-id')
     || event.request.headers.has('x-composition-request-sha256'))) invalid();
-  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49,50,51,52,53,54,55)").first()
+  if (!await env.DB.prepare("SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49,50,51,52,53,54,55,56)").first()
     || !await hasCompositionStorage(env.DB)) {
     throw new ApiError(503,'COMPOSITION_UNAVAILABLE','当前版本不支持此草稿操作。',undefined,undefined,false);
   }

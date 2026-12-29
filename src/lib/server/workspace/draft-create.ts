@@ -6,6 +6,7 @@ import { prepareBodyObject, projectBody } from '$lib/server/body';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { commitCreation, createSenders, creationReceipt, hasCreateStorage, reserveCreation, type Original, type Sender } from '$lib/server/db/draft-create';
 import { candidateCommand } from './draft-candidate';
+import { creationMode,type CreationLineage } from '$lib/server/db/draft-lineage';
 import { draftGuardFailed } from '$lib/server/db/drafts';
 import type { Actor } from '$lib/server/db/organization';
 import { ApiError } from '$lib/server/http/api';
@@ -87,39 +88,41 @@ export async function createDraft(env: CloudflareEnv,a: Actor,bytes: Uint8Array)
     const sender = (await senders(env.DB,a)).find(s => s.addressId === from.addressId);
     if (!sender || sender.domainId !== from.domainId || sender.email !== from.email ||
       sender.name !== from.name || choice(sender).revision !== from.revision) conflict();
-    return { sender,subject,body,recipients };
+    return { sender,subject,body,recipients,lineage:{kind:'manual'} };
   });
 }
 
 export async function createFromSource(env: CloudflareEnv,a: Actor,bytes: Uint8Array) {
   const { operationId,resolve } = candidateCommand(a,bytes);
   return persistCreation(env,a,bytes,operationId,async () => {
-    const { draft,source,checkVersion } = await resolve(env);
+    const { draft,source,lineage,checkVersion } = await resolve(env);
     const { from,subject,body } = draft;
     const sender = (await senders(env.DB,a)).find(s => s.addressId === from.addressId);
     if (!sender || sender.domainId !== from.domainId || sender.email !== from.email || sender.name !== from.name) conflict();
     const recipients = recipientFields(sender.name,sender.email,{ to: draft.to,cc: draft.cc,bcc: [] });
-    return { sender,subject,body,recipients,source,checkVersion };
+    return { sender,subject,body,recipients,source,lineage,checkVersion };
   });
 }
 
 type Prepared = { sender: Sender; subject: string; body: string; recipients: ReturnType<typeof recipientFields>;
-  source?: Original; checkVersion?: () => Promise<void> };
+  lineage:CreationLineage; source?: Original; checkVersion?: () => Promise<void> };
 
 async function persistCreation(env: CloudflareEnv,a: Actor,bytes: Uint8Array,operationId: string,prepare: () => Promise<Prepared>) {
   const expiresAt = expiry(operationId),requestSha256 = sha(bytes);
   const lookup = () => proof(env.DB,a,operationId,requestSha256);
   const prior = await lookup();
   if (prior) return prior;
+  const mode=await creationMode(env.DB).catch(unknown);
+  if(!mode)throw new ApiError(503,'COMPOSITION_UNAVAILABLE','当前版本不支持可靠的新建草稿。',undefined,undefined,false);
   try {
-    const { sender,subject,body,recipients,source,checkVersion } = await prepare();
+    const { sender,subject,body,recipients,source,lineage,checkVersion } = await prepare();
     const id = crypto.randomUUID();
     const edit = { operationId,requestSha256,expiresAt,time: new Date().toISOString(),
       cleanup: new Date(Date.now()+86400000).toISOString() };
     const staged = await prepareBodyObject('draft',id,body,'',{ canonicalBytes: 2*1024*1024 }).catch(invalid);
     if (staged) {
       if (!env.BUCKET) unknown();
-      const result = await reserveCreation(env.DB,a,sender,edit,id,staged,source).catch(unknown);
+      const result = await reserveCreation(env.DB,a,sender,edit,id,staged,mode,source).catch(unknown);
       if (!result?.success || !result.meta) unknown();
       if (result.meta.changes !== 1) conflict();
       const version = await uploadCompositionBody(env,staged,body);
@@ -129,7 +132,7 @@ async function persistCreation(env: CloudflareEnv,a: Actor,bytes: Uint8Array,ope
     // The losing reservation remains pending. Even after a transport error
     // only the database knows whether activation and the receipt committed.
     await commitCreation(env.DB,a,sender,edit,{ ...recipients,id,subject,
-      body: staged ? projectBody(body).textBody : body },staged,source);
+      body: staged ? projectBody(body).textBody : body },staged,mode,lineage,source);
   } catch (error) {
     const winner = await lookup();
     if (winner) return winner;

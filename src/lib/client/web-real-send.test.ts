@@ -105,11 +105,11 @@ function fixture(d=structuredClone(visible)){
 describe('Web real V2 typed client (source-only; no provider or browser network)',()=>{
   test('mode probe is exact, historic schemas select legacy explicitly, unknown errors never imply fallback',async()=>{
     const f=fixture();
-    for(let schema=42;schema<=55;schema++){
+    for(let schema=42;schema<=56;schema++){
       const m:WebSendMode={...mode,schemaVersion:schema,mode:schema>=53?'real-v2':'legacy'};
       f.mode(m);expect(await probeWebSendMode(f.api)).toEqual(m);
     }
-    for(const m of [{...mode,schemaVersion:56},{...mode,mode:'legacy'},{...mode,other:true},{...mode,ownerUserId:'email:foreign'},null]){
+    for(const m of [{...mode,schemaVersion:57},{...mode,mode:'legacy'},{...mode,other:true},{...mode,ownerUserId:'email:foreign'},null]){
       f.mode(m);await expect(probeWebSendMode(f.api)).rejects.toMatchObject({code:'REAL_SEND_UNAVAILABLE'});
     }
     await expect(probeWebSendMode(async()=>{throw Error('network');})).rejects.toThrow('network');

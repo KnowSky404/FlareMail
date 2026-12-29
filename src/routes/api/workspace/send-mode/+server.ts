@@ -25,7 +25,7 @@ export const GET: RequestHandler = withApiHandler(async event => {
       AND s.principal_id IS ? AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')`)
     .bind(session.userId,session.id,await hashSessionToken(token),session.authMethod??'local',session.principalId??null)
     .first<{schemaVersion:number;ownerUserId:string}>();
-  if(!row || !isWorkspaceRuntimeSchemaVersion(row.schemaVersion)||row.schemaVersion>55){
+  if(!row || !isWorkspaceRuntimeSchemaVersion(row.schemaVersion)||row.schemaVersion>56){
     throw new ApiError(503,'SEND_MODE_UNAVAILABLE','无法确认当前发送模式。',undefined,undefined,false);
   }
   return apiSuccess(event,{version:1,ownerUserId:row.ownerUserId,schemaVersion:row.schemaVersion,

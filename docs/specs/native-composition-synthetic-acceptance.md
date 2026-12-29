@@ -2,7 +2,7 @@
 
 This is a **local Worker integration gate**, not formal PRE, production,
 provider acceptance, Apple-device verification or authorization to send mail.
-Default mode is the schema 52 `simulation:true` contract. Optional `--schema53`, `--schema54` or `--schema55`
+Default mode is the schema 52 `simulation:true` contract. Optional `--schema53`, `--schema54`, `--schema55` or `--schema56`
 uses the complete formal migration through the selected schema and exercises safe composition, Reply,
 Forward and files, then proves fake and legacy send denial, zero intent, rate
 write, attempt, receipt or provider call. No mode enables actual V2 dispatch. `--schema55-callback` separately exercises the actual signed callback using a locally generated HMAC key and a synthetic acceptance fixture, with a disabled dispatcher and no provider API key. Run the actual
@@ -43,6 +43,7 @@ env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
 # Separate ephemeral schema55 safe-path with corrected D1 ledger.
 env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
   node scripts/e2e/native-composition-synthetic.mjs --schema55
+  node scripts/e2e/native-composition-synthetic.mjs --schema56
 # Separate synthetic signature-only preview runtime; no provider API key.
 env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
   node scripts/e2e/native-composition-synthetic.mjs --schema55-callback
@@ -105,3 +106,5 @@ external service; separately approved isolated PRE and real-mail acceptance
 are still necessary for any actual delivery claim. Native TestFlight,
 physical Apple UI, and live provider credentials/authorization have separate
 release and acceptance gates under `docs/WORKFLOW.md`.
+
+Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.

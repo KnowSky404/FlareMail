@@ -1,4 +1,5 @@
 import { requireUnreservedDraft } from './draft-reservation';
+import { hasProtectedDraftLineage } from '$lib/server/db/draft-lineage';
 import { parseAddressJson } from '$lib/domain/mail';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { getMailboxMetrics } from '$lib/server/db/mailbox';
@@ -45,6 +46,18 @@ export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session
   const requestedId = normalizedInput.saveAsCopy ? undefined : normalizedInput.draftId;
   const currentRow = requestedId ? await findOwnedDraft(env.DB, session.userId, requestedId, { activeOnly: true }) : null;
   if (requestedId && !currentRow) throw new DraftNotFoundError();
+  let protectedOrigin=false;
+  if(currentRow){
+    try{protectedOrigin=await hasProtectedDraftLineage(env.DB,session.userId,currentRow.id);}
+    catch{throw new ApiError(503,'DRAFT_LINEAGE_UNAVAILABLE','草稿来源暂时无法确认，请稍后重新读取。',undefined,undefined,false);}
+  }
+  const protectedThread=protectedOrigin&&currentRow?{
+    messageId:currentRow.message_id??null,inReplyTo:currentRow.in_reply_to??null,references:currentRow.references??null
+  }:null;
+  if(protectedThread&&Object.entries(protectedThread).some(([field,value])=>{
+    const supplied=normalizedInput[field as keyof typeof protectedThread];
+    return supplied!==undefined&&supplied!==value;
+  }))throw new ApiError(409,'DRAFT_LINEAGE_CONFLICT','来源草稿的原始邮件线程不能改写。',undefined,undefined,false);
   const currentBodyRevision = currentRow?.body_object_id ?? null;
   const requestedBodyRevision = normalizedInput.bodyRevision;
   const attachmentRevision = currentRow?.attachment_revision ?? 0;
@@ -90,8 +103,15 @@ export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session
   const timestamp = nextDraftTime(currentRow?.updated_at);
   const draft = createDraftMessage({ id: requestedId, from, senderAddressId, replyTo: parseAddressJson(currentRow?.reply_to_json), to: normalizedInput.to, toEmail: normalizedInput.toEmail, cc: normalizedInput.cc, bcc: normalizedInput.bcc,
     subject: normalizedInput.subject, body: normalizedInput.body, html: normalizedInput.html, starred: Boolean(currentRow?.is_starred), updatedAt: timestamp,
-    messageId: normalizedInput.messageId, inReplyTo: normalizedInput.inReplyTo, references: normalizedInput.references });
+    messageId: protectedThread?protectedThread.messageId??undefined:normalizedInput.messageId,
+    inReplyTo: protectedThread?protectedThread.inReplyTo??undefined:normalizedInput.inReplyTo,
+    references: protectedThread?protectedThread.references??undefined:normalizedInput.references });
   const serialized = serializeDraftForInsert(session.userId, draft);
+  if(protectedThread&&currentRow){
+    serialized.messageId=protectedThread.messageId;serialized.inReplyTo=protectedThread.inReplyTo;
+    serialized.references=protectedThread.references;serialized.threadKey=currentRow.thread_key??null;
+    serialized.idempotencyKey=currentRow.idempotency_key??serialized.idempotencyKey;
+  }
   // Legacy compose does not edit Reply-To. Preserve even opaque stored
   // bytes and continue ignoring any client-supplied Reply-To header.
   if (currentRow?.reply_to_json != null) serialized.replyToJson = currentRow.reply_to_json;

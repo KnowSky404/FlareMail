@@ -1,5 +1,5 @@
 // Real observations and historic receipts share the exact prior immutable ledger.
-export const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (53,54,55))
+export const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (53,54,55,56))
   AND (SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
     ('workspace_real_send_intents','workspace_send_clock','workspace_confirmed_sends',
     'workspace_composition_operations','workspace_draft_generations','workspace_real_send_results'))=6
@@ -22,16 +22,17 @@ export const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE s
 const evidenceLedger=`${realStorage}
   AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_real_send_delivery_evidence')
   AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
-    ('real_delivery_evidence_insert','real_delivery_evidence_insert_v55'))=1
+    ('real_delivery_evidence_insert','real_delivery_evidence_insert_v55','real_delivery_evidence_insert_v56'))=1
   AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
     ('real_delivery_evidence_update','real_delivery_evidence_delete'))=2`;
 
-// Safe typed/readiness paths recognize historical 54 and corrected 55, with
+// Safe typed/readiness paths recognize historical 54 and corrected 55/56, with
 // the marker-specific insert trigger. No old schema authorizes new submission.
 export const historicalRealDeliveryStorage=`${evidenceLedger} AND EXISTS(SELECT 1 FROM workspace_schema_metadata m
-    WHERE m.schema_name='flaremail' AND m.schema_version IN (54,55)
+    WHERE m.schema_name='flaremail' AND m.schema_version IN (54,55,56)
     AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=CASE m.schema_version
-      WHEN 54 THEN 'real_delivery_evidence_insert' ELSE 'real_delivery_evidence_insert_v55' END))`;
+      WHEN 54 THEN 'real_delivery_evidence_insert' WHEN 55 THEN 'real_delivery_evidence_insert_v55'
+      ELSE 'real_delivery_evidence_insert_v56' END))`;
 
 // Keep the hot reserve/claim/handoff/evidence predicate bounded and exact.
 export const realDeliveryStorage=`${evidenceLedger}

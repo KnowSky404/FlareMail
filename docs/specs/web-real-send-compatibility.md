@@ -11,7 +11,7 @@ batch. The existing Web behavior on schemas 42–52 is unchanged.
 `GET /api/workspace/send-mode` requires the current authenticated Owner's exact
 D1-backed session (token, actor and current expiry checked against D1).
 Returns only `{version:1,ownerUserId,schemaVersion,mode}`: `legacy` for
-supported 42–52; `real-v2` for supported 53–55. Schemas 53/54 are receipt-only for real send; the separately reviewed complete
+supported 42–52; `real-v2` for supported 53–56. Schemas 53/54/56 are receipt-only for real send; the separately reviewed complete
 schema55 configuration is required for new capability/preflight/confirm. Unsupported schema,
 missing/stale session or storage does not return a mode. No key or provider
 configuration is returned. It is read-only and private no-store.
@@ -29,7 +29,7 @@ capability GET at `/api/workspace/composition/v2/send/preflight`. 403/404/503,
 unknown responses, expiry, network failure or disabled V2 must never be
 interpreted as legacy permission. New UI must choose legacy explicitly only
 from the transport probe, retain old behavior on 42–52 and never call the
-legacy direct endpoint on 53–55.
+legacy direct endpoint on 53–56.
 
 ## Explicit saved draft and review
 
@@ -154,3 +154,5 @@ a confirmed reply draft, edits response text, submits exactly once through
 intercepted synthetic provider with expected Reply-To and RFC parent, and
 loses a historical create ACK then reloads/GETs its original draft without
 granted send authority. No live account, external provider or deployment.
+
+Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.

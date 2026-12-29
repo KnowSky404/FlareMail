@@ -694,7 +694,8 @@ describe('versioned D1 migrations', () => {
       '0052_filing_generation.sql',
       '0053_real_send_intents.sql',
       '0054_real_send_delivery_evidence.sql',
-      '0055_real_delivery_expression_depth.sql'
+      '0055_real_delivery_expression_depth.sql',
+      '0056_draft_lineage.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1223,7 +1224,7 @@ test('0052 preserves 51 claims and separately observes metadata ABA on both sour
   expect(generation()).toEqual({ generation: 4 });
 });
 
-test('real append-only 43 to 55 preserves historical inbox ownership, stored draft bytes and old delivery facts',()=>{
+test('real append-only 43 to 56 preserves historical inbox ownership, stored draft bytes and old delivery facts',()=>{
   using db=createDatabase();
   applyMigrationsThrough(db,'0043_mcp_integration.sql');
   db.exec(`INSERT INTO workspace_users(id,name,role,email) VALUES('owner','Owner','Owner','owner@example.test');
@@ -1245,7 +1246,8 @@ test('real append-only 43 to 55 preserves historical inbox ownership, stored dra
   expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
   applyMigrations(db);
   expect(query()).toEqual(before);
-  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:55});
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:56});
+  expect(tableCount(db,'workspace_draft_lineage')).toBe(0);
   expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
   expect(tableCount(db,'workspace_real_send_intents')).toBe(0);
   expect(tableCount(db,'workspace_real_send_results')).toBe(0);
@@ -1254,14 +1256,15 @@ test('real append-only 43 to 55 preserves historical inbox ownership, stored dra
 
 test('formal 0053 preserves the real 52 schema and permanently fences reservation/claim/handoff', () => {
   const candidate=readFileSync(join(migrationsDirectory,'0053_real_send_intents.sql'),'utf8');
-  expect(migrationFiles).toHaveLength(55);
-  expect(FLAREMAIL_SCHEMA_VERSION).toBe(55);
+  expect(migrationFiles).toHaveLength(56);
+  expect(FLAREMAIL_SCHEMA_VERSION).toBe(56);
   expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(52)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(53)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(54)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(55)).toBe(true);
-  expect(isWorkspaceRuntimeSchemaVersion(56)).toBe(false);
+  expect(isWorkspaceRuntimeSchemaVersion(56)).toBe(true);
+  expect(isWorkspaceRuntimeSchemaVersion(57)).toBe(false);
   using db=createDatabase();
   applyMigrationsThrough(db,'0052_filing_generation.sql');
   db.exec(`INSERT INTO workspace_confirmed_sends VALUES('fake','old-draft','owner',printf('%064d',1),printf('%064d',2),'unknown','now',NULL);
@@ -1335,5 +1338,24 @@ test('0055 preserves every 0054 exact predicate token, changes only the balanced
   expect(others()).toEqual(before);
   expect(db.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:55});
   expect(()=>db.transaction(()=>db.exec(update))()).toThrow();
+  expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
+});
+
+test('0056 adds empty immutable origin storage without rewriting earlier draft or delivery records',()=>{
+  const update=readFileSync(join(migrationsDirectory,'0056_draft_lineage.sql'),'utf8');
+  using db=createDatabase();applyMigrationsThrough(db,'0054_real_send_delivery_evidence.sql');
+  expect(()=>db.transaction(()=>db.exec(update))()).toThrow();
+  db.transaction(()=>db.exec(readFileSync(join(migrationsDirectory,'0055_real_delivery_expression_depth.sql'),'utf8')))();
+  db.exec("INSERT INTO workspace_drafts(id,user_id,bcc_json,body) VALUES ('old','owner','[opaque','untouched')");
+  const others=()=>db.query("SELECT type,name,sql FROM sqlite_master WHERE name NOT IN ('real_delivery_evidence_insert_v55','real_delivery_evidence_insert_v56') AND name NOT LIKE 'draft_lineage_%' AND name NOT LIKE 'sqlite_autoindex_workspace_draft_lineage_%' AND name<>'workspace_draft_lineage' ORDER BY name").all();
+  const original=db.query("SELECT sql FROM sqlite_master WHERE name='real_delivery_evidence_insert_v55'").get() as {sql:string};
+  const before=others(),draft=db.query('SELECT * FROM workspace_drafts').all();
+  db.transaction(()=>db.exec(update))();
+  const current=db.query("SELECT sql FROM sqlite_master WHERE name='real_delivery_evidence_insert_v56'").get() as {sql:string};
+  expect(current.sql).toBe(original.sql.replace('schema_version=55','schema_version=56').replace('real_delivery_evidence_insert_v55','real_delivery_evidence_insert_v56'));
+  expect(others()).toEqual(before);expect(db.query('SELECT * FROM workspace_drafts').all()).toEqual(draft);
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:56});
+  expect(()=>db.transaction(()=>db.exec(update))()).toThrow();
+  expect(tableCount(db,'workspace_draft_lineage')).toBe(0);
   expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
 });

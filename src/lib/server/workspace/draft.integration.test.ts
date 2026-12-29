@@ -14,6 +14,9 @@ import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { candidateDigest } from './draft-candidate';
 import { prepareBodyObject } from '$lib/server/body';
 import { createDraft, createFromSource, listCreateSenders, lookupCreation } from './draft-create';
+import { classifyDraftLineage,lookupDraftCreationLineage } from './draft-lineage';
+import { POST as lineageRoute } from '../../../routes/api/workspace/composition/v2/draft-lineage/+server';
+import { GET as durableLineageRoute } from '../../../routes/api/workspace/composition/v2/create/operation/+server';
 import { selectComposition, previewComposition, patchComposition, lookupComposition, replyAvailability,loadComposition } from './composition';
 import { POST as replyAvailabilityRoute } from '../../../routes/api/workspace/composition/v1/reply/availability/+server';
 import { POST as selectionRoute } from '../../../routes/api/workspace/composition/v1/selection/+server';
@@ -94,12 +97,16 @@ const deliveryMigration=readFileSync(new URL('../../../../migrations/0054_real_s
 const deliveryTail=deliveryMigration.slice(deliveryMigration.indexOf('CREATE TABLE workspace_real_send_delivery_evidence'));
 const depthMigration=readFileSync(new URL('../../../../migrations/0055_real_delivery_expression_depth.sql',import.meta.url),'utf8');
 const depthTail=depthMigration.slice(depthMigration.indexOf('DROP TRIGGER real_delivery_evidence_insert;'));
+const lineageMigration=readFileSync(new URL('../../../../migrations/0056_draft_lineage.sql',import.meta.url),'utf8');
+const lineageTail=lineageMigration.slice(lineageMigration.indexOf('DROP TRIGGER real_delivery_evidence_insert_v55;'));
 const fixture = () => {
   const database = new Database(':memory:');
   // Existing historical/fake fixtures intentionally start at 52; realSetup
   // applies the exact formal 0053 migration. Do not fabricate older markers
   // atop an already migrated ledger with active guards.
-  const currentSnapshot=readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8');
+  const schema56=readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8');
+  if(!schema56.endsWith(lineageTail))throw Error('snapshot must end with 0056 lineage');
+  const currentSnapshot=schema56.slice(0,-lineageTail.length);
   if(!currentSnapshot.endsWith(depthTail))throw Error('snapshot must end with 0055 depth correction');
   const snapshot=currentSnapshot.slice(0,-depthTail.length);
   if(!snapshot.endsWith(deliveryTail))throw Error('snapshot must end with 0054 evidence');
@@ -1006,6 +1013,168 @@ describe('draft composition v1', () => {
     return { ...state,draft,command,save,saved };
   }
 
+  function upgradeLineage(state:Awaited<ReturnType<typeof creation>>) {
+    state.database.exec('UPDATE workspace_schema_metadata SET schema_version=52');
+    state.database.exec(realMigration);state.database.exec(deliveryMigration);state.database.exec(depthMigration);state.database.exec(lineageMigration);
+    state.DB.enforceD1Bindings=true;
+  }
+  const digestOf=(value:unknown)=>createHash('sha256').update(bytes(value)).digest('hex');
+  function originalHeaders(operationId:string,input:unknown){return new Headers({'x-composition-operation-id':operationId,'x-composition-request-sha256':digestOf(input)});}
+  async function classify(state:Pick<ReturnType<typeof setup>,'env'|'select'>,id:string){
+    const t={...target,id},selected=await state.select(t);
+    return classifyDraftLineage(state.env,a,bytes({ownerUserId:a.userId,target:t,revision:selected.revision}));
+  }
+
+  test('schema56 typed manual creation appends durable origin atomically, old rows unknown, later typed edits keep origin',async()=>{
+    const state=await creation();upgradeLineage(state);
+    const {database,request,create,env,session,select}=state;
+    expect((await classify(state,'same')).kind).toBe('unknown');
+    const command={...request,to:[addr('reader@example.test')],bcc:[addr('hidden@example.test')],subject:'Private subject',body:'Private body'};
+    const made=await create(command);expect(made).toMatchObject({action:'create',outcome:'committed'});
+    const row=database.query('SELECT * FROM workspace_draft_lineage').get();
+    expect(row).toMatchObject({draft_id:made.id,owner_user_id:a.userId,operation_id:request.operationId,request_sha256:digestOf(command),
+      kind:'manual',source_target_sha256:null,source_revision_sha256:null,candidate_sha256:null});
+    expect(JSON.stringify(row)).not.toContain('Private');expect(JSON.stringify(row)).not.toContain('hidden@example.test');
+    expect((await classify(state,made.id)).kind).toBe('manual');
+    const t={...target,id:made.id},ed=await select(t);if(!('updatedAt' in ed))throw Error('draft selection expected');
+    await patchComposition(env,a,bytes({ownerUserId:a.userId,target:t,revision:ed.revision,operationId:op(),expectedUpdatedAt:ed.updatedAt,
+      bodyRevision:ed.bodyRevision,attachmentRevision:ed.attachmentRevision,attachmentIds:ed.attachments.map(f=>f.id),
+      patch:{subject:'Updated',body:'Updated body',to:[addr('changed@example.test')],cc:[],bcc:[addr('another-hidden@example.test')]}}));
+    expect(database.query('SELECT * FROM workspace_draft_lineage').get()).toEqual(row);
+    expect((await classify(state,made.id)).kind).toBe('manual');
+    const db=state.DB as unknown as D1Database,headers=originalHeaders(request.operationId,command);
+    const durable=await lookupDraftCreationLineage(db,a,headers);
+    expect(durable).toEqual({version:1,action:'draft-lineage-create',outcome:'committed',ownerUserId:a.userId,id:made.id,
+      operationId:request.operationId,requestSha256:digestOf(command),kind:'manual',draftAvailability:'active'});
+    await expect(lookupDraftCreationLineage(db,{...a,userId:'foreign'},headers)).rejects.toMatchObject({status:404});
+    await expect(lookupDraftCreationLineage(db,a,originalHeaders(request.operationId,{...command,body:'tampered'}))).rejects.toMatchObject({status:409});
+    database.exec('PRAGMA recursive_triggers=OFF');
+    const key='flaremail:draft:'+made.id;
+    expect(()=>database.query("INSERT OR REPLACE INTO workspace_drafts(id,user_id,idempotency_key) VALUES('replacement',?,?)").run(a.userId,key)).toThrow('draft lineage consumed identity');
+    expect(()=>database.query("UPDATE OR REPLACE workspace_drafts SET idempotency_key=? WHERE id='same'").run(key)).toThrow('draft lineage identity immutable');
+    expect(database.query('SELECT id FROM workspace_drafts WHERE id=?').get(made.id)).toEqual({id:made.id});
+    expect(database.query("SELECT idempotency_key FROM workspace_drafts WHERE id='same'").get()).toEqual({idempotency_key:'key'});
+    database.query('UPDATE workspace_drafts SET deleted_at=? WHERE id=?').run(new Date().toISOString(),made.id);
+    expect((await lookupDraftCreationLineage(db,a,headers)).draftAvailability).toBe('not-active');
+    database.query('UPDATE workspace_drafts SET deleted_at=NULL WHERE id=?').run(made.id);
+    expect((await lookupDraftCreationLineage(db,a,headers)).draftAvailability).toBe('active');
+    database.query('DELETE FROM workspace_draft_create_operations WHERE operation_id=?').run(request.operationId);
+    await expect(create(command)).rejects.toMatchObject({status:409});
+    expect(state.counts()).toEqual({drafts:1,receipts:0});
+    database.query('DELETE FROM workspace_drafts WHERE id=?').run(made.id);
+    expect((await lookupDraftCreationLineage(db,a,headers)).draftAvailability).toBe('not-active');
+    expect(()=>database.query('INSERT INTO workspace_drafts(id,user_id) VALUES(?,?)').run(made.id,a.userId)).toThrow();
+    expect(()=>database.query("INSERT OR REPLACE INTO workspace_drafts(id,user_id,idempotency_key) VALUES('replacement',?,?)").run(a.userId,key)).toThrow();
+    expect(()=>database.query("UPDATE OR REPLACE workspace_drafts SET idempotency_key=? WHERE id='same'").run(key)).toThrow();
+
+    expect(()=>database.query("UPDATE workspace_drafts SET id=? WHERE id='same'").run(made.id)).toThrow();
+    database.exec('PRAGMA recursive_triggers=OFF');
+    expect(()=>database.exec('INSERT OR REPLACE INTO workspace_draft_lineage SELECT * FROM workspace_draft_lineage')).toThrow();
+    expect(()=>database.exec("UPDATE workspace_draft_lineage SET kind='forward'")).toThrow();
+    expect(()=>database.exec('DELETE FROM workspace_draft_lineage')).toThrow();
+    expect(database.query('SELECT * FROM workspace_draft_lineage').get()).toEqual(row);
+    expect(Math.max(...state.DB.bindings.map(b=>b.count))).toBeLessThanOrEqual(100);
+    // Old legacy new-create remains explicitly unknown (same idempotency key
+    // format is not provenance); no automatic classification/backfill.
+    const legacy=await saveWorkspaceDraft(env,session,input({senderAddressId:'ada'}));
+    expect((await classify(state,legacy.message.id)).kind).toBe('unknown');
+  });
+
+  test('verified Reply with and without Message-ID, Reply All and Forward retain origin and three hashes after reopen',async()=>{
+    for(const kind of ['reply','replyAll','forward'] as const)for(const noParent of kind==='reply'?[false,true]:[false]){
+      const state=await reviewed(kind==='forward'?sent:inbound,kind,true,async s=>{
+        upgradeLineage(s);
+        if(noParent){
+          const raw=bytes('From: External <from@example.test>\r\nReply-To: Reply <reply@example.test>\r\n\r\nVisible');
+          const authority=storedReplyAuthority(rawReplyAuthority(raw.buffer as ArrayBuffer),{name:'External',address:'from@example.test'},
+            [addr('reply@example.test','Reply')],{parent:null,inReplyTo:null,references:null});
+          expect(authority).not.toBeNull();
+          s.database.query('UPDATE email_messages SET message_id=NULL,"references"=NULL,in_reply_to=NULL,headers_json=?').run(appendReplyAuthority([{name:'from',value:'from@example.test'},{name:'reply-to',value:'reply@example.test'}],authority));
+        }
+      });
+      const made=await state.save();expect(made.outcome).toBe('committed');
+      const proof=state.database.query('SELECT * FROM workspace_draft_lineage').get();
+      expect(proof).toMatchObject({kind,source_revision_sha256:state.command.revision,candidate_sha256:state.command.candidateDigest,
+        source_target_sha256:digestOf(['flaremail-draft-lineage-source-v1',a.userId,state.command.target.entityKind,state.command.target.id,state.command.target.folder,state.command.target.addressId,state.command.target.domainId])});
+      expect(JSON.stringify(proof)).not.toContain('reply@example.test');expect(JSON.stringify(proof)).not.toContain('email:same');
+      expect((await classify(state,made.id)).kind).toBe(kind);
+      const header=()=>state.database.query('SELECT message_id,in_reply_to,"references",thread_key FROM workspace_drafts WHERE id=?').get(made.id);
+      const original=header();
+      if(noParent||kind==='forward')expect(original).toEqual({message_id:null,in_reply_to:null,references:null,thread_key:null});
+      // The ordinary legacy editor may update the text/recipients without
+      // supplied RFC pins; those pins remain server-owned exactly.
+      const view=await state.select({...target,id:made.id});if(!('updatedAt' in view))throw Error('draft selection expected');
+      await saveWorkspaceDraft(state.env,state.session,input({draftId:made.id,expectedUpdatedAt:view.updatedAt,bodyRevision:view.bodyRevision,
+        attachmentRevision:view.attachmentRevision,subject:'Legitimate edit',body:'Updated text'}));
+      expect(header()).toEqual(original);expect(state.database.query('SELECT * FROM workspace_draft_lineage').get()).toEqual(proof);
+      expect((await classify(state,made.id)).kind).toBe(kind);
+      const changed=await state.select({...target,id:made.id});if(!('updatedAt' in changed))throw Error('draft selection expected');
+      await expect(saveWorkspaceDraft(state.env,state.session,input({draftId:made.id,expectedUpdatedAt:changed.updatedAt,
+        bodyRevision:changed.bodyRevision,attachmentRevision:changed.attachmentRevision,inReplyTo:'<forged@example.test>'}))).rejects.toMatchObject({status:409,code:'DRAFT_LINEAGE_CONFLICT'});
+      expect(()=>state.database.query('UPDATE workspace_drafts SET in_reply_to=? WHERE id=?').run('<forged@example.test>',made.id)).toThrow();
+      expect(()=>state.database.query('UPDATE workspace_drafts SET user_id=? WHERE id=?').run('foreign',made.id)).toThrow();
+      expect(header()).toEqual(original);
+      expect(Math.max(...state.DB.bindings.map(b=>b.count))).toBeLessThanOrEqual(100);
+    }
+  });
+
+  test('unknown typed create ACK requires exact durable recovery after original receipt pruning, never another creation',async()=>{
+    const state=await creation();upgradeLineage(state);const {DB,request,create,database}=state;
+    const prepare=DB.prepare.bind(DB);
+    DB.afterCommit=()=>{DB.prepare=()=>{throw Error('lost local ACK');};throw Error('lost response');};
+    await expect(create()).rejects.toMatchObject({status:503});DB.prepare=prepare;DB.afterCommit=undefined;
+    const first=database.query('SELECT draft_id AS id FROM workspace_draft_lineage').get() as {id:string};
+    database.query('DELETE FROM workspace_draft_create_operations WHERE operation_id=?').run(request.operationId);
+    const recovered=await lookupDraftCreationLineage(DB as unknown as D1Database,a,originalHeaders(request.operationId,request));
+    expect(recovered).toMatchObject({id:first.id,kind:'manual',draftAvailability:'active'});
+    await expect(create()).rejects.toMatchObject({status:409});expect(state.counts()).toEqual({drafts:1,receipts:0});
+    expect(()=>database.query('INSERT INTO workspace_draft_create_operations VALUES(?,?,?,?,?,?,?)').run(request.operationId,a.userId,first.id,digestOf(request),'now',null,1)).toThrow();
+  });
+
+  test('schema56 transition or missing lineage guard cannot silently create unknown typed draft; old create preserves old data',async()=>{
+    const older=await creation();older.DB.beforeBatch=()=>{older.DB.beforeBatch=undefined;upgradeLineage(older);};
+    await expect(older.create()).rejects.toMatchObject({status:409});expect(older.counts()).toEqual({drafts:0,receipts:0});
+    expect(older.database.query('SELECT count(*) n FROM workspace_draft_lineage').get()).toEqual({n:0});
+    for(const change of ["DROP TRIGGER draft_lineage_delete","UPDATE workspace_schema_metadata SET schema_version=55"]){
+      const state=await creation();upgradeLineage(state);state.DB.beforeBatch=()=>{state.DB.beforeBatch=undefined;state.database.exec(change);};
+      await expect(state.create()).rejects.toMatchObject({status:409});expect(state.counts()).toEqual({drafts:0,receipts:0});
+    }
+    const old=await creation(),receipt=await old.create();upgradeLineage(old);
+    expect(await old.lookupCreate()).toEqual(receipt);expect((await classify(old,receipt.id)).kind).toBe('unknown');
+    expect(old.database.query('SELECT count(*) n FROM workspace_draft_lineage').get()).toEqual({n:0});
+  });
+
+  test('actual exported classifier and durable lookup require current typed owner, exact shape and request digest',async()=>{
+    const state=await creation();upgradeLineage(state);const made=await state.create();
+    const token='synthetic-lineage-route-token',db=state.database;db.query("UPDATE workspace_sessions SET token_hash=? WHERE id='session-1'").run(await hashSessionToken(token));
+    const routeActor={...a,tokenHash:await hashSessionToken(token)};
+    const t={...target,id:made.id},selection=await selectComposition(state.env,routeActor,bytes({ownerUserId:a.userId,target:t}));
+    const event=(path:string,body:unknown,headers:Record<string,string>={},auth=true)=>{
+      const url=new URL('https://mail.example.test/api/workspace/composition/v2/'+path);
+      return {url,request:new Request(url,{method:body===null?'GET':'POST',headers:{'content-type':'application/json',...headers},body:body===null?undefined:JSON.stringify(body)}),
+        platform:{env:state.env},locals:auth?{workspaceSession:state.session,workspaceSessionToken:token}:{}} as never;
+    };
+    const command={ownerUserId:a.userId,target:t,revision:selection.revision};
+    const c=await lineageRoute(event('draft-lineage',command));expect(c.status).toBe(200);
+    expect((await c.json() as {data:unknown}).data).toEqual({version:1,action:'draft-lineage',ownerUserId:a.userId,target:t,revision:selection.revision,kind:'manual'});
+    expect((await lineageRoute(event('draft-lineage',{...command,kind:'forward'}))).status).toBe(400);
+    expect((await lineageRoute(event('draft-lineage',{...command,revision:'0'.repeat(64)}))).status).toBe(409);
+    expect((await lineageRoute(event('draft-lineage',command,{},false))).status).toBe(401);
+    const headers=Object.fromEntries(originalHeaders(state.request.operationId,state.request));
+    const lookup=await durableLineageRoute(event('create/operation',null,headers));expect(lookup.status).toBe(200);
+    expect((await lookup.json() as {data:unknown}).data).toEqual({version:1,action:'draft-lineage-create',outcome:'committed',ownerUserId:a.userId,
+      id:made.id,operationId:state.request.operationId,requestSha256:digestOf(state.request),kind:'manual',draftAvailability:'active'});
+    expect((await durableLineageRoute(event('create/operation?bad=1',null,headers))).status).toBe(400);
+    expect((await durableLineageRoute(event('create/operation',null,{...headers,'x-composition-request-sha256':'0'.repeat(64)}))).status).toBe(409);
+    expect((await durableLineageRoute(event('create/operation',null,headers,false))).status).toBe(401);
+    const before=db.query('SELECT total_changes() n').get();
+    await durableLineageRoute(event('create/operation',null,headers));await lineageRoute(event('draft-lineage',command));
+    expect(db.query('SELECT total_changes() n').get()).toEqual(before);
+    db.exec("UPDATE workspace_sessions SET revoked_at='2026-12-29T00:00:00Z'");
+    expect((await durableLineageRoute(event('create/operation',null,headers))).status).toBe(404);
+    expect((await lineageRoute(event('draft-lineage',command))).status).toBe(409);
+  });
+
   test('single Reply has an independent literal-mode UTF-8 digest golden vector', () => {
     expect(candidateDigest({ ownerUserId:'u',target:{ entityKind:'inbound',id:'email:m',folder:'inbox',
       addressId:'a',domainId:'d' },revision:'0'.repeat(64),mode:'reply',includeText:true },{
@@ -1024,9 +1193,9 @@ describe('draft composition v1', () => {
     })).toBe('e2e6b2aeba0f39743492639d4d3a0b95659e54df44b049a8001c622fcbe47268');
   });
 
-  test.each([49,53,54,55])('exercises selection, availability, preview, confirmation and receipt through real handlers on schema %i', async (schema) => {
+  test.each([49,53,54,55,56])('exercises selection, availability, preview, confirmation and receipt through real handlers on schema %i', async (schema) => {
     const state = await creation(), { database,env,session,counts } = state;
-    if(schema>=53){database.exec('UPDATE workspace_schema_metadata SET schema_version=52');database.exec(realMigration);if(schema>=54)database.exec(deliveryMigration);if(schema===55)database.exec(depthMigration);}
+    if(schema>=53){database.exec('UPDATE workspace_schema_metadata SET schema_version=52');database.exec(realMigration);if(schema>=54)database.exec(deliveryMigration);if(schema>=55)database.exec(depthMigration);if(schema===56)database.exec(lineageMigration);}
     const token = 'synthetic-route-token';
     database.query("UPDATE workspace_sessions SET token_hash=? WHERE id='session-1'").run(await hashSessionToken(token));
     const event = (path: string,body: unknown,headers: Record<string,string> = {},auth = true) => {
@@ -1880,12 +2049,13 @@ describe('draft composition v1', () => {
       calls:()=>({preparations,providerCalls}),poison:()=>{poison=true;}};
   }
 
-  test.each([53,54,55])('formal schema %i retains ordinary typed compose, body edit and attachment CRUD without any send intent',async(schema)=>{
+  test.each([53,54,55,56])('formal schema %i retains ordinary typed compose, body edit and attachment CRUD without any send intent',async(schema)=>{
     const f=await fileSetup();
     f.database.exec('UPDATE workspace_schema_metadata SET schema_version=52');
     f.database.exec(realMigration);
     if(schema>=54)f.database.exec(deliveryMigration);
-    if(schema===55)f.database.exec(depthMigration);
+    if(schema>=55)f.database.exec(depthMigration);
+    if(schema===56)f.database.exec(lineageMigration);
     const {senders}=await listCreateSenders(f.DB as unknown as D1Database,a);
     const created=await createDraft(f.env,a,bytes({ownerUserId:a.userId,operationId:op(),from:senders[0],to:[],cc:[],bcc:[],subject:'New',body:'New body'}));
     expect(created).toMatchObject({action:'create',outcome:'committed'});

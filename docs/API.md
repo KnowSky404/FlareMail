@@ -666,7 +666,7 @@ contains hostile HTML. It does not claim that a recipient's mail client will
 render provider-delivered HTML identically; production testing must use a
 dedicated mailbox and must not send secrets or personal data in fixtures.
 
-## Create one plain-text draft (composition v1, schemas 49–55)
+## Create one plain-text draft (composition v1, schemas 49–56)
 
 These three routes use the normal authenticated Owner session, the standard
 `{ok:true,data,requestId}` response and no query parameters. Writes require
@@ -743,7 +743,7 @@ resubmit, or mint a replacement operation to resolve uncertainty.
 
 ## Draft composition v1
 
-Use the normal authenticated Owner session on schemas 48–55. Base path
+Use the normal authenticated Owner session on schemas 48–56. Base path
 `/api/workspace/composition/v1`. Responses use the standard `data` envelope.
 Use same-origin protection and UTF-8 JSON except for binary attachment commands. No query keys on
 POST or PATCH. Unknown and duplicate keys, including nested duplicates,
@@ -843,7 +843,7 @@ replay or infer success from a mailbox refresh.
 
 ### Draft attachment operations
 
-Schemas 50–55 only. Use the authenticated Owner session and existing same-origin
+Schemas 50–56 only. Use the authenticated Owner session and existing same-origin
 write protection. Select an active plain-text draft with `POST /selection`
 first. Preserve its exact target, revision, versions and ordered complete
 attachment records. Never infer an ID from a filename. Each command acts on
@@ -931,7 +931,7 @@ verify HEAD metadata without transferring file contents. Removal schedules
 delayed cleanup. No synchronous R2 deletion occurs. Object checks cannot
 lock R2 against a later external change.
 
-### Copy one original attachment into a selected draft (schemas 50–55)
+### Copy one original attachment into a selected draft (schemas 50–56)
 
 After an explicit user file choice in the forward draft flow, the source
 must be an active managed Inbox or Sent item. Use its exact composition
@@ -1040,7 +1040,7 @@ source GET, destination reservation/conditional put/readback and final D1
 receipt batch are the additional budget for a successful copy. A refusal
 before reservation makes no writes.
 
-### Download a selected draft attachment (schemas 50–55)
+### Download a selected draft attachment (schemas 50–56)
 
 Use `POST /api/workspace/composition/v1/attachments/export` only for an
 explicit user file action. The existing `/selection` response already
@@ -1103,7 +1103,7 @@ or raw-object routes. Reads require additional bounded HEAD checks for all
 selected files/body, one selected-object GET and byte verification. No
 migration, new binding, credential or send feature is enabled.
 
-### Discover and build a single-recipient Reply (schemas 49–55)
+### Discover and build a single-recipient Reply (schemas 49–56)
 
 After the ordinary active Inbox selection, optionally check
 `POST /api/workspace/composition/v1/reply/availability` with exactly
@@ -1210,7 +1210,7 @@ A lost response uses the existing exact operation receipt only. The old
 message and stored metadata are unchanged. If historical verification cannot
 prove the source, offer manual new compose instead; never infer a recipient
 from transport or Reply All. This source-only capability requires the existing
-composition schemas 49–55 and needs no new migration or live provider.
+composition schemas 49–56 and needs no new migration or live provider.
 The uniqueness check uses the existing schema (no new raw-key index); actual
 large-inbox D1 cost and latency remain to be measured before deployment.
 
@@ -1245,7 +1245,7 @@ draft creation, mark-read, HTML loading, file download, upload or send.
   A missing, truncated or HTML-only body cannot be quoted. Recheck the
   selection after every interruption. Never treat preview as a send grant.
 
-### Save a confirmed Reply All or Forward preview (schemas 49–55)
+### Save a confirmed Reply All or Forward preview (schemas 49–56)
 
 Use the existing selection and preview above, including the separately
 negotiated single-recipient Reply mode. Only unarchived, active Inbox or
@@ -1616,7 +1616,7 @@ fresh integrity check.
 
 ## Authenticated inline images v1
 
-This optional read-only interface is available on schemas 52–55 with the
+This optional read-only interface is available on schemas 52–56 with the
 [server-side proof key](../DEPLOY.md#deployment-variables). It accepts only
 a current authenticated Owner session. A successful document with
 `version:1` and a validated manifest advertises support for this message.
@@ -2116,7 +2116,7 @@ Malformed input returns 400. Conflict (409) requires inspection and fresh
 confirmation for any new command. A stale or changed session requires
 reauthentication. Older schemas return 503 for this opt-in feature.
 
-#### Recoverable Trash and Inbox category actions (schemas 52–55)
+#### Recoverable Trash and Inbox category actions (schemas 52–56)
 
 These two opt-in actions reuse the organization v1 paths, authenticated Owner,
 32 KiB request limit, ordering, 1–8 item bound, receipt shape, 24-hour lifetime
@@ -2562,3 +2562,5 @@ at least one recipient observation, never aggregate delivery.
 There is no enabled runtime or provider acceptance evidence from this source change.
 Accepted is not delivered. After a possibly attempted confirmation, use the
 original operation and request digest for lookup only, never re-submit.
+
+Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./specs/draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.

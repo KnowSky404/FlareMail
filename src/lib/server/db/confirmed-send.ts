@@ -39,7 +39,7 @@ const identitySql = (stagedReal=false) => `${stagedReal?stagedRealActor:actor}
     m.signature FROM actor JOIN mail_addresses m ON m.owner_user_id=actor.owner
     JOIN mail_domains d ON d.owner_user_id=actor.owner AND m.domain_id=d.id
     JOIN workspace_send_clock c ON c.singleton=1
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53,54,55':'51,52'}))
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53,54,55,56':'51,52'}))
       AND m.id=? AND d.id=? AND m.email COLLATE BINARY=? AND m.email COLLATE BINARY=m.local_part||'@'||d.domain_name
       AND coalesce(nullif(m.display_name,''),m.local_part) COLLATE BINARY=?
       AND m.deleted_at IS NULL AND m.lifecycle_status='active' AND m.send_enabled=1 AND d.enabled=1
