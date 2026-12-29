@@ -458,3 +458,39 @@ mailbox-level deletion gates.
 
 Historical unready file recovery, HTML and Reply All remain separate rollout
 gates. No hosted migration, deployment, or genuine provider activity.
+
+## F4C.1 definitely-failed historical attachment recovery (backend source)
+
+Normal typed composition and real-send selection still reject incomplete
+active files. A separate, modern53–56 authenticated endpoint
+`/api/workspace/composition/v1/attachments/recovery/selection` accepts only
+an exact current managed draft target and returns a bounded recovery
+revision (`fr1...`), current draft revisions, ready count, and safe
+summaries of definitely failed files. The revision binds the current
+schema, authenticated D1 projection, generation, identity and file metadata.
+It is not a send or ready-file integrity proof. If any active upload exists,
+status is `uploading` and no failed-file choices are offered; malformed,
+shared, foreign or out-of-scope data fail closed. `clear` means only the
+incomplete-file metadata gate is clear, not that ready R2 objects are valid.
+No body, hidden recipients, storage coordinates or raw object bytes leave
+this endpoint.
+
+An explicit `POST .../recovery/abandon` identifies exactly one current
+failed file, the issued schema, recorded recovery revision, draft revision
+fields, unique operation ID and `confirm:true`. The transaction uses the
+existing attachment-operation ledger, atomically increments the exact
+draft attachment revision and marks that exact failed row `delete_pending`.
+Other files, roles, subject, body and lineage are untouched; another active
+upload or reserved real-send intent blocks the command. No R2 object is
+read or deleted by this caller and no retry/recreate is issued. Its durable
+cleanup reference is retained for the existing independently authorized
+cleanup workflow. The exact remove receipt is available through the existing
+scoped attachment GET, including while other failed siblings remain. Lost
+acknowledgment permits lookup only; expired/unavailable receipts remain
+unresolved. A repeated exact operation can only read its existing receipt,
+not abandon another file. The old legacy and typed ready-file routes are
+unchanged. No schema migration is required for the new endpoint.
+
+Client recovery UI and historical `uploading` recovery remain separate;
+ordinary typed entrypoints cannot bypass the ready gate. Source/local
+synthetic tests only, no live deployment, migration or mail.

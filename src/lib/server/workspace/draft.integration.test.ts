@@ -8,8 +8,9 @@ import { prepareConfirmedResend,type PreparedConfirmedResend } from '$lib/server
 import { retryWorkspaceMessageDelivery, sendWorkspaceMessage } from './outbound';
 import { FakeOutboundGateway, OutboundGatewayError } from '$lib/server/outbound/gateway';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
-import { uploadDraftAttachment, updateDraftAttachmentName, draftAttachmentSnapshot } from './attachment';
+import { uploadDraftAttachment, updateDraftAttachmentName, draftAttachmentSnapshot,attachmentKey } from './attachment';
 import { changeFile, fileFrame, lookupFile } from './draft-files';
+import { selectFailedFileRecovery,abandonFailedFile } from './failed-draft-file-recovery';
 import type { CollectionTarget } from '$lib/server/db/collection-detail';
 import { candidateDigest } from './draft-candidate';
 import { prepareBodyObject } from '$lib/server/body';
@@ -1737,6 +1738,119 @@ describe('draft composition v1', () => {
     return { ...state,faults,command,submit,lookup,counts };
   }
 
+  async function failedRecoverySetup(schema:53|54|55|56=56,withReady=true){
+    const draftTarget=target,f=fileSetup(draftTarget),{database,DB,bucket,env}=f;
+    const ready=withReady?await f.submit(await f.command()):null;
+    database.exec('UPDATE workspace_schema_metadata SET schema_version=52');database.exec(realMigration);
+    if(schema>=54)database.exec(deliveryMigration);if(schema>=55)database.exec(depthMigration);if(schema>=56)database.exec(lineageMigration);
+    DB.enforceD1Bindings=true;
+    const seed=(name='failed.txt',state='failed',attachmentId=crypto.randomUUID(),key=attachmentKey(attachmentId),user=a.userId)=>{
+      const now=new Date().toISOString(),retiring=new Date(Date.now()+3600000).toISOString(),payload=bytes('Synthetic historical failed bytes');
+      database.query(`INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,r2_key,relation_type,state,sha256,
+        inline,content_id,disposition,created_at,updated_at,delete_after) VALUES(?,?,? ,?,'text/plain',?,?,'draft',?,NULL,0,NULL,'attachment',?,?,?)`)
+        .run(attachmentId,user,draftTarget.id,name,payload.length,key,state,now,now,retiring);
+      bucket.values.set(key,payload);return {id:attachmentId,key,payload};
+    };
+    const select=(actor=a,t:CollectionTarget=draftTarget)=>selectFailedFileRecovery(env,actor,bytes({ownerUserId:actor.userId,target:t}));
+    const command=async(id:string)=>{
+      const s=await select();
+      return {ownerUserId:a.userId,target:draftTarget,schemaVersion:s.schemaVersion,revision:s.revision,expectedUpdatedAt:s.updatedAt,
+        bodyRevision:s.bodyRevision,attachmentRevision:s.attachmentRevision,attachmentId:id,operationId:op(),confirm:true};
+    };
+    const abandon=(c:object,actor=a)=>abandonFailedFile(env,actor,bytes(c));
+    const receipt=(c:Awaited<ReturnType<typeof command>>,actor=a)=>lookupFile(DB as unknown as D1Database,actor,new URLSearchParams({id:draftTarget.id,entityKind:'draft',folder:'drafts'}),
+      new Headers({'x-composition-operation-id':c.operationId,'x-composition-request-sha256':hash(bytes(c))}));
+    return {...f,a,draftTarget,ready,seed,recoverySelect:select,recoveryCommand:command,abandon,receipt};
+  }
+  describe('definitely failed attachment recovery metadata only',()=>{
+    test('one at a time, exact historical receipt even while another failed row remains; ready files/body preserved across schemas53–56',async()=>{
+      for(const schema of [53,54,55,56] as const){
+        const f=await failedRecoverySetup(schema),{database,DB,bucket,ready,seed,recoverySelect:select,recoveryCommand:command,abandon,receipt}=f;
+        const a=seed('first.txt'),b=seed('second.txt'),before=f.row(),faults={...f.faults};
+        const readyRow=database.query('SELECT * FROM workspace_attachments WHERE id=?').get(ready!.attachmentId);
+        await expect(f.editor()).rejects.toMatchObject({status:409});
+        const bucketBinding=(f.env as CloudflareEnv).BUCKET;
+        // Recovery must work without invoking a bucket at all.
+        delete (f.env as {BUCKET?:R2Bucket}).BUCKET;
+        const s=await select();expect(s).toMatchObject({version:1,schemaVersion:schema,status:'failed',readyCount:1,attachmentRevision:1});
+        expect(s.failed.map(v=>v.id).sort()).toEqual([a.id,b.id].sort());expect(s.revision).toMatch(/^fr1\.[a-f0-9]{64}$/);
+        expect(JSON.stringify(s)).not.toMatch(/outbound\/v1|Synthetic historical failed bytes|Original|hidden@example|token_hash|sha256/);
+        const c=await command(a.id),r=await abandon(c);
+        expect(r).toMatchObject({action:'remove',attachmentId:a.id,attachmentRevision:2,requestSha256:hash(bytes(c))});
+        expect(await receipt(c)).toEqual(r);expect(await abandon(c)).toEqual(r);
+        expect((await select()).failed.map(v=>v.id)).toEqual([b.id]);await expect(f.editor()).rejects.toMatchObject({status:409});
+        await expect(abandon({...c,operationId:op()})).rejects.toMatchObject({status:409});
+        const d=await command(b.id),second=await abandon(d);expect(second.attachmentRevision).toBe(3);expect(await receipt(d)).toEqual(second);
+        expect(await select()).toMatchObject({status:'clear',failed:[],readyCount:1});
+        expect(database.query('SELECT * FROM workspace_attachments WHERE id=?').get(ready!.attachmentId)).toEqual(readyRow);
+        expect(f.row()).toEqual({...before,attachment_revision:3,updated_at:second.updatedAt});
+        for(const x of [a,b]){
+          expect(database.query('SELECT state,delete_after FROM workspace_attachments WHERE id=?').get(x.id)).toMatchObject({state:'delete_pending',delete_after:expect.any(String)});
+          expect(bucket.values.get(x.key)).toEqual(x.payload);
+        }
+        expect(f.faults).toEqual(faults); // No bucket read, copy, or cleanup.
+        (f.env as CloudflareEnv).BUCKET=bucketBinding;
+        expect((await f.editor()).attachments.map(v=>v.id)).toEqual([ready!.attachmentId]);
+        expect(database.query("SELECT count(*) AS n FROM workspace_draft_file_operations WHERE action='remove'").get()).toEqual({n:2});
+        expect(Math.max(...DB.bindings.map(v=>v.count))).toBeLessThanOrEqual(95);
+      }
+    });
+    test('uploading siblings, unsafe shared key, foreign owner or managed scope, expired/unreserved gates deny without writes',async()=>{
+      const f=await failedRecoverySetup(),{database,a,draftTarget,seed,recoverySelect:select,recoveryCommand:command,abandon}=f;
+      const failed=seed(),planned=await command(failed.id),uploading=seed('active.txt','uploading');
+      expect(await select()).toMatchObject({status:'uploading',failed:[]});
+      await expect(abandon(planned)).rejects.toMatchObject({status:409});
+      expect(database.query('SELECT state FROM workspace_attachments WHERE id=?').get(uploading.id)).toEqual({state:'uploading'});
+      database.query('DELETE FROM workspace_attachments WHERE id=?').run(uploading.id);
+      const valid=await command(failed.id);
+      await expect(abandon({...valid,attachmentId:f.ready!.attachmentId})).rejects.toMatchObject({status:409});
+      await expect(abandon({...valid,confirm:false})).rejects.toMatchObject({status:400});
+      await expect(abandon({...valid,schemaVersion:55})).rejects.toMatchObject({status:400});
+      await expect(abandon({...valid,operationId:op(-86401)})).rejects.toMatchObject({status:410});
+      await expect(select(a,{...draftTarget,addressId:'team'})).rejects.toMatchObject({status:409});
+      await expect(select({...a,tokenHash:'not-authorized'})).rejects.toMatchObject({status:409});
+      const sharedId=crypto.randomUUID();
+      database.query("INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,r2_key,relation_type,state) VALUES(?,?,'other-entity','shared.txt','text/plain',1,?,'draft','failed')").run(sharedId,a.userId,failed.key);
+      await expect(select()).rejects.toMatchObject({status:409});await expect(abandon(valid)).rejects.toMatchObject({status:409});
+      database.query('DELETE FROM workspace_attachments WHERE id=?').run(sharedId);
+      database.query('UPDATE workspace_attachments SET r2_key=? WHERE id=?').run('outbound/v1/unsafe',failed.id);
+      await expect(select()).rejects.toMatchObject({status:409});
+      expect(database.query("SELECT count(*) AS n FROM workspace_draft_file_operations WHERE action='remove'").get()).toEqual({n:0});
+      expect(database.query('SELECT state FROM workspace_attachments WHERE id=?').get(failed.id)).toEqual({state:'failed'});
+    });
+    test('atomic stale row, ABA draft or sender, foreign hidden attachment and schema rollback fail closed',async()=>{
+      for(const mutate of [
+        (f:Awaited<ReturnType<typeof failedRecoverySetup>>,id:string)=>f.database.query("UPDATE workspace_attachments SET state='uploading' WHERE id=?").run(id),
+        (f:Awaited<ReturnType<typeof failedRecoverySetup>>)=>f.database.exec("UPDATE workspace_drafts SET body='Other'; UPDATE workspace_drafts SET body='Original'"),
+        (f:Awaited<ReturnType<typeof failedRecoverySetup>>)=>f.database.exec("UPDATE mail_addresses SET send_enabled=0 WHERE id='ada'"),
+        (f:Awaited<ReturnType<typeof failedRecoverySetup>>)=>f.database.exec("UPDATE workspace_schema_metadata SET schema_version=52"),
+        (f:Awaited<ReturnType<typeof failedRecoverySetup>>,id:string)=>f.database.query("UPDATE workspace_attachments SET filename='changed.txt' WHERE id=?").run(id),
+        (f:Awaited<ReturnType<typeof failedRecoverySetup>>)=>{
+          const id=crypto.randomUUID();f.database.exec("INSERT INTO workspace_users(id,name,email,role,forwarding_enabled) VALUES('other-owner','Other','other@example.test','Owner',0)");
+          f.database.query("INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,r2_key,relation_type,state) VALUES(?,'other-owner','same','foreign.txt','text/plain',1,?,'draft','failed')").run(id,attachmentKey(id));
+        }
+      ]){
+        const f=await failedRecoverySetup(),x=f.seed(),c=await f.recoveryCommand(x.id);
+        f.DB.beforeBatch=()=>{f.DB.beforeBatch=undefined;mutate(f,x.id);};
+        await expect(f.abandon(c)).rejects.toMatchObject({status:409});
+        expect(f.database.query("SELECT count(*) AS n FROM workspace_draft_file_operations WHERE action='remove'").get()).toEqual({n:0});
+        expect((f.database.query('SELECT state FROM workspace_attachments WHERE id=?').get(x.id) as {state:string}).state).not.toBe('delete_pending');
+      }
+    });
+    test('lost D1 acknowledgment stays exact GET-only, no recancel or physical deletion; aged receipt unresolved',async()=>{
+      const f=await failedRecoverySetup(),x=f.seed(),c=await f.recoveryCommand(x.id),prepare=f.DB.prepare.bind(f.DB),faults={...f.faults};
+      f.DB.afterCommit=()=>{f.DB.prepare=()=>{throw Error('lost receipt');};throw Error('lost ACK');};
+      await expect(f.abandon(c)).rejects.toMatchObject({status:503});
+      f.DB.prepare=prepare;f.DB.afterCommit=undefined;
+      const r=await f.receipt(c);expect(r).toMatchObject({action:'remove',attachmentId:x.id,attachmentRevision:2});
+      expect(await f.abandon(c)).toEqual(r);expect(f.faults).toEqual(faults);expect(f.bucket.values.get(x.key)).toEqual(x.payload);
+      f.database.query('UPDATE workspace_draft_file_operations SET expires_at=0 WHERE operation_id=?').run(c.operationId);
+      await expect(f.receipt(c)).rejects.toMatchObject({status:404});
+      expect(f.database.query('SELECT state FROM workspace_attachments WHERE id=?').get(x.id)).toEqual({state:'delete_pending'});
+      expect(f.database.query("SELECT count(*) AS n FROM workspace_draft_file_operations WHERE action='remove'").get()).toEqual({n:1});
+    });
+  });
+
   test('file command preserves opaque fields, order and bytes with historical receipts', async () => {
     const { command,submit,editor,lookup,counts,row,database,faults } = fileSetup();
     const before = row();
@@ -2210,6 +2324,19 @@ describe('draft composition v1', () => {
       .run(...keys.map(k=>{const v=value[k];if(v===undefined)throw Error('undefined fixture field');return v;}));
   }
 
+  test('failed-file recovery cannot open or mutate a reserved real-send draft',async()=>{
+    const f=await realSetup(true,false,true);
+    const prepare=f.DB.prepare.bind(f.DB);
+    f.DB.prepare=(sql:string)=>{
+      const statement=prepare(sql);
+      if(!sql.startsWith('INSERT INTO workspace_real_send_intents('))return statement;
+      return {bind:(...args:unknown[])=>{const bound=statement.bind(...args);return {run:async()=>{await bound.run();throw Error('lost reservation ack');}};}} as unknown as D1PreparedStatement;
+    };
+    const reservation=await f.confirm();f.DB.prepare=prepare;expect(reservation.receipt.draftConsumed).toBe(false);
+    const before=f.database.query('SELECT * FROM workspace_drafts').get();
+    await expect(selectFailedFileRecovery(f.env,a,bytes({ownerUserId:a.userId,target:realTarget}))).rejects.toMatchObject({code:'REAL_DRAFT_RESERVED'});
+    expect(f.database.query('SELECT * FROM workspace_drafts').get()).toEqual(before);
+  });
   test('staged real reservation freezes existing PK and all unique conflict keys despite recursive_triggers=OFF',async()=>{
     const f=await realSetup(true,false,true);
     f.database.exec('PRAGMA recursive_triggers=OFF');

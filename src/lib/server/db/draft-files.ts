@@ -28,7 +28,8 @@ export function fileReceipt(db: D1Database,a: Actor,id: string,operation: string
     .bind(...auth(a),operation,id).first<Confirmation>();
 }
 
-function claim(db: D1Database,a: Actor,row: CompositionRow,e: FileEdit) {
+type FileOperation=Pick<FileEdit,'action'|'id'|'operationId'|'requestSha256'|'expiresAt'>;
+function claim(db: D1Database,a: Actor,row: CompositionRow,e: FileOperation) {
   return [
     db.prepare(`DELETE FROM workspace_draft_file_operations WHERE operation_id IN (
       SELECT operation_id FROM workspace_draft_file_operations WHERE owner_user_id=? AND expires_at<=${clock}
@@ -83,6 +84,16 @@ export async function reserveFile(db: D1Database,a: Actor,row: CompositionRow,e:
   return result.at(-1)?.results[0]?.snapshot;
 }
 
+function finishFileReceipt(db:D1Database,a:Actor,row:CompositionRow,e:FileOperation&{time:string}){
+  return db.prepare(`${actor} UPDATE workspace_draft_file_operations SET updated_at=?,body_object_id=?,attachment_revision=?
+      WHERE operation_id=? AND request_sha256=? AND owner_user_id=? AND draft_id=? AND attachment_id=?
+        AND action=? AND expires_at=? AND expires_at>${clock} AND updated_at IS NULL
+        AND EXISTS (SELECT 1 FROM workspace_drafts JOIN actor ON user_id=owner WHERE id=? AND deleted_at IS NULL
+          AND updated_at=? AND body_object_id IS ? AND attachment_revision=?)`)
+      .bind(...auth(a),e.time,row.bodyId,row.attachmentRevision!+1,e.operationId,e.requestSha256,a.userId,row.id,
+        e.id,e.action,e.expiresAt,row.id,e.time,row.bodyId,row.attachmentRevision!+1);
+}
+
 export function commitFile(db: D1Database,a: Actor,row: CompositionRow,e: FileEdit,snapshot: string,original?: CompositionRow) {
   const check = guard(a,row,e,snapshot,original);
   const add = e.action==='add';
@@ -105,13 +116,38 @@ export function commitFile(db: D1Database,a: Actor,row: CompositionRow,e: FileEd
       .bind(...values,e.id,a.userId,row.id,e.key,e.size,e.sha256,e.contentType,e.key,e.id,
         ...(add ? [e.filename,e.time,e.time,e.cleanup] : [])),
     assertOne(db),
-    db.prepare(`${actor} UPDATE workspace_draft_file_operations SET updated_at=?,body_object_id=?,attachment_revision=?
-      WHERE operation_id=? AND request_sha256=? AND owner_user_id=? AND draft_id=? AND attachment_id=?
-        AND action=? AND expires_at=? AND expires_at>${clock} AND updated_at IS NULL
-        AND EXISTS (SELECT 1 FROM workspace_drafts JOIN actor ON user_id=owner WHERE id=? AND deleted_at IS NULL
-          AND updated_at=? AND body_object_id IS ? AND attachment_revision=?)`)
-      .bind(...auth(a),e.time,row.bodyId,row.attachmentRevision!+1,e.operationId,e.requestSha256,a.userId,row.id,
-        e.id,e.action,e.expiresAt,row.id,e.time,row.bodyId,row.attachmentRevision!+1),
+    finishFileReceipt(db,a,row,e),
+    assertOne(db)
+  ]);
+}
+
+export type FailedFileAbandon=Edit&{action:'remove';id:string;key:string;filename:string;contentType:string;size:number;sha256:string|null;created:string;updated:string;retiring:string|null};
+/** Cancel a definitely failed historical attempt, not a ready attachment or
+ * an in-flight upload. Only D1 metadata changes; its R2 object remains under
+ * the existing deferred cleanup reference. Receipt and exact generation CAS
+ * are atomic. The ordinary ready-file guard is not weakened. */
+export function commitFailedFileAbandon(db:D1Database,a:Actor,row:CompositionRow,e:FailedFileAbandon,schemaVersion:number){
+  const source=draftFileSource(a,row);
+  return db.batch([
+    ...claim(db,a,row,e),
+    db.prepare(`UPDATE workspace_drafts SET updated_at=?,attachment_revision=attachment_revision+1
+      WHERE id=? AND user_id=? AND deleted_at IS NULL AND updated_at=? AND body_object_id IS ?
+        AND attachment_revision=?
+        AND EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=? AND schema_version IN (53,54,55,56))
+        AND EXISTS (SELECT 1 FROM (${source.sql}) WHERE snapshot=? AND selection=?)
+        AND NOT EXISTS (SELECT 1 FROM workspace_attachments WHERE relation_type='draft' AND message_id=?
+          AND (user_id<>? OR state NOT IN ('ready','failed','delete_pending')))
+        AND NOT EXISTS (SELECT 1 FROM workspace_real_send_intents WHERE owner_user_id=? AND draft_id=?)`)
+      .bind(e.time,row.id,a.userId,row.updatedAt,row.bodyId,row.attachmentRevision,schemaVersion,...source.values,row.snapshot,row.selection,row.id,a.userId,a.userId,row.id),
+    assertOne(db),
+    db.prepare(`UPDATE workspace_attachments SET state='delete_pending',delete_after=?,updated_at=?
+      WHERE id=? AND user_id=? AND message_id=? AND relation_type='draft' AND state='failed'
+        AND inline=0 AND disposition='attachment' AND content_id IS NULL AND filename=? AND content_type=? AND size=?
+        AND r2_key=? AND sha256 IS ? AND created_at IS ? AND updated_at IS ? AND delete_after IS ?
+        AND NOT EXISTS (SELECT 1 FROM workspace_attachments WHERE r2_key=? AND id<>?)`)
+      .bind(e.cleanup,e.time,e.id,a.userId,row.id,e.filename,e.contentType,e.size,e.key,e.sha256,e.created,e.updated,e.retiring,e.key,e.id),
+    assertOne(db),
+    finishFileReceipt(db,a,row,e),
     assertOne(db)
   ]);
 }
