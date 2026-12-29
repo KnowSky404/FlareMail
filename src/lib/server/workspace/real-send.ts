@@ -14,7 +14,7 @@ import { addresses,conflict,digest,invalid,validRecipients } from './composition
 import { startAttemptStatements } from './outbound';
 import { serializeMessageForInsert } from './shared';
 
-// Schema-53 kernel. Runtime integration supplies the separately authorized
+// Real-v2 kernel. Runtime integration supplies the separately authorized
 // transport policy. The frozen adapter payload is never recreated from a receipt.
 export type PreparedRealPayload = Readonly<{provider:'resend';idempotencyKey:string;payloadSha256:string}>;
 export type PrepareRealPayload<P extends PreparedRealPayload> = (input:OutboundMailInput)=>P;

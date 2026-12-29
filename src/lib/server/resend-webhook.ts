@@ -96,6 +96,16 @@ export function isValidResendWebhookSecret(secret: string): boolean {
   }
 }
 
+/** Compare actual signing keys, even when a legacy equivalent uses another encoding. */
+export function sameResendWebhookSecret(first:string,second:string):boolean {
+  try {
+    const a=secretBytes(first),b=secretBytes(second);
+    let mismatch=a.length^b.length;
+    for(let i=0;i<Math.max(a.length,b.length);i++)mismatch|=(a[i]??0)^(b[i]??0);
+    return mismatch===0;
+  } catch { return false; }
+}
+
 export async function verifyResendWebhook(
   body: string,
   headers: Headers,

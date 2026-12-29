@@ -40,7 +40,7 @@ export function sessionCookieNamesForRequest(url: URL): readonly string[] {
 export const isPrivateReaderPath = (pathname: string): boolean => pathname.startsWith('/messages/');
 
 export const isAccessExemptPath = (pathname: string): boolean =>
-  pathname === '/api/health' || pathname === '/api/webhooks/resend' || pathname === '/api/webhooks/telegram';
+  pathname === '/api/health' || pathname === '/api/webhooks/resend' || pathname === '/api/webhooks/resend/real-v2' || pathname === '/api/webhooks/telegram';
 
 export const handle: Handle = async ({ event, resolve }) => {
   if (!event.platform) {
@@ -50,7 +50,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   event.locals.requestStartedAt = performance.now();
   const requestId = getRequestId(event);
   const env = event.platform?.env as CloudflareEnv | undefined;
-  const isResendWebhook = event.url.pathname === '/api/webhooks/resend';
+  const isResendWebhook = event.url.pathname === '/api/webhooks/resend' || event.url.pathname === '/api/webhooks/resend/real-v2';
   const isTelegramWebhook = event.url.pathname === '/api/webhooks/telegram';
   const isSignedWebhook = isResendWebhook || isTelegramWebhook;
   const isAccessExempt = isAccessExemptPath(event.url.pathname);

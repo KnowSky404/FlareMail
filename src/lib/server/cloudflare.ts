@@ -28,6 +28,8 @@ declare global {
     REAL_V2_OWNER_USER_ID?: string;
     REAL_V2_PROVIDER?: string;
     REAL_V2_RESEND_API_KEY?: string;
+    REAL_V2_WEBHOOK_ENABLED?: string;
+    REAL_V2_RESEND_WEBHOOK_SECRET?: string;
     DEV_FAKE_SERVICES?: string;
     USE_FAKE_SERVICES?: string;
     FLAREMAIL_CLOUDFLARE_API_TOKEN?: string;

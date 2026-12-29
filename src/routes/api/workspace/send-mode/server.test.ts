@@ -30,7 +30,7 @@ async function setup(schema:number){
 }
 
 describe('Web send-mode discovery (read-only, actual historical migration)',()=>{
-  test.each([42,43,44,48,49,50,51,52,53,...(FLAREMAIL_SCHEMA_VERSION>=54?[54]:[])])('exact schema %i selects only its transport family; no mutations',async schema=>{
+  test.each([42,43,44,48,49,50,51,52,53,54,55])('exact schema %i selects only its transport family; no mutations',async schema=>{
     const f=await setup(schema);
     const before=f.db.query('SELECT total_changes() n').get();
     const r=await f.call();

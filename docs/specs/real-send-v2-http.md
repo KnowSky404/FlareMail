@@ -2,7 +2,7 @@
 
 R3, **default closed**. This source tranche does not authorize deployment,
 provider calls, production migration, a live PRE or TestFlight. It exposes
-only the independently confirmed schema-53 intent flow, distinct from the
+only the independently confirmed schema-55 intent flow, distinct from the
 legacy API and the local fake confirmed-send v1. A signed delivery event
 association is a separate required rollout gate; an accepted provider ID is
 not a delivery claim. See [durable intent and observation](real-send-v2.md).
@@ -10,14 +10,17 @@ not a delivery claim. See [durable intent and observation](real-send-v2.md).
 ## Runtime policy
 
 The authenticated, current singleton Owner session and exact real storage/trigger/clock gate must pass for every call.
-New claims and handoffs remain schema-53-only in this transitional source batch; schema 54 is receipt lookup only until the signed webhook gate is complete.
+New claims, handoffs and provider dispatch require complete schema 55; existing submission receipt lookup remains supported at 53, 54 or 55.
 Capability, preflight
 and confirmation additionally require all of the following **server-side**:
 
 - `REAL_V2_ENABLED` exactly `true`; `REAL_V2_PROVIDER` exactly `resend`;
   `REAL_V2_OWNER_USER_ID` exactly the current Owner ID; dedicated
   `REAL_V2_RESEND_API_KEY` with valid canonical syntax, distinct from any
-  old `RESEND_API_KEY`. No secret value or endpoint is returned to clients.
+  old `RESEND_API_KEY`. Additionally `REAL_V2_WEBHOOK_ENABLED` exactly
+  `true` and dedicated canonical `REAL_V2_RESEND_WEBHOOK_SECRET` (Svix
+  `whsec_` key, distinct even at decoded byte level from legacy webhook
+  secret). No secret value or endpoint is returned to clients.
 - Actual exported handlers allow only `APP_ENV=preview|production` under
   this explicit policy. Dedicated source test factory accepts `test` or
   `development` only with injected synthetic transport; no request field or
@@ -25,9 +28,9 @@ and confirmation additionally require all of the following **server-side**:
 - Legacy `OUTBOUND_PROVIDER` must be absent/unconfigured; no legacy
   configurable base URL. Fake flags, auto-reply and automatic inbound mail
   notifications must be absent or exactly false. The legacy direct send and
-  retry entrypoints on schemas 53 and 54 must remain unavailable; existing <=52
+  retry entrypoints on schemas 53–55 must remain unavailable; existing <=52
   behavior is outside this real-v2 contract. Real-only Web send parity and
-  signed webhook readiness are required before changing incumbent production.
+  actual signed webhook acceptance are required before changing incumbent production.
 - All mutations require same-origin `Origin`; no `Idempotency-Key`, query,
   client provider/sender/body override or receipt headers on a POST. Strict
   JSON UTF-8, no encoding/BOM/duplicate members, maximum 32768 bytes, exact
@@ -83,8 +86,10 @@ vector in the durable spec (local Bcc and the two opaque digest fields included)
 
 `POST /api/workspace/composition/v2/send` accepts exactly the same preflight
 fields plus `confirm:true` and that exact `previewSha256`. The client must
-persist original request bytes/hash before explicit confirmation, then not
-repeat or automatically retry the POST. The backend regenerates the preview,
+retain the exact confirmation bytes only in memory for the single handoff and
+durably record their SHA-256 plus operation correlation before that handoff.
+Never persist a raw replayable body or Bcc payload. Do not repeat or
+automatically retry the POST. The backend regenerates the preview,
 verifies identity and scope, reserves/claims atomically, and only the new
 acknowledged claim can hand one frozen prepared request to the provider.
 
@@ -111,6 +116,60 @@ does not prove a write failed or authorize new send. `REAL_SEND_UNKNOWN` and
 media 415, and rate limit 429. Pre-submit cancellation returns 409
 `REAL_SEND_CANCELLED`; after a durable reservation, the receipt remains the
 truth. Lookup is the only recovery after a potentially attempted confirm.
+
+## Separate signed delivery evidence (schema 55 only)
+
+`POST /api/webhooks/resend/real-v2` is the dedicated machine-signature route;
+only that exact path is exempt from user session/CSRF. It accepts raw UTF-8
+JSON (max 256 KiB, no BOM, compression, partial content, duplicate members,
+malformed or mismatching lengths), canonical Svix ID/timestamp and bounded
+`v1` signatures with a 5-minute signature window, verified against the
+original bytes before interpreting the event. Subscribe only to
+`email.delivered`: a canonical provider UUID, UTC millisecond event time,
+and one valid recipient in `data.to`. No recipient, subject, event body,
+header or key is persisted or returned. The handler stores one digest-pinned
+observation against the exact immutable accepted real result and single
+submitted attempt only; it never uses a subject, recipient, RFC message-ID,
+or timing heuristic to match a send.
+
+- 200 `{ok:true,result:"observed"|"duplicate"|"already_observed"}`: first
+  evidence, exactly replayed signed event, or a separate valid observation
+  for the same already-observed ID. 409 `REAL_DELIVERY_CONFLICT` for a
+  conflicting identity/body. 400 invalid JSON/event; 401 signature invalid or
+  expired; 413 too large. 503 for unavailable policy/storage or an early /
+  unknown provider UUID. The latter requests a **notification-only** retry;
+  never resend the email. No local pending queue or new send authority.
+- The old `/api/webhooks/resend` remains unchanged on <=52. On 53–55, it
+  processes only exactly identified historical legacy sends or their unambiguous older attempt IDs, ignores new V2
+  or unknown provider IDs without touching its event store, and cannot supply
+  real-v2 delivery evidence.
+- `REAL_V2_WEBHOOK_ENABLED=true` and its independent key/Owner/provider
+  policy allow existing evidence after `REAL_V2_ENABLED=false` or removal
+  of the dispatch key. Conversely, disabling or invalidating the callback
+  configuration blocks new sends. No real callback has been configured.
+
+`GET /api/workspace/composition/v2/send/delivery?entityKind=draft&folder=drafts&id=<original-draft-id>`
+uses the **same** original `X-Composition-Operation-Id` and
+`X-Composition-Request-SHA256` plus current Owner session as submission
+lookup. Schemas 53/54 return 503 for this route (historic submission lookup
+still works). A successful exact schema-55 lookup uses `data`:
+
+```json
+{"version":2,"action":"real-send-delivery","simulation":false,"ownerUserId":"owner-id","id":"draft-id","operationId":"real-v1.12345678-1234-4abc-8def-123456789abc","requestSha256":"<64 lowercase hex>","evidence":{"observed":true,"scope":"at-least-one-recipient","eventAt":"2026-12-29T10:00:00.000Z","observedAt":"2026-12-29T10:00:01.000Z"}}
+```
+
+`evidence:null` means no verified evidence, not non-delivery. Submission
+receipt remains unchanged, with `outcome:accepted` distinct from delivery.
+There is no aggregate multi-recipient delivered status or resend action.
+
+Provider references: [raw signature verification](https://resend.com/docs/webhooks/verify-webhooks-requests),
+[per-recipient events](https://resend.com/changelog/webhook-event-visibility),
+[finite notification retry/replay](https://resend.com/docs/webhooks/retries-and-replays).
+If provider routing is account-wide, isolate the actual authorized sending
+namespace from unrelated email traffic before enabling this callback; unknown
+IDs can exhaust notification retries and lead to provider-side webhook
+suspension. A failed notification should be investigated/replayed only as a
+notification through separately authorized operations, never by sending again.
 
 ## Rollout boundary / 上线边界
 

@@ -208,16 +208,16 @@ describe('typed draft attachment export actual API handler',() => {
   test('rejects old schemas and missing attachment storage before any object read',async()=>{
     const {database,bucket,post}=await setup();
     const gets=bucket.gets,heads=bucket.heads;
-    for (const version of [43,48,49,55]) {
+    for (const version of [43,48,49,56]) {
       database.exec('UPDATE workspace_schema_metadata SET schema_version='+version);
       await rejected(await post(),503);
     }
     expect(bucket.gets).toBe(gets);expect(bucket.heads).toBe(heads);
-    for (const version of [50,51,52,53,54]) {
+    for (const version of [50,51,52,53,54,55]) {
       database.exec('UPDATE workspace_schema_metadata SET schema_version='+version);
       const result=await post();expect(result.status).toBe(200);await result.arrayBuffer();
     }
-    expect(bucket.gets).toBe(gets+5);
+    expect(bucket.gets).toBe(gets+6);
     const currentGets=bucket.gets,currentHeads=bucket.heads;
     database.exec('DROP INDEX idx_draft_file_owner');
     await rejected(await post(),503);

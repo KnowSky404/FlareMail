@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
-import { ResendWebhookError, verifyResendWebhook } from '$lib/server/resend-webhook';
+import { ResendWebhookError, verifyResendWebhook, normalizeResendWebhookEvent } from '$lib/server/resend-webhook';
 import { applyResendDeliveryWebhook } from '$lib/server/workspace';
 import { DeliveryPersistenceError } from '$lib/server/workspace/delivery';
 
@@ -95,6 +95,29 @@ export const POST: RequestHandler = async (event) => {
   }
 
   try {
+    // On 53–55 no new legacy submission is permitted. Protect the old event
+    // store from account-level callbacks for new/unknown real-v2 IDs. Exact
+    // known historical legacy associations still use the unchanged handler.
+    const marker=await env?.DB?.prepare("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").first<{schema_version:number}>();
+    if(marker?.schema_version===53||marker?.schema_version===54||marker?.schema_version===55){
+      const normalized=normalizeResendWebhookEvent(verified.payload);
+      const association=await env!.DB.prepare(`WITH candidate AS (
+        SELECT s.message_id,s.user_id FROM workspace_delivery_statuses s
+        WHERE s.provider='resend' AND s.provider_message_id=?1
+        UNION
+        SELECT a.message_id,a.user_id FROM workspace_delivery_attempts a
+        JOIN workspace_delivery_statuses s ON s.message_id=a.message_id AND s.user_id=a.user_id
+        WHERE a.provider='resend' AND s.provider='resend' AND a.provider_message_id=?1
+      ) SELECT 1 FROM candidate c WHERE (SELECT count(*) FROM candidate)=1
+        AND NOT EXISTS(SELECT 1 FROM workspace_real_send_intents r WHERE r.draft_id=c.message_id)
+        AND NOT EXISTS(SELECT 1 FROM workspace_real_send_results r WHERE r.provider_message_id=?1 OR r.draft_id=c.message_id)
+        AND NOT EXISTS(SELECT 1 FROM workspace_delivery_statuses s WHERE s.provider_message_id=?1
+          AND (s.message_id<>c.message_id OR s.user_id<>c.user_id))
+        AND NOT EXISTS(SELECT 1 FROM workspace_delivery_attempts a WHERE a.provider_message_id=?1
+          AND (a.message_id<>c.message_id OR a.user_id<>c.user_id))`)
+        .bind(normalized.providerMessageId).first();
+      if(!association)return json({ok:true,duplicate:false,ignored:true,matched:false,messageId:null});
+    }
     const result = await applyResendDeliveryWebhook(env, verified.svixId, verified.payload);
     return json({
       ok: true,

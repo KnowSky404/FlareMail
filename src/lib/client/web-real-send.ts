@@ -130,7 +130,7 @@ function validThread(parent:unknown,refs:unknown,current?:string){
 export type WebSendMode=Readonly<{version:1;ownerUserId:string;schemaVersion:number;mode:'legacy'|'real-v2'}>;
 function parseMode(value:unknown):WebSendMode{
   if(!exact(value,['version','ownerUserId','schemaVersion','mode'])||value.version!==1||!id(value.ownerUserId)
-    ||!count(value.schemaVersion)||value.schemaVersion<42||value.schemaVersion>54
+    ||!count(value.schemaVersion)||value.schemaVersion<42||value.schemaVersion>55
     ||value.mode!==(value.schemaVersion>=53?'real-v2':'legacy'))return unavailable();
   return Object.freeze({version:1,ownerUserId:value.ownerUserId,schemaVersion:value.schemaVersion,mode:value.schemaVersion>=53?'real-v2':'legacy'});
 }
