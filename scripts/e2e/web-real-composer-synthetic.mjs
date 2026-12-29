@@ -10,8 +10,8 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--reply55'].includes(arg),'fixed local fixtures only');
-const schema=arg==='--legacy52'?52:arg==='--closed54'?54:55;
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--reply55','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const schema=arg==='--legacy52'?52:arg==='--closed54'?54:arg==='--typed56'?56:55;
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
 const plugin=createRequire(await realpath(resolve(root,'node_modules/@cloudflare/vite-plugin/dist/index.mjs')));
@@ -98,10 +98,33 @@ try{
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900},serviceWorkers:'block'});
   let legacyCalls=0, confirmCalls=0, lookupCalls=0, browserUnexpected=0;
   let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
+  let typedCreates=0,typedPatches=0,typedLookups=0,typedProofsBeforeWrite=0,durableLookups=0,typedClassifies=0;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
     if(u.origin!==endpoint.origin){browserUnexpected++;return route.abort();}
     if(u.pathname==='/api/send'&&req.method()==='POST')legacyCalls++;
+    if(arg==='--typed55'||arg==='--typed56'){
+      if(u.pathname==='/api/workspace/drafts'&&req.method()==='POST')legacyCalls++;
+      const create=u.pathname==='/api/workspace/composition/v1/create'&&req.method()==='POST';
+      const patch=u.pathname==='/api/workspace/composition/v1'&&req.method()==='PATCH';
+      if(create||patch){
+        const raw=req.postData(),command=JSON.parse(raw),saved=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k))));
+        const proof=saved.find(p=>p.operationId===command.operationId);assert(proof);assert.equal(proof.requestSha256,createHash('sha256').update(raw).digest('hex'));
+        assert.deepEqual(Object.keys(proof).sort(),['version','kind','ownerUserId','issuedSchema','draftId','addressId','domainId','operationId','requestSha256','expectedDraftSha256','attachmentRevision','previousUpdatedAt'].sort());
+        typedProofsBeforeWrite++;
+        if(create){
+          typedCreates++;
+          if(arg==='--typed56'&&typedCreates>1){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
+        }else{
+          typedPatches++;
+          if(typedPatches===1){assert(!Object.hasOwn(command.patch,'bcc'));const committed=await route.fetch({maxRedirects:0});assert.equal(committed.status(),200);return route.abort('failed');}
+          assert.deepEqual(command.patch.bcc,[]);
+        }
+      }
+      if(req.method()==='GET'&&u.pathname==='/api/workspace/composition/v1'&&u.searchParams.get('entityKind')==='draft')typedLookups++;
+      if(req.method()==='GET'&&u.pathname==='/api/workspace/composition/v2/create/operation')durableLookups++;
+      if(req.method()==='POST'&&u.pathname==='/api/workspace/composition/v2/draft-lineage')typedClassifies++;
+    }
     if(u.pathname==='/api/workspace/composition/v1/create/from-source'&&req.method()==='POST'){
       replyCreatePosts++;
       const body=req.postData(),command=JSON.parse(body),stored=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:reply-create:v1:')).map(k=>JSON.parse(localStorage.getItem(k))));
@@ -147,7 +170,48 @@ try{
     await editor.locator('#compose-body').fill('Synthetic body');
     return editor;
   }
-  if(arg==='--reply55'){
+  if(arg==='--typed55'||arg==='--typed56'){
+    // Browser executes the actual imported core and strict browser fetch on
+    // this isolated origin. This test-only entry never ships in app builds.
+    const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
+    assert.equal(fixture.status,0);assert(fixture.stdout.length>0);console.log('typed-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
+    const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
+    await context.route(fixtureUrl,r=>r.fulfill({status:200,contentType:'application/javascript',body:fixture.stdout}));
+    await page.addScriptTag({url:fixtureUrl});
+    const started=await page.evaluate(schema=>window.__flaremailTypedSynthetic.start(schema),schema);
+    assert.equal(typedCreates,1);assert.equal(typedPatches,1);assert.equal(typedProofsBeforeWrite,2);assert.equal(typedLookups,0);
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();await page.addScriptTag({url:fixtureUrl});
+    const recovered=await page.evaluate(()=>window.__flaremailTypedSynthetic.recover());
+    assert.equal(recovered.draftId,started.draftId);assert(recovered.bodyBytes>600000&&recovered.hasBodyObject&&!recovered.hasBcc);
+    assert.equal(typedCreates,1);assert.equal(typedPatches,2);assert.equal(typedProofsBeforeWrite,3);assert.equal(typedLookups,1);
+    if(schema===56){
+      // Real create commits but response is lost. Remove only the transient
+      // receipt in disposable D1 to simulate the genuine post-expiry cohort.
+      const pending=await page.evaluate(()=>window.__flaremailTypedSynthetic.startDurable('Synthetic durable active'));
+      const durable=await first('SELECT draft_id,kind FROM workspace_draft_lineage WHERE operation_id=?',pending.operationId);assert.equal(durable.kind,'manual');
+      await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',pending.operationId);
+      await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();await page.addScriptTag({url:fixtureUrl});
+      const active=await page.evaluate(()=>window.__flaremailTypedSynthetic.recoverDurable(true));
+      assert.deepEqual(active,{draftId:durable.draft_id,active:true});assert.equal(durableLookups,1);
+      const pendingInactive=await page.evaluate(()=>window.__flaremailTypedSynthetic.startDurable('Synthetic durable inactive'));
+      const tomb=await first('SELECT draft_id,kind FROM workspace_draft_lineage WHERE operation_id=?',pendingInactive.operationId);assert.equal(tomb.kind,'manual');
+      await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',pendingInactive.operationId);
+      await run('DELETE FROM workspace_drafts WHERE id=?',tomb.draft_id);
+      await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();await page.addScriptTag({url:fixtureUrl});
+      const beforeInactive=typedClassifies,inactive=await page.evaluate(()=>window.__flaremailTypedSynthetic.recoverDurable(false));
+      assert.deepEqual(inactive,{draftId:tomb.draft_id,active:false});assert.equal(typedClassifies,beforeInactive);
+      assert.equal(durableLookups,2);assert.equal(typedCreates,3);assert.equal(typedPatches,2);assert.equal(typedProofsBeforeWrite,5);
+      assert.equal((await first('SELECT count(*) AS n FROM workspace_draft_lineage')).n,3);
+      assert.equal((await first('SELECT count(*) AS n FROM workspace_drafts')).n,2);
+      assert(typedClassifies>0);
+    }else{
+      assert.equal(typedClassifies,0);assert.equal(durableLookups,0);
+      assert.equal((await first('SELECT count(*) AS n FROM workspace_drafts')).n,1);
+    }
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_messages')).n,0);assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_intents')).n,0);
+    assert.equal(legacyCalls,0);assert.equal(providerCalls.length,0);assert.equal(confirmCalls,0);assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS typed Web core actual Workerd'+schema+' browser: owner lock, explicit typed create, unchanged no write, 600k R2 PATCH Bcc omitted, lost ACK reload exact GET, explicit Bcc clear'+(schema===56?', classified manual and durable active/inactive create after transient receipt removal':'')+', 0 legacy/provider/external.');
+  }else if(arg==='--reply55'){
     async function reply(subject){
       const back=page.getByRole('button',{name:'返回邮件列表',exact:true});
       if(await back.isVisible().catch(()=>false))await back.click();

@@ -8,6 +8,7 @@ const modePath='/api/workspace/send-mode', selectionPath='/api/workspace/composi
 const realPath='/api/workspace/composition/v2/send', preflightPath=realPath+'/preflight';
 const replyPaths=new Set([selectionPath,'/api/workspace/composition/v1/reply/availability','/api/workspace/composition/v1/reply/historical/availability','/api/workspace/composition/v1/preview','/api/workspace/composition/v1/reply/historical/preview','/api/workspace/composition/v1/create/from-source','/api/workspace/composition/v1/create']);
 const activeReplyDraft=/^\/api\/workspace\/drafts\/[0-9a-f-]{36}\?active=1$/u;
+const activeTypedDraft=/^\/api\/workspace\/drafts\/(?!\.{1,2}\?)(?![eE][mM][aA][iI][lL]:)[A-Za-z0-9:._-]{1,128}\?active=1$/u;
 type Requester=(path:string,init?:RequestInit)=>Promise<unknown>;
 const request:Requester=(path,init)=>strictRequest(path,init);
 const noCache={cache:'no-store',credentials:'same-origin',redirect:'error'} as const;
@@ -27,7 +28,7 @@ function cancelResponse(r:Response){if(r.body&&!r.body.locked)void r.body.cancel
 // or preflight can contain up to 1 MiB text, escaped in JSON, and bounded notes/
 // attachments; 8 MiB is sufficient for the exact contracted response.
 async function boundedEnvelope(path:string,init:RequestInit|undefined,response:Response){
-  const cap=path===selectionPath||(path===preflightPath&&init?.method==='POST')||path==='/api/workspace/composition/v1/preview'||path==='/api/workspace/composition/v1/reply/historical/preview'||activeReplyDraft.test(path)?8*1024*1024:64*1024;
+  const cap=path===selectionPath||(path===preflightPath&&init?.method==='POST')||path==='/api/workspace/composition/v1/preview'||path==='/api/workspace/composition/v1/reply/historical/preview'||activeTypedDraft.test(path)?8*1024*1024:64*1024;
   const type=response.headers.get('content-type')??'';
   const declared=response.headers.get('content-length');
   if(response.redirected||response.status===206||response.headers.has('content-range')||!response.body
@@ -101,6 +102,23 @@ export function requestWebReply(path:string,init?:RequestInit){
   return strictRequest(path,{...init,...noCache});
 }
 
+// Typed draft writes and their read-only receipts have separate exact path/
+// method allowlists. No generic fetch or legacy save is reachable here.
+const typedDraftRoot='/api/workspace/composition/v1';
+export function requestWebTypedDraft(path:string,init?:RequestInit){
+  const method=init?.method??'GET';
+  const allowed=(path===selectionPath&&method==='POST')||
+    (path==='/api/workspace/composition/v2/draft-lineage'&&method==='POST')||
+    (path==='/api/workspace/composition/v2/create/operation'&&method==='GET')||
+    (path===typedDraftRoot+'/create/senders'&&method==='GET')||
+    (path===typedDraftRoot+'/create'&&(method==='POST'||method==='GET'))||
+    (path===typedDraftRoot&&method==='PATCH')||
+    (method==='GET'&&/^\/api\/workspace\/composition\/v1\?entityKind=draft&folder=drafts&id=(?!\.{1,2}$)(?![eE][mM][aA][iI][lL]:)[A-Za-z0-9:._-]{1,128}$/u.exec(path)?.[0]===path)||
+    (method==='GET'&&activeTypedDraft.exec(path)?.[0]===path);
+  if(!allowed)throw new ClientApiError(400,'WEB_TYPED_DRAFT_REQUIRED','Invalid typed draft operation.');
+  return strictRequest(path,{...init,...noCache});
+}
+
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9:._-]{1,256}$/u.exec(v)?.[0]===v&&!/^email:/iu.test(v);
 const sha=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/u.test(v)&&v.length===64;
 const op=(v:unknown):v is string=>typeof v==='string'&&v.length===44&&/^real-v1\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(v);
@@ -149,6 +167,12 @@ async function requireRealCapability(api:Requester){
   const v=await api(preflightPath,{...noCache,method:'GET'});
   if(!exact(v,['version','action','simulation','available'])||v.version!==2||v.action!=='real-send'
     ||v.simulation!==false||v.available!==true)unavailable();
+}
+
+/** Typed editing and the send lane share the exact supported schema-mode
+ * contract, without asserting that the real-send capability is enabled. */
+export function requireWebModernDraftMode(mode:WebSendMode):WebSendMode{
+  const m=parseMode(mode);if(m.mode!=='real-v2')unavailable();return m;
 }
 
 /** Check the dedicated capability before any preparatory draft write. */

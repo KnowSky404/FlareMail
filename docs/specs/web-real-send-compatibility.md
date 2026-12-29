@@ -156,3 +156,48 @@ loses a historical create ACK then reloads/GETs its original draft without
 granted send authority. No live account, external provider or deployment.
 
 Schema56 is a transitional source-only stage: typed origin lookup and durable create recovery are documented in [draft lineage](./draft-lineage-v2.md). New real submission/callback/delivery lookup remain closed on 56, including with explicit provider configuration; no shared PRE/production migration or deployment is approved.
+
+## Typed Web manual draft core (F2B.1)
+
+The dormant Web adapter separates scoped draft editing from send capability.
+Schemas 53–56 use the exact authenticated modern mode, not a successful send
+capability probe; legacy schemas never enter these typed writes. New Compose
+requires an explicit manual-new intent before it fetches current
+server-approved sender choices and calls V1 typed create. Missing draft ID
+or empty RFC metadata does not imply manual origin; existing-draft intent
+requires an actual saved ID. A legacy Reply/Forward editor cannot become a
+manual create merely through missing source metadata. An existing draft pairs
+an active detail receipt with current typed selection (owner, sender/domain, revision, canonical body, visible
+recipient roles, attachment IDs and pins). There is no write for unchanged
+state, no legacy save fallback, no HTML downgrade, and no guessed Bcc. An
+omitted Bcc field preserves it; a deliberate explicit replacement can be
+patched. If typed Bcc presence and active detail disagree, stop before write.
+The canonical text is preserved rather than adopting the legacy detail's
+trimmed/untitled presentation.
+
+A single-use plan reserves a minimal origin-partitioned proof before its
+one write; an immediate owner-wide Web Lock denies concurrent writes without
+queueing them. The proof stores IDs/operation/revision coordinates and
+SHA-256 commitments and the exact issued schema, never body, subject,
+recipient list, sender names or file names. Exact creation/PATCH receipt and
+current canonical readback are both required to settle. Lost, malformed, stale or mismatched outcome keeps the
+proof and only allows the original scoped GET. Reload never reissues the
+write. Browser storage or lock unavailable fails closed. A receipt is an edit
+receipt, not send authority. On schema56 a current exact classifier is also
+read; manual typed create requires manual lineage. A 56-issued uncertain
+create only uses the durable V2 creation GET, checks the original operation,
+request digest, owner and manual kind, and verifies the current lineage and
+content before adopting an active draft. An inactive committed tombstone can
+be explicitly acknowledged without reopening or recreating. A 53–55-issued
+proof retains its original V1 lookup even if the schema advances; neither a
+56-to-earlier rollback nor a missing durable result allows a fallback/retry.
+PATCH keeps its original V1 receipt. The proof format is not shipped to
+users yet; an incompatible local proof without issuedSchema fails closed.
+
+This core is not yet wired into the actual composer. The next source batch
+will route all explicit modern saves/attachment preparation/final review
+through it and disable silent legacy autosave in modern/unknown modes, while
+preserving legacy behavior. Actual real dispatch on schema56 remains closed
+until Stage B binds durable lineage to send claims. Old drafts with unknown lineage
+cannot become manual solely because thread fields are empty. No deployment or
+actual mail is authorized by this source work.
