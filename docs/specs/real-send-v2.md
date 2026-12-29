@@ -32,14 +32,20 @@ acceptance require a separate reviewed integration.
   This kernel only consumes its tuple; it **never** invokes a provider.
   The same prepared closure travels in the live grant; future S4C must pass
   that exact closure to the adapter only after positively observed handoff.
-  Synthetic tests use a pure preparer (no network).
+  Synthetic tests use a pure preparer; a separate exact adapter test uses the actual
+  `prepareConfirmedResend` serializer and verifies identical SHA and closure identity, with network forbidden.
 - Distinct digest domain `flaremail-confirmed-real-v2`: existing confirmed
   send length-prefixed nullable UTF-8 frames for Owner, operation, typed
   draft, identity pin, exact reviewed From/To/Cc/Bcc/Reply-To, subject, final
   body, RFC fields and ordered file details; append
   `payloadSha256` (actual provider serialization) and `objectPinsSha256`
   (opaque SHA over selected body and ordered R2 observations/file coordinates).
-  Existing confirmed **fake** domain and vectors are unchanged. Bcc is
+  Existing confirmed **fake** domain and vectors are unchanged. The independent
+  35-frame UTF-8 real golden vector (with all fake example fields held fixed
+  except operation `real-v1.12345678-1234-4abc-8def-123456789abc`,
+  payload SHA 64 c's and object pins SHA 64 d's) is
+  `49822d6c99bfc2eeda2442d915f0a63f1fa0679d0654d44a0dd203ccfa688f4b`.
+  Bcc is
   explicitly provided by the authorized caller, never echoed in preview
   (only count). The raw confirmation request SHA, preview digest and full
   payload/identity/source/object pin digests are immutable.

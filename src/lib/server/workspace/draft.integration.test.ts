@@ -3,7 +3,8 @@ import { confirmStagedRealSend,preflightStagedRealSend,lookupStagedRealSend,take
 import { hasStagedRealSendStorage } from '$lib/server/db/real-send';
 import { getWorkspaceCapabilities } from '$lib/server/db/capabilities';
 import { assertPersistedDeliveryRetryable } from './delivery';
-import type { OutboundMailInput } from '$lib/server/outbound/gateway';
+import { serializeResendRequest,type OutboundMailInput } from '$lib/server/outbound/gateway';
+import { prepareConfirmedResend,type PreparedConfirmedResend } from '$lib/server/outbound/confirmed-resend';
 import { retryWorkspaceMessageDelivery, sendWorkspaceMessage } from './outbound';
 import { FakeOutboundGateway, OutboundGatewayError } from '$lib/server/outbound/gateway';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
@@ -1876,6 +1877,39 @@ describe('draft composition v1', () => {
     const key='flaremail:confirmed:'+f.input.operationId;
     expect(()=>assertPersistedDeliveryRetryable({status:'failed',resultKind:'temporary_failure',attempts:1,
       idempotencyKey:key,messageIdempotencyKey:key,attemptStartedAt:new Date().toISOString()})).toThrow('lookup-only');
+  });
+
+  test('staged real send binds the exact reviewed Resend serializer and retains the original prepared closure through handoff',async()=>{
+    const f=await realSetup(true);
+    const calls:PreparedConfirmedResend[]=[];
+    const prep=(input:OutboundMailInput)=>{
+      const prepared=prepareConfirmedResend(input);
+      expect(prepared.payloadSha256).toBe(hash(new TextEncoder().encode(serializeResendRequest(input))));
+      expect(input.attachments![0].bytes).toEqual(binary);
+      calls.push(prepared);return prepared;
+    };
+    const original=globalThis.fetch;let requests=0;
+    globalThis.fetch=(async()=>{requests++;throw Error('No network in staged send tests');}) as typeof fetch;
+    try{
+      const preview=await preflightStagedRealSend(f.env,f.actor,bytes(f.pins),prep);
+      const result=await confirmStagedRealSend(f.env,f.actor,bytes({...f.pins,previewSha256:preview.previewSha256,confirm:true}),prep);
+      expect(calls).toHaveLength(2);
+      expect(calls[0].payloadSha256).toBe(calls[1].payloadSha256);
+      expect(preview.payloadSha256).toBe(calls[1].payloadSha256);
+      expect(await takeStagedRealHandoff(result.grant!)).toBe(calls[1]);
+      expect(requests).toBe(0);expect(result.receipt.outcome).toBe('unknown');
+    }finally{globalThis.fetch=original;}
+  });
+
+  test('staged real send digest has independent real namespace, payload and object pins UTF-8 vector',()=>{
+    const operationId='real-v1.12345678-1234-4abc-8def-123456789abc';
+    const result=sendDigest({ownerUserId:'owner',operationId,id:'d1',addressId:'a1',domainId:'zone',
+      revision:'a'.repeat(64),identityRevision:'b'.repeat(64),from:addr('ada@example.test','Ada'),
+      to:[addr('to@example.test','李🙂')],cc:[],replyTo:[addr('team@example.test','Team')],
+      subject:'A/B',text:'e\u0301\r\n内容\n\n署名',messageId:'<'+operationId+'@example.test>',inReplyTo:null,references:null,
+      attachments:[{id:'f1',filename:'附件.bin',contentType:'application/octet-stream',size:2,sha256:hash(new Uint8Array([0,255]))}]},
+      [addr('hidden@example.test')],{payloadSha256:'c'.repeat(64),objectPinsSha256:'d'.repeat(64)});
+    expect(result).toBe('49822d6c99bfc2eeda2442d915f0a63f1fa0679d0654d44a0dd203ccfa688f4b');
   });
 
   test('staged real send is unavailable on all existing schema versions and leaves ordinary schema52/fake contracts alone',async()=>{
