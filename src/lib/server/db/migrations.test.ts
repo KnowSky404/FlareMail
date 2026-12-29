@@ -692,7 +692,8 @@ describe('versioned D1 migrations', () => {
       '0050_draft_file_operations.sql',
       '0051_confirmed_send.sql',
       '0052_filing_generation.sql',
-      '0053_real_send_intents.sql'
+      '0053_real_send_intents.sql',
+      '0054_real_send_delivery_evidence.sql'
     ]);
 
     expect(tableColumns(db, 'email_messages')).toEqual(
@@ -1221,7 +1222,7 @@ test('0052 preserves 51 claims and separately observes metadata ABA on both sour
   expect(generation()).toEqual({ generation: 4 });
 });
 
-test('real append-only 43 to 53 preserves historical inbox ownership, stored draft bytes and old delivery facts',()=>{
+test('real append-only 43 to 54 preserves historical inbox ownership, stored draft bytes and old delivery facts',()=>{
   using db=createDatabase();
   applyMigrationsThrough(db,'0043_mcp_integration.sql');
   db.exec(`INSERT INTO workspace_users(id,name,role,email) VALUES('owner','Owner','Owner','owner@example.test');
@@ -1243,7 +1244,8 @@ test('real append-only 43 to 53 preserves historical inbox ownership, stored dra
   expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
   applyMigrations(db);
   expect(query()).toEqual(before);
-  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:53});
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:54});
+  expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
   expect(tableCount(db,'workspace_real_send_intents')).toBe(0);
   expect(tableCount(db,'workspace_real_send_results')).toBe(0);
   expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -1251,12 +1253,13 @@ test('real append-only 43 to 53 preserves historical inbox ownership, stored dra
 
 test('formal 0053 preserves the real 52 schema and permanently fences reservation/claim/handoff', () => {
   const candidate=readFileSync(join(migrationsDirectory,'0053_real_send_intents.sql'),'utf8');
-  expect(migrationFiles).toHaveLength(53);
-  expect(FLAREMAIL_SCHEMA_VERSION).toBe(53);
+  expect(migrationFiles).toHaveLength(54);
+  expect(FLAREMAIL_SCHEMA_VERSION).toBe(54);
   expect(isWorkspaceRuntimeSchemaVersion(43)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(52)).toBe(true);
   expect(isWorkspaceRuntimeSchemaVersion(53)).toBe(true);
-  expect(isWorkspaceRuntimeSchemaVersion(54)).toBe(false);
+  expect(isWorkspaceRuntimeSchemaVersion(54)).toBe(true);
+  expect(isWorkspaceRuntimeSchemaVersion(55)).toBe(false);
   using db=createDatabase();
   applyMigrationsThrough(db,'0052_filing_generation.sql');
   db.exec(`INSERT INTO workspace_confirmed_sends VALUES('fake','old-draft','owner',printf('%064d',1),printf('%064d',2),'unknown','now',NULL);
@@ -1298,4 +1301,19 @@ test('formal 0053 preserves the real 52 schema and permanently fences reservatio
   expect(()=>old.transaction(()=>old.exec(candidate))()).toThrow();
   expect(old.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:51});
   expect(old.query("SELECT 1 FROM sqlite_master WHERE name='workspace_real_send_intents'").get()).toBeNull();
+});
+
+test('0054 requires exactly prior 53, is append-only and rejects repeated migration',()=>{
+  const candidate=readFileSync(join(migrationsDirectory,'0054_real_send_delivery_evidence.sql'),'utf8');
+  using db=createDatabase();applyMigrationsThrough(db,'0052_filing_generation.sql');
+  expect(()=>db.transaction(()=>db.exec(candidate))()).toThrow();
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:52});
+  expect(db.query("SELECT name FROM sqlite_master WHERE name='workspace_real_send_delivery_evidence'").get()).toBeNull();
+  db.transaction(()=>db.exec(readFileSync(join(migrationsDirectory,'0053_real_send_intents.sql'),'utf8')))();
+  const all=db.query("SELECT type,name,sql FROM sqlite_master WHERE name<>'workspace_schema_metadata' ORDER BY name").all();
+  db.transaction(()=>db.exec(candidate))();
+  expect(db.query('SELECT schema_version FROM workspace_schema_metadata').get()).toEqual({schema_version:54});
+  expect(db.query("SELECT type,name,sql FROM sqlite_master WHERE name<>'workspace_schema_metadata' AND name NOT LIKE 'sqlite_autoindex_workspace_real_send_delivery_evidence_%' AND name NOT LIKE 'real_delivery_evidence_%' AND name<>'workspace_real_send_delivery_evidence' ORDER BY name").all()).toEqual(all);
+  expect(()=>db.transaction(()=>db.exec(candidate))()).toThrow();
+  expect(tableCount(db,'workspace_real_send_delivery_evidence')).toBe(0);
 });

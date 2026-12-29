@@ -2,10 +2,10 @@
 
 This is a **local Worker integration gate**, not formal PRE, production,
 provider acceptance, Apple-device verification or authorization to send mail.
-Default mode is the schema 52 `simulation:true` contract. Optional `--schema53`
-uses the complete formal 53 migration and exercises safe composition, Reply,
+Default mode is the schema 52 `simulation:true` contract. Optional `--schema53` or `--schema54`
+uses the complete formal migration through the selected schema and exercises safe composition, Reply,
 Forward and files, then proves fake and legacy send denial, zero intent, rate
-write, attempt, receipt or provider call. Neither mode enables actual V2. Run the actual
+write, attempt, receipt or provider call. No mode enables actual V2. Run the actual
 built Worker against new ephemeral Miniflare D1/R2/KV, not `mail.preview.*`,
 shared PRE, a developer mailbox or real account credentials.
 
@@ -37,6 +37,9 @@ env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
 # Independent ephemeral runtime for schema53 safe-path/legacy-denial acceptance.
 env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
   node scripts/e2e/native-composition-synthetic.mjs --schema53
+# Separate ephemeral schema54 safe-path and empty signed-evidence ledger.
+env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
+  node scripts/e2e/native-composition-synthetic.mjs --schema54
 ```
 
 The second command binds `127.0.0.1` and gets a random free port. It starts
@@ -78,11 +81,11 @@ contents. Status counts and recorded hashes apply only to this run. The
 synthetic fault trigger is temporary and exists only in disposable D1. It
 must never be applied to a deployed database.
 
-## Future schema 53 / confirmed real-send v2 follow-up
+## Future schema 54 / confirmed real-send v2 follow-up
 
 Do not broaden this fake schema 52 test to exercise a real provider by
 changing configuration. Once v2 source and migration are reviewed, add a
-separate synthetic gate with fresh schema 53 and mocked outbound transport
+separate synthetic gate with fresh schema 54 and mocked outbound transport
 that asserts no real network access. Reuse the documented exact Native
 Compose selections and draft/file receipts. Validate v2 capability and
 preflight review digest, one-shot provider handoff (including exact request

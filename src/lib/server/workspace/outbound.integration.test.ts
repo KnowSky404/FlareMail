@@ -279,12 +279,12 @@ describe('Telegram reply submission', () => {
 });
 
 describe('outbound workspace persistence', () => {
-  test('schema 53 disables direct/legacy retry before rate limits, storage mutation or provider dispatch',async()=>{
+  test.each([53,54])('schema %i disables direct/legacy retry before rate limits, storage mutation or provider dispatch',async(schema)=>{
     const {env,database,session}=setup();
     const msg={toEmail:'alice@example.net',subject:'Old send',body:'Synthetic'};
     // Preserve ordinary schema52 direct send and an old receipt.
     const old=await sendWorkspaceMessage(env,session,msg,{requestId:'old-synthetic',gateway:new FakeOutboundGateway()});
-    database.exec('UPDATE workspace_schema_metadata SET schema_version=53');
+    database.query('UPDATE workspace_schema_metadata SET schema_version=?').run(schema);
     const snapshot=()=>[...['workspace_drafts','workspace_messages','workspace_delivery_statuses','workspace_delivery_attempts',
       'workspace_outbound_rate_limits','workspace_outbound_receipts','workspace_real_send_intents','workspace_real_send_results']
       .map(t=>database.query('SELECT * FROM '+t+' ORDER BY rowid').all())];
@@ -309,9 +309,9 @@ describe('outbound workspace persistence', () => {
     database.close();
   });
 
-  test('legacy claim batch rejects concurrent upgrade to 53 before persisted Sent or attempt',async()=>{
+  test.each([53,54])('legacy claim batch rejects concurrent upgrade to %i before persisted Sent or attempt',async(schema)=>{
     const {env,database,session}=setup(),d1=env.DB as unknown as TestD1;
-    d1.beforeBatch=async()=>{d1.beforeBatch=undefined;database.exec('UPDATE workspace_schema_metadata SET schema_version=53');};
+    d1.beforeBatch=async()=>{d1.beforeBatch=undefined;database.query('UPDATE workspace_schema_metadata SET schema_version=?').run(schema);};
     let calls=0;
     await expect(sendWorkspaceMessage(env,session,{toEmail:'friend@example.test',subject:'Migration race',body:'Body'},
       {requestId:'migration-race',gateway:{async send(){calls++;throw Error('no provider');}}})).rejects.toThrow();

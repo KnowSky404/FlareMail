@@ -3,7 +3,7 @@ import { hashSessionToken } from '$lib/server/auth/token';
 import { validateCsrfOrigin } from '$lib/server/auth/csrf';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { auth,stagedRealActor } from '$lib/server/db/organization';
-import { hasStagedRealSendStorage } from '$lib/server/db/real-send';
+import { hasStagedRealSendStorage,hasRealSubmissionStorage } from '$lib/server/db/real-send';
 import { ApiError,apiSuccess,readJsonBytes,withApiHandler } from '$lib/server/http/api';
 import { prepareConfirmedResend } from '$lib/server/outbound/confirmed-resend';
 import type { OutboundFetch } from '$lib/server/outbound/gateway';
@@ -47,6 +47,10 @@ async function scope(event:RequestEvent,mode:Mode) {
   // not just the previously resolved request context. No provider access here.
   const a={...session,tokenHash:await hashSessionToken(token)};
   if(!await hasStagedRealSendStorage(env.DB).catch(()=>false))throw unavailable();
+  // Merely registering schema54 does not authorize new sends there. D3B
+  // will require dedicated signed-delivery configuration on 54. Until then,
+  // preserve current 53 behavior and permit only receipt lookup on 54.
+  if(mode!=='lookup'&&!await hasRealSubmissionStorage(env.DB).catch(()=>false))throw unavailable();
   if(!await env.DB.prepare(`${stagedRealActor} SELECT 1 FROM actor`).bind(...auth(a)).first().catch(()=>null))
     throw new ApiError(401,'AUTHENTICATION_REQUIRED','请先登录工作台。');
   return {env,a};

@@ -8,8 +8,8 @@ import { resolve } from 'node:path';
 import { readFile, realpath, readdir } from 'node:fs/promises';
 
 const args=process.argv.slice(2);
-assert(args.length===0 || (args.length===1 && args[0]==='--schema53'),'Only the local synthetic --schema53 option is supported');
-const schema=args.length?53:52;
+assert(args.length===0 || (args.length===1 && ['--schema53','--schema54'].includes(args[0])),'Only the local synthetic --schema53/--schema54 options is supported');
+const schema=args.length?Number(args[0].slice(-2)):52;
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const dir = resolve(root, 'worker/.cloudflare/output/v1/workers/default');
 // Use the exact locked Miniflare dependency of the existing Vite adapter, not a new runtime dependency.
@@ -211,6 +211,8 @@ try {
   assert.deepEqual(Buffer.from(await copiedBytes.arrayBuffer()),file);
   await data('',{...ids(active),operationId:op(),patch:{to:[{name:'Reader',email:'reader@external.test'}]}},{method:'PATCH'});
   stage('attachment','typed source read; copy, add, rename, export digest+bytes, remove, stale denial; copied original retained');
+  const mode=await http('/api/workspace/send-mode');
+  assert.deepEqual((await mode.json()).data,{version:1,ownerUserId:owner,schemaVersion:schema,mode:schema>=53?'real-v2':'legacy'});
   if(schema===52){
     const unavailable=await http('/api/workspace/composition/v2/send/preflight',{status:503});
     assert.equal((await unavailable.json()).error.code,'REAL_SEND_UNAVAILABLE');
@@ -273,7 +275,8 @@ try {
     assert(await first('SELECT id FROM workspace_drafts WHERE id=?',forward.id));
     for(const table of ['workspace_confirmed_sends','workspace_delivery_attempts','workspace_real_send_intents','workspace_real_send_results',
       'workspace_outbound_rate_limits','workspace_outbound_receipts'])assert.equal((await first('SELECT count(*) AS n FROM '+table)).n,0);
-    stage('schema53 send denial','formal real storage present, safe compose/reply/forward/file operations work; V1 fake and legacy direct denied; V2 capability/confirm default closed, empty scoped receipt lookup remains available; no intent, receipt, attempt, rate write or provider call');
+    if(schema===54)assert.equal((await first('SELECT count(*) AS n FROM workspace_real_send_delivery_evidence')).n,0);
+    stage(`schema${schema} send denial`,'formal real storage present, safe compose/reply/forward/file operations work; V1 fake and legacy direct denied; V2 capability/confirm default closed, empty scoped receipt lookup remains available; no intent, receipt, attempt, rate write or provider call');
   }
   assert.deepEqual(await rows('SELECT * FROM email_messages ORDER BY id'),before);
   assert.deepEqual(await rows("SELECT * FROM workspace_attachments WHERE relation_type='inbound' ORDER BY id"),beforeFiles);

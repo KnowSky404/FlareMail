@@ -90,12 +90,16 @@ class Bucket {
 }
 
 const realMigration=readFileSync(new URL('../../../../migrations/0053_real_send_intents.sql',import.meta.url),'utf8');
+const deliveryMigration=readFileSync(new URL('../../../../migrations/0054_real_send_delivery_evidence.sql',import.meta.url),'utf8');
+const deliveryTail=deliveryMigration.slice(deliveryMigration.indexOf('CREATE TABLE workspace_real_send_delivery_evidence'));
 const fixture = () => {
   const database = new Database(':memory:');
   // Existing historical/fake fixtures intentionally start at 52; realSetup
   // applies the exact formal 0053 migration. Do not fabricate older markers
   // atop an already migrated ledger with active guards.
-  const latest=readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8');
+  const snapshot=readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8');
+  if(!snapshot.endsWith(deliveryTail))throw Error('snapshot must end with 0054 evidence');
+  const latest=snapshot.slice(0,-deliveryTail.length);
   const snapshotTail=realMigration.slice(realMigration.indexOf('CREATE TABLE workspace_real_send_intents'));
   if(!latest.endsWith(snapshotTail))throw Error('snapshot must end with 0053 tables/triggers');
   database.exec(latest.slice(0,-snapshotTail.length));
@@ -1016,9 +1020,9 @@ describe('draft composition v1', () => {
     })).toBe('e2e6b2aeba0f39743492639d4d3a0b95659e54df44b049a8001c622fcbe47268');
   });
 
-  test.each([49,53])('exercises selection, availability, preview, confirmation and receipt through real handlers on schema %i', async (schema) => {
+  test.each([49,53,54])('exercises selection, availability, preview, confirmation and receipt through real handlers on schema %i', async (schema) => {
     const state = await creation(), { database,env,session,counts } = state;
-    if(schema===53){database.exec('UPDATE workspace_schema_metadata SET schema_version=52');database.exec(realMigration);}
+    if(schema>=53){database.exec('UPDATE workspace_schema_metadata SET schema_version=52');database.exec(realMigration);if(schema===54)database.exec(deliveryMigration);}
     const token = 'synthetic-route-token';
     database.query("UPDATE workspace_sessions SET token_hash=? WHERE id='session-1'").run(await hashSessionToken(token));
     const event = (path: string,body: unknown,headers: Record<string,string> = {},auth = true) => {
@@ -1870,10 +1874,11 @@ describe('draft composition v1', () => {
       calls:()=>({preparations,providerCalls}),poison:()=>{poison=true;}};
   }
 
-  test('formal schema53 retains ordinary typed compose, body edit and attachment CRUD without any send intent',async()=>{
+  test.each([53,54])('formal schema %i retains ordinary typed compose, body edit and attachment CRUD without any send intent',async(schema)=>{
     const f=await fileSetup();
     f.database.exec('UPDATE workspace_schema_metadata SET schema_version=52');
     f.database.exec(realMigration);
+    if(schema===54)f.database.exec(deliveryMigration);
     const {senders}=await listCreateSenders(f.DB as unknown as D1Database,a);
     const created=await createDraft(f.env,a,bytes({ownerUserId:a.userId,operationId:op(),from:senders[0],to:[],cc:[],bcc:[],subject:'New',body:'New body'}));
     expect(created).toMatchObject({action:'create',outcome:'committed'});

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { projectBody } from '$lib/server/body';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
-import { claimRealHandoff,claimRealSend,hasStagedRealSendStorage,hasRealReservationForDraft,realReceipt,reserveRealIntent,reserveRealSentBody,
+import { claimRealHandoff,claimRealSend,hasStagedRealSendStorage,hasRealSubmissionStorage,hasRealReservationForDraft,realReceipt,reserveRealIntent,reserveRealSentBody,
   verifyRealHandoff,recordRealObservation,type RealIntent,type RealReceipt } from '$lib/server/db/real-send';
 import type { Actor } from '$lib/server/db/organization';
 import { ApiError } from '$lib/server/http/api';
@@ -28,8 +28,8 @@ const exactDigest=(v:unknown):v is string=>digest(v)&&v.length===64;
 function unknown():never {
   throw new ApiError(503,'REAL_SEND_UNKNOWN','无法确认发送结果，只能查询原操作。',undefined,undefined,false);
 }
-async function requireStorage(env:CloudflareEnv) {
-  if (!await hasStagedRealSendStorage(env.DB).catch(()=>false))
+async function requireStorage(env:CloudflareEnv,lookupOnly=false) {
+  if (!await (lookupOnly?hasStagedRealSendStorage:hasRealSubmissionStorage)(env.DB).catch(()=>false))
     throw new ApiError(503,'REAL_SEND_UNAVAILABLE','真实发送存储未启用。',undefined,undefined,false);
 }
 function command(a:Actor,bytes:Uint8Array,confirm:boolean) {
@@ -65,7 +65,7 @@ async function lookup(env:CloudflareEnv,a:Actor,draftId:string,operationId:strin
   return publicReceipt(row);
 }
 export async function lookupStagedRealSend(env:CloudflareEnv,a:Actor,q:URLSearchParams,h:Headers) {
-  await requireStorage(env);
+  await requireStorage(env,true);
   const operationId=h.get('x-composition-operation-id'),sum=h.get('x-composition-request-sha256'),draftId=q.get('id');
   if(!op(operationId)||!exactDigest(sum)||q.size!==3||q.get('entityKind')!=='draft'||q.get('folder')!=='drafts'||!id(draftId)) invalid();
   const receipt=await lookup(env,a,draftId,operationId,sum);
@@ -220,7 +220,7 @@ export async function dispatchStagedRealSend(env:CloudflareEnv,a:ConfirmedSender
     // An in-flight configuration/cancellation change after durable handoff
     // cannot restore authority or result in a provider request.
     let permitted=true;
-    try { assertExecution?.(); } catch { permitted=false; }
+    try { assertExecution?.(); await requireStorage(env); assertExecution?.(); } catch { permitted=false; }
     if(!permitted)result={outcome:'stopped',reason:submission.signal?.aborted?'cancelled':'configuration',retryAllowed:false};
     else {
       const claim=Object.freeze({provider:prepared.provider,idempotencyKey:prepared.idempotencyKey,payloadSha256:g.intent.payloadSha256});

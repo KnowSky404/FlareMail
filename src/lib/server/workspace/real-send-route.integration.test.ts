@@ -14,6 +14,9 @@ import { loadComposition } from './composition';
 import { realSendHandler } from './real-send-route';
 import type { WorkspaceContext } from './shared';
 
+import { appendRealDeliveryEvidence,hasRealDeliveryEvidenceStorage,readRealDeliveryEvidence } from '$lib/server/db/real-send-delivery';
+const deliveryMigration=readFileSync(new URL('../../../../migrations/0054_real_send_delivery_evidence.sql',import.meta.url),'utf8');
+const deliveryTail=deliveryMigration.slice(deliveryMigration.indexOf('CREATE TABLE workspace_real_send_delivery_evidence'));
 const hash=(v:string|Uint8Array)=>createHash('sha256').update(v).digest('hex');
 const providerID='12345678-1234-4abc-8abc-123456789abc';
 const key='re_synthetic_only_not_a_real_key';
@@ -87,10 +90,12 @@ async function fixture(file=true,body='Original route body',viaRegistry=false) {
   const database=new Database(':memory:');
   if(viaRegistry){
     const directory=join(import.meta.dir,'../../../../migrations');
-    for(const name of readdirSync(directory).filter(file=>file.endsWith('.sql')).sort())
+    for(const name of readdirSync(directory).filter(file=>file.endsWith('.sql')&&Number(file.slice(0,4))<=53).sort())
       database.exec(readFileSync(join(directory,name),'utf8'));
   }else{
-    database.exec(readFileSync(new URL('../../../../schema.sql',import.meta.url),'utf8'));
+    const snapshot=readFileSync(new URL('../../../../schema.sql',import.meta.url),'utf8');
+    if(!snapshot.endsWith(deliveryTail))throw Error('snapshot must end with 0054 evidence');
+    database.exec(snapshot.slice(0,-deliveryTail.length));
     database.exec("INSERT INTO workspace_schema_metadata VALUES('flaremail',53,'now')");
   }
   expect(database.query("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'").get()).toEqual({schema_version:53});
@@ -380,5 +385,100 @@ describe('real-v2 HTTP route (synthetic provider only)',()=>{
     expect(stopped).toMatchObject({outcome:'stopped',reason:'configuration',handoffObserved:true,draftConsumed:true,retryAllowed:false});
     expect(g.requests).toHaveLength(0);
     expect((await readEnvelope(await g.read(cmd.raw))).data.operation).toEqual(stopped);
+  });
+});
+
+describe('append-only schema54 delivery evidence',()=>{
+  const evidence=(overrides:Partial<Parameters<typeof appendRealDeliveryEvidence>[1]>={})=>({ownerUserId:owner,
+    providerMessageId:providerID,svixId:'msg_synthetic_event',eventAt:new Date().toISOString(),bodySha256:hash('signed synthetic event'),
+    observedAt:new Date().toISOString(),...overrides});
+  const upgrade=(f:Awaited<ReturnType<typeof fixture>>)=>f.database.exec(deliveryMigration);
+  const forAccepted=async()=>{
+    const f=await fixture(true,'Original route body',true),{raw}=await f.command();
+    const accepted=(await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation;
+    expect(accepted.outcome).toBe('accepted');
+    const before=f.database.query('SELECT * FROM workspace_real_send_results').all();
+    upgrade(f);
+    const db=f.env.DB,a={...f.session,tokenHash:await hashSessionToken(token)};
+    const read=(id=f.pins.operationId,targetId:string=target.id,sha=hash(raw),actor=a)=>readRealDeliveryEvidence(db,actor,id,targetId,sha);
+    return {f,raw,accepted,before,db,a,read};
+  };
+  test('schema54 preserves old accepted receipt and records only first exact signed recipient observation',async()=>{
+    const {f,raw,accepted,before,db,a,read}=await forAccepted();
+    expect(await hasRealDeliveryEvidenceStorage(db)).toBe(true);expect(await read()).toBeNull();
+    expect((await f.capability(f.event(root+'/preflight','GET'))).status).toBe(503);
+    expect((await f.preflight(f.event(root+'/preflight','POST',JSON.stringify(f.pins)))).status).toBe(503);
+    expect((await f.confirm(f.event(root,'POST',raw))).status).toBe(503);
+    expect((await readEnvelope(await f.read(raw))).data.operation).toEqual(accepted);
+    const e=evidence();expect(await appendRealDeliveryEvidence(db,e)).toBe('observed');
+    expect(await appendRealDeliveryEvidence(db,e)).toBe('duplicate');
+    expect(await appendRealDeliveryEvidence(db,{...e,bodySha256:hash('other')})).toBe('conflict');
+    expect(await appendRealDeliveryEvidence(db,{...e,providerMessageId:crypto.randomUUID()})).toBe('conflict');
+    expect(await appendRealDeliveryEvidence(db,{...e,ownerUserId:'other'})).toBe('conflict');
+    expect(await appendRealDeliveryEvidence(db,{...e,svixId:'msg_second_recipient'})).toBe('already_observed');
+    expect(await read()).toEqual({observed:true,scope:'at-least-one-recipient',eventAt:e.eventAt,observedAt:e.observedAt});
+    expect(await read(crypto.randomUUID())).toBeNull();expect(await read(undefined,'other')).toBeNull();
+    expect(await read(undefined,undefined,'0'.repeat(64))).toBeNull();expect(await read(undefined,undefined,undefined,{...a,userId:'other'})).toBeNull();
+    expect(await read(undefined,undefined,undefined,{...a,tokenHash:hash('wrong token')})).toBeNull();
+    expect(f.database.query('SELECT * FROM workspace_real_send_results').all()).toEqual(before);
+    expect(f.database.query('SELECT status,delivered_at,attempts FROM workspace_delivery_statuses').get()).toEqual({status:'submitted',delivered_at:null,attempts:1});
+    expect(f.database.query('SELECT count(*) n FROM workspace_real_send_delivery_evidence').get()).toEqual({n:1});
+    expect(f.requests).toHaveLength(1);expect((await readEnvelope(await f.read(raw))).data.operation).toEqual(accepted);
+    f.database.exec("UPDATE workspace_sessions SET revoked_at='2026-12-29T00:00:00Z'");expect(await read()).toBeNull();
+  });
+  test('early and uncertain provider observations cannot establish delivery or reserve a real submission on schema54',async()=>{
+    const f=await fixture(),{raw}=await f.command();f.setResponder(()=>{throw Error('synthetic transport');});
+    expect((await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation.outcome).toBe('unknown');
+    upgrade(f);const db=f.env.DB;
+    expect(await appendRealDeliveryEvidence(db,evidence())).toBe('unmatched');
+    expect(f.database.query('SELECT count(*) n FROM workspace_real_send_delivery_evidence').get()).toEqual({n:0});
+    const early=await fixture(),cmd=await early.command();upgrade(early);
+    expect(await appendRealDeliveryEvidence(early.env.DB,evidence())).toBe('unmatched');
+    expect((await early.confirm(early.event(root,'POST',cmd.raw))).status).toBe(503);
+    expect(early.counts()).toEqual({claims:0,sent:0,drafts:1,attempts:0});expect(early.requests).toHaveLength(0);
+    for(const invalid of [{eventAt:'bogus'},{eventAt:'2999-01-01T00:00:00.000Z'},{svixId:'msg_bad\n'},
+      {bodySha256:'A'.repeat(64)},{providerMessageId:'arbitrary'},{ownerUserId:''}]){
+      await expect(appendRealDeliveryEvidence(db,evidence(invalid))).rejects.toThrow('Real delivery evidence unavailable.');
+    }
+  });
+  test('wrong coordinates, impossible timestamps, replacement, update and delete are fenced by SQLite itself',async()=>{
+    const {f,db}=await forAccepted(),e=evidence();
+    const insert=`INSERT INTO workspace_real_send_delivery_evidence(operation_id,draft_id,owner_user_id,provider_message_id,
+      executor_sha256,payload_sha256,handoff_at,accepted_at,svix_id,event_type,event_created_at,event_body_sha256,observed_at)
+      SELECT operation_id,draft_id,owner_user_id,?,executor_sha256,payload_sha256,handoff_at,observed_at,?,'email.delivered',?,?,?
+      FROM workspace_real_send_results`;
+    expect(()=>f.database.query(insert).run(crypto.randomUUID(),e.svixId,e.eventAt,e.bodySha256,e.observedAt)).toThrow();
+    expect(()=>f.database.query(insert).run(e.providerMessageId,e.svixId,'2000-01-01T00:00:00.000Z',e.bodySha256,e.observedAt)).toThrow();
+    for(const field of ['executor_sha256','payload_sha256','operation_id','owner_user_id','handoff_at','draft_id']){
+      const changed=insert.replace(`SELECT operation_id,draft_id,owner_user_id,?,executor_sha256,payload_sha256,handoff_at,observed_at,`,
+        `SELECT ${['operation_id','draft_id','owner_user_id','?','executor_sha256','payload_sha256','handoff_at','observed_at'].map(x=>x===field?"'wrong'":x).join(',')},`);
+      expect(()=>f.database.query(changed).run(e.providerMessageId,e.svixId,e.eventAt,e.bodySha256,e.observedAt)).toThrow();
+    }
+    expect(await appendRealDeliveryEvidence(db,e)).toBe('observed');
+    f.database.exec('PRAGMA recursive_triggers=OFF');
+    expect(()=>f.database.query(insert.replace('INSERT INTO','INSERT OR REPLACE INTO')).run(e.providerMessageId,e.svixId,e.eventAt,e.bodySha256,e.observedAt)).toThrow();
+    expect(()=>f.database.exec("UPDATE workspace_real_send_delivery_evidence SET svix_id='msg_other'")).toThrow();
+    expect(()=>f.database.exec('DELETE FROM workspace_real_send_delivery_evidence')).toThrow();
+    expect(await appendRealDeliveryEvidence(db,e)).toBe('duplicate');
+    f.database.exec('DROP TRIGGER real_delivery_evidence_delete');
+    expect(await hasRealDeliveryEvidenceStorage(db)).toBe(false);
+    await expect(appendRealDeliveryEvidence(db,e)).rejects.toThrow('Real delivery evidence unavailable.');
+  });
+  test('schema upgrade fences new handoff but preserves an already authorized provider observation',async()=>{
+    const f=await fixture(),{raw}=await f.command();
+    f.DB.afterRun=(sql,changes)=>{if(sql.includes('SET handoff_at=')&&changes===1)upgrade(f);};
+    const stopped=(await readEnvelope(await f.confirm(f.event(root,'POST',raw)))).data.operation;
+    expect(stopped).toMatchObject({outcome:'unknown',handoffObserved:true,retryAllowed:false});expect(f.requests).toHaveLength(0);
+    const g=await fixture(),cmd=await g.command();g.setResponder(()=>{upgrade(g);return response();});
+    const accepted=(await readEnvelope(await g.confirm(g.event(root,'POST',cmd.raw)))).data.operation;
+    expect(accepted).toMatchObject({outcome:'accepted',providerMessageId:providerID,retryAllowed:false});expect(g.requests).toHaveLength(1);
+    expect((await readEnvelope(await g.read(cmd.raw))).data.operation).toEqual(accepted);
+    expect(await appendRealDeliveryEvidence(g.env.DB,evidence())).toBe('observed');
+  });
+  test('lost write acknowledgement recovers by exact immutable read, not a second write',async()=>{
+    const {f,db}=await forAccepted(),e=evidence();let writes=0;
+    f.DB.afterRun=(sql,changes)=>{if(sql.includes('INSERT INTO workspace_real_send_delivery_evidence')&&changes===1){writes++;throw Error('lost ACK');}};
+    expect(await appendRealDeliveryEvidence(db,e)).toBe('duplicate');
+    expect(await appendRealDeliveryEvidence(db,e)).toBe('duplicate');expect(writes).toBe(1);
   });
 });

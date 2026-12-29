@@ -260,7 +260,7 @@ export function startAttemptStatements(db: D1Database, session: WorkspaceContext
 async function requireLegacyOutboundSchema(env:CloudflareEnv) {
   const row=await env.DB.prepare('SELECT schema_version FROM workspace_schema_metadata WHERE schema_name = ?')
     .bind('flaremail').first<{schema_version:number}>().catch(()=>null);
-  if(!isWorkspaceRuntimeSchemaVersion(row?.schema_version)||row?.schema_version===53){
+  if(!isWorkspaceRuntimeSchemaVersion(row?.schema_version)||(row?.schema_version===53||row?.schema_version===54)){
     throw new ApiError(503,'LEGACY_SEND_UNAVAILABLE','当前存储版本不支持旧版直接发送或重试。',undefined,undefined,false);
   }
 }
