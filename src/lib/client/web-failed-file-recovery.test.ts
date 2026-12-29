@@ -1,6 +1,6 @@
 import { describe,expect,test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { selectWebFailedFileRecovery,prepareWebFailedFileAbandon,cancelWebFailedFileAbandon,commitWebFailedFileAbandon,lookupWebFailedFileAbandon,
+import { selectWebFailedFileRecovery,refreshWebFailedFileRecovery,prepareWebFailedFileAbandon,cancelWebFailedFileAbandon,commitWebFailedFileAbandon,lookupWebFailedFileAbandon,
   lookupWebTypedDraft,webTypedDraftStore,type WebFailedFileRecovery,type WebTypedDraftProof } from './web-typed-draft';
 import { requestWebTypedDraft,type WebSendMode } from './web-real-send';
 import type { MailMessage,WorkspaceSnapshot } from '$lib/domain/mail';
@@ -112,6 +112,12 @@ describe('definitely failed file Web client, metadata only',()=>{
     const after=await k.select();await expect(k.commit(prepareWebFailedFileAbandon(mode(),after,second.id))).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});
     k.transform((path,r)=>{if(path.includes('attachments?'))throw Error('expired');return r;});expect((await k.lookup(p)).kind).toBe('lookup-only');
     expect(k.writes()).toBe(1);expect(k.store.list(owner)).toHaveLength(1);
+  });
+  test('explicit refresh only from an independently verified target, never a forged selection or changed schema',async()=>{
+    const f=fixture(),s=await f.select(),plan=prepareWebFailedFileAbandon(mode(),s,first.id);cancelWebFailedFileAbandon(plan);
+    expect(()=>refreshWebFailedFileRecovery(mode(),structuredClone(s),f.api)).toThrow();
+    expect(()=>refreshWebFailedFileRecovery(mode(55),s,f.api)).toThrow();
+    const fresh=await refreshWebFailedFileRecovery(mode(),s,f.api);expect(fresh.failed).toEqual([first,second]);expect(f.writes()).toBe(0);
   });
   test('strict request allowlist denies wrong method, media/body and path before fetch',()=>{
     for(const path of [root+'/attachments/recovery/selection',root+'/attachments/recovery/abandon']){

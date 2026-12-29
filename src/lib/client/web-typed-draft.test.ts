@@ -1,6 +1,6 @@
 import { describe,expect,test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,webReadyFileMime,webReadyFileName,type WebReadyFileChange,type WebTypedDraftProof } from './web-typed-draft';
+import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,WebIncompleteDraftFiles,webReadyFileMime,webReadyFileName,type WebReadyFileChange,type WebTypedDraftProof } from './web-typed-draft';
 import { requestWebTypedDraft } from './web-real-send';
 import type { ComposeInput,MailAttachmentSummary,MailMessage,WorkspaceSnapshot } from '$lib/domain/mail';
 
@@ -464,10 +464,13 @@ describe('ready-file binary typed actions from exact saved editor',()=>{
     for(const change of [{action:'add',filename:'../unsafe',contentType:'text/plain',bytes:new Uint8Array(1)},{action:'add',filename:'a',contentType:'text/plain; charset=utf-8',bytes:new Uint8Array(1)},{action:'add',filename:'a',contentType:'text/plain',bytes:new Uint8Array(8*1024*1024+1)},{action:'rename',filename:pin.filename,attachmentId:pin.id},{action:'remove',attachmentId:'unknown'}] as WebReadyFileChange[]){
       const f=fixture();await expect(edit(f,change)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});expect(writes(f)).toHaveLength(0);
     }
-    for(const drift of [(i:ComposeInput)=>({...i,body:'Changed'}),(i:ComposeInput)=>({...i,bcc:[]}),(i:ComposeInput)=>({...i,attachments:[file,file2]}),(i:ComposeInput)=>({...i,attachmentRevision:2}),(i:ComposeInput)=>({...i,bodyRevision:'new-object'}),(i:ComposeInput)=>({...i,attachments:[{...file,state:'failed' as const}]})]){
+    for(const drift of [(i:ComposeInput)=>({...i,body:'Changed'}),(i:ComposeInput)=>({...i,bcc:[]}),(i:ComposeInput)=>({...i,attachments:[file,file2]}),(i:ComposeInput)=>({...i,attachmentRevision:2}),(i:ComposeInput)=>({...i,bodyRevision:'new-object'})]){
       const f=fixture(),expected=await observe(f);f.replace(drift);
       await expect(prepareWebReadyFileChange(mode56,expected,{action:'remove',attachmentId:pin.id},directory,f.api)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});expect(writes(f)).toHaveLength(0);
     }
+    const blocked=fixture(),expectedBlocked=await observe(blocked);blocked.replace(i=>({...i,attachments:[{...file,state:'failed' as const}]}));
+    await expect(prepareWebReadyFileChange(mode56,expectedBlocked,{action:'remove',attachmentId:pin.id},directory,blocked.api)).rejects.toBeInstanceOf(WebIncompleteDraftFiles);
+    expect(writes(blocked)).toHaveLength(0);
     const f=fixture(),expected=await observe(f);await expect(prepareWebReadyFileChange({...mode56,ownerUserId:'foreign'},expected,{action:'remove',attachmentId:pin.id},directory,f.api)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});
     expect(writes(f)).toHaveLength(0);expect(f.store.list('owner')).toEqual([]);
   });
@@ -486,4 +489,25 @@ describe('ready-file binary typed actions from exact saved editor',()=>{
       if(r.kind!=='saved')throw Error('receipt not recovered');f.store.dismiss(r.proof);expect(f.store.list('owner')).toEqual([]);expect(writes(f)).toHaveLength(1);
     }
   });
+});
+
+
+test('incomplete recovery signal requires exact current active receipt and safe summaries; no malformed or foreign fallback',async()=>{
+  for(const state of ['failed','uploading'] as const){
+    const f=fixture({...original,attachments:[{...file,state,sha256:null}]});
+    await expect(readWebTypedDraft(mode56,draft,directory,f.api)).rejects.toBeInstanceOf(WebIncompleteDraftFiles);
+    expect(f.calls.map(c=>c.path)).toEqual(['/api/workspace/drafts/'+draft+'?active=1']);
+  }
+  for(const transform of [(d:Record<string,unknown>)=>({...d,receipt:{...d.receipt as object,ownerUserId:'foreign'}}),
+    (d:Record<string,unknown>)=>({...d,attachments:[{...file,state:'failed',filename:'../bad.txt'}]}),
+    (d:Record<string,unknown>)=>({...d,message:{...d.message as object,bccAddresses:'invalid'}}),
+    (d:Record<string,unknown>)=>({...d,attachments:[{...file,state:'failed'}, {...file,state:'failed'}]}),
+    ...Object.entries({entityKind:'message',fromName:'invalid\nname',toEmail:'other@example.test',toName:null,preview:[],read:0,starred:'false',labels:[null],deliveryStatus:'sent',hasAttachments:false,subject:'bad\nsubject'}).map(([key,value])=>(d:Record<string,unknown>)=>({...d,message:{...d.message as object,[key]:value}}))]){
+    const f=fixture({...original,attachments:[{...file,state:'failed'}]});f.transform((path,d)=>path.endsWith('?active=1')?transform(d):d);
+    await expect(readWebTypedDraft(mode56,draft,directory,f.api)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});
+    expect(f.calls.map(c=>c.path)).toEqual(['/api/workspace/drafts/'+draft+'?active=1']);
+  }
+  const ready=fixture();ready.transform((path,d)=>path===root+'/selection'?{...d,attachments:[{...pin,sha256:'0'.repeat(64)}]}:d);
+  await expect(readWebTypedDraft(mode56,draft,directory,ready.api)).rejects.toMatchObject({code:'WEB_TYPED_DRAFT_REQUIRED'});
+  expect(ready.calls.map(c=>c.path)).toEqual(['/api/workspace/drafts/'+draft+'?active=1',root+'/selection']);
 });

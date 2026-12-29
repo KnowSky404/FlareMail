@@ -10,11 +10,12 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-files53','--ready-files54','--ready-files55','--ready-files56','--ready-ui56','--file-lanes56','--failed-recovery53','--failed-recovery54','--failed-recovery55','--failed-recovery56','--failed-client53','--failed-client54','--failed-client55','--failed-client56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-files53','--ready-files54','--ready-files55','--ready-files56','--ready-ui56','--file-lanes56','--failed-recovery53','--failed-recovery54','--failed-recovery55','--failed-recovery56','--failed-client53','--failed-client54','--failed-client55','--failed-client56','--failed-ui55','--failed-ui56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
 const readyFilesCase=/^--ready-files(53|54|55|56)$/.test(arg);
 const failedRecoveryCase=/^--failed-recovery(53|54|55|56)$/.test(arg);
 const failedClientCase=/^--failed-client(53|54|55|56)$/.test(arg);
-const schema=readyFilesCase||failedRecoveryCase||failedClientCase?Number(arg.slice(-2)):arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-ui56','--file-lanes56'].includes(arg)?56:55;
+const failedUICase=/^--failed-ui(55|56)$/.test(arg);
+const schema=readyFilesCase||failedRecoveryCase||failedClientCase||failedUICase?Number(arg.slice(-2)):arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-ui56','--file-lanes56'].includes(arg)?56:55;
 const copyCase=arg==='--copy56'||arg==='--copy-ui56';
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
@@ -128,7 +129,7 @@ try{
   let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
   let attachmentWrites=[],trashWrites=0,releaseLateAttachment,forwardCreatePosts=0,forwardProofBeforePost=0,loseForwardAck=false,copySelections=0,copyWrites=0,copyProofs=0,copyLookups=0,originalDownloads=0,copyLegacyFileWrites=0,loseCopyAck=false;
   let readyFileWrites=0,readyProofs=0,readyLookups=0,loseReadyAck=false,readyLegacyFileWrites=0,readyFileActions=[],releaseReadyAck;
-  let recoveryAbandons=0,loseRecoveryAck=false,failedProofs=0;
+  let recoveryAbandons=0,loseRecoveryAck=false,failedProofs=0,recoverySelections=0,tamperedDetails=0,tamperRecoveryDetail=false;
   let typedCreates=0,typedPatches=0,typedLookups=0,typedProofsBeforeWrite=0,durableLookups=0,typedClassifies=0,releasePatchAck;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
@@ -161,9 +162,14 @@ try{
       }
       if(u.pathname==='/api/workspace/composition/v1/attachments'&&req.method()==='GET')readyLookups++;
     }
-    if((failedRecoveryCase||failedClientCase)&&u.pathname==='/api/workspace/composition/v1/attachments/recovery/abandon'&&req.method()==='POST'){
+    if(failedUICase&&u.pathname==='/api/workspace/composition/v1/attachments/recovery/selection'&&req.method()==='POST')recoverySelections++;
+    if(failedUICase&&tamperRecoveryDetail&&/^\/api\/workspace\/drafts\/[^/]+$/.test(u.pathname)&&u.searchParams.get('active')==='1'&&req.method()==='GET'){
+      const real=await route.fetch({maxRedirects:0});assert.equal(real.status(),200);const payload=await real.json();if(tamperRecoveryDetail==='owner')payload.data.receipt.ownerUserId='foreign';else payload.data.message.deliveryStatus='sent';tamperedDetails++;
+      return route.fulfill({status:200,contentType:'application/json',headers:{'x-request-id':payload.requestId},body:JSON.stringify(payload)});
+    }
+    if((failedRecoveryCase||failedClientCase||failedUICase)&&u.pathname==='/api/workspace/composition/v1/attachments/recovery/abandon'&&req.method()==='POST'){
       recoveryAbandons++;
-      if(failedClientCase){
+      if(failedClientCase||failedUICase){
         const raw=req.postData(),c=JSON.parse(raw);
         const proof=await page.evaluate(id=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k))).find(p=>p.operationId===id),c.operationId);
         assert(proof);assert.equal(proof.kind,'failed-abandon');assert.equal(proof.issuedSchema,schema);assert.equal(proof.requestSha256,createHash('sha256').update(raw).digest('hex'));
@@ -283,7 +289,7 @@ try{
     return editor;
   }
   async function injectTypedFileProof(row,target=page){
-    const p={version:1,kind:'patch',ownerUserId:owner,issuedSchema:56,draftId:row.id,addressId,domainId,operationId:Math.floor(Date.now()/1000)+'.12345678-1234-4abc-8abc-123456789abc',requestSha256:'c'.repeat(64),expectedDraftSha256:'d'.repeat(64),attachmentRevision:row.attachment_revision,previousUpdatedAt:row.updated_at};
+    const p={version:1,kind:'patch',ownerUserId:owner,issuedSchema:schema,draftId:row.id,addressId,domainId,operationId:Math.floor(Date.now()/1000)+'.12345678-1234-4abc-8abc-123456789abc',requestSha256:'c'.repeat(64),expectedDraftSha256:'d'.repeat(64),attachmentRevision:row.attachment_revision,previousUpdatedAt:row.updated_at};
     return target.evaluate(p=>{const key='flaremail:typed-draft:v1:'+encodeURIComponent(p.ownerUserId)+':'+encodeURIComponent(p.draftId)+':'+p.operationId;localStorage.setItem(key,JSON.stringify(p));return key;},p);
   }
   async function removeFixtureProof(key){
@@ -293,7 +299,90 @@ try{
     await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='查询保存结果'));
     while(await page.locator('.toast button.dismiss').count())await page.locator('.toast button.dismiss').first().click();
   }
-  if(failedClientCase){
+  if(failedUICase){
+    const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
+    assert.equal(fixture.status,0);console.log('failed-ui-browser-fixture-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
+    const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
+    await context.route(fixtureUrl,r=>r.fulfill({status:200,contentType:'application/javascript',body:fixture.stdout}));await page.addScriptTag({url:fixtureUrl});
+    const bucket=await mf.getR2Bucket('BUCKET'),readyBytes=Buffer.from('Verified ready file kept during recovery'),failedBytes=Buffer.from('Failed historical bytes must remain');
+    const subject='Rendered failed attachments '+schema;
+    const d=await page.evaluate(subject=>window.__flaremailTypedSynthetic.startReadyDraft(subject),subject);
+    await page.evaluate(bytes=>window.__flaremailTypedSynthetic.prepareReadyChange({action:'add',filename:'ready.txt',contentType:'text/plain',bytes}),[...readyBytes]);
+    const ready=await page.evaluate(()=>window.__flaremailTypedSynthetic.commitReadyChange(false));
+    const readyRow=await first('SELECT * FROM workspace_attachments WHERE id=?',ready.files[0].id),before=await first('SELECT * FROM workspace_drafts WHERE id=?',d.draftId);
+    async function seed(name,state,object=true){
+      const id=randomUUID(),key='outbound/v1/2026-12-29/'+id+'/'+randomUUID()+'.bin',now=new Date().toISOString(),retiring=new Date(Date.now()+3600000).toISOString();
+      await run("INSERT INTO workspace_attachments(id,user_id,message_id,filename,content_type,size,r2_key,relation_type,state,sha256,inline,content_id,disposition,created_at,updated_at,delete_after) VALUES(?,?,?,?,'text/plain',?,?,'draft',?,NULL,0,NULL,'attachment',?,?,?)",id,owner,d.draftId,name,failedBytes.length,key,state,now,now,retiring);
+      if(object)await bucket.put(key,failedBytes,{sha256:createHash('sha256').update(failedBytes).digest('hex'),httpMetadata:{contentType:'text/plain'},customMetadata:{attachmentId:id,lifecycle:'draft'}});
+      return {id,key};
+    }
+    const firstFile=await seed('first-failed.txt','failed'),secondFile=await seed('second-failed.txt','failed',false),active=await seed('uploading.txt','uploading',false);
+    const panel=page.locator('#failed-file-recovery'),editor=page.locator('#compose-dialog'),pending=page.getByRole('region',{name:'待核对的发送操作'});
+    const choose=name=>panel.getByRole('button',{name:'放弃失败附件 '+name,exact:true});
+    const confirm=panel.getByRole('button',{name:'确认放弃此失败附件',exact:true}),refresh=panel.getByRole('button',{name:'重新核对附件',exact:true});
+    async function editDraft(){
+      await page.getByRole('button',{name:/^草稿箱(?: |$)/}).first().click();
+      await page.getByText(subject,{exact:true}).first().click();
+      const resume=page.getByRole('button',{name:'继续编辑草稿',exact:true});
+      const result=tamperRecoveryDetail?page.locator('.toast').filter({hasText:'无法安全保存此草稿'}):panel;
+      await result.or(resume).first().waitFor();if(await resume.isVisible().catch(()=>false))await resume.click();
+    }
+    // Exact active detail with forged owner cannot trigger the recovery
+    // fallback even though real failed rows are present.
+    for(const tampered of ['owner','status']){
+      tamperRecoveryDetail=tampered;await editDraft();
+      await page.locator('.toast').filter({hasText:'无法安全保存此草稿'}).waitFor();assert.equal(tamperedDetails,tampered==='owner'?1:2);
+      assert.equal(await panel.count(),0);assert.equal(recoverySelections,0);assert.equal(recoveryAbandons,0);
+      while(await page.locator('.toast button.dismiss').count())await page.locator('.toast button.dismiss').first().click();
+    }
+    tamperRecoveryDetail=false;
+    await editDraft();await panel.waitFor();
+    assert((await panel.innerText()).includes('正在上传的附件'));assert.equal(await choose('first-failed.txt').count(),0);assert.equal(await editor.count(),0);
+    await run('DELETE FROM workspace_attachments WHERE id=?',active.id); // disposable fixture only
+    await refresh.click();await choose('first-failed.txt').waitFor();assert((await panel.innerText()).includes('1 个就绪附件'));
+    assert(!(await panel.innerText()).includes('bcc@external.test')&&!(await panel.innerText()).includes('Synthetic draft 中文'));
+    await choose('first-failed.txt').click();await confirm.waitFor();
+    await panel.getByRole('button',{name:'取消',exact:true}).click();await confirm.waitFor({state:'detached'});assert.equal(recoveryAbandons,0);
+    // A typed pending proof arriving without a storage event must block the
+    // actual abandonment under the same scope, even after file preview.
+    await choose('first-failed.txt').click();await confirm.waitFor();
+    const key=await injectTypedFileProof(await first('SELECT id,updated_at,attachment_revision FROM workspace_drafts WHERE id=?',d.draftId));
+    await confirm.click();await confirm.waitFor({state:'detached'});assert.equal(recoveryAbandons,0);
+    assert.equal((await first('SELECT state FROM workspace_attachments WHERE id=?',firstFile.id)).state,'failed');
+    await removeFixtureProof(key);await refresh.click();await choose('first-failed.txt').waitFor();
+    await choose('first-failed.txt').click();await confirm.waitFor();loseRecoveryAck=true;await confirm.click();
+    await panel.getByText('本次操作尚无可确认的结果。只能查询原操作，不会重复放弃、重试或删除附件。',{exact:true}).waitFor();loseRecoveryAck=false;
+    assert.equal(recoveryAbandons,1);assert.equal(await choose('second-failed.txt').count(),0);assert.equal(await refresh.count(),0);
+    assert.equal((await first('SELECT state FROM workspace_attachments WHERE id=?',firstFile.id)).state,'delete_pending');
+    assert.deepEqual(Buffer.from(await (await bucket.get(firstFile.key)).arrayBuffer()),failedBytes);
+    await panel.getByRole('button',{name:'关闭',exact:true}).last().click();await panel.waitFor({state:'detached'});
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
+    await pending.getByRole('button',{name:/查询附件恢复结果/}).click();await panel.waitFor();await choose('second-failed.txt').waitFor();
+    assert.equal(await choose('first-failed.txt').count(),0);assert.equal(recoveryAbandons,1);assert.equal(readyLookups,1);assert.equal(await editor.count(),0);
+    await choose('second-failed.txt').click();await confirm.waitFor();await confirm.click();
+    const open=panel.getByRole('button',{name:'核对并打开草稿',exact:true});await open.waitFor();
+    assert.equal(await editor.count(),0);assert.equal(recoveryAbandons,2);assert.equal(await bucket.get(secondFile.key),null);
+    assert.deepEqual(await first('SELECT * FROM workspace_attachments WHERE id=?',readyRow.id),readyRow);
+    assert.deepEqual(Buffer.from(await (await bucket.get(readyRow.r2_key)).arrayBuffer()),readyBytes);
+    const after=await first('SELECT * FROM workspace_drafts WHERE id=?',d.draftId);assert.deepEqual(after,{...before,updated_at:after.updated_at,attachment_revision:3});
+    if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-failed-file-recovery-clear-'+schema+'.png')});
+    await open.click();await panel.waitFor({state:'detached'});await editor.waitFor();await editor.getByRole('textbox',{name:'附件名称 ready.txt',exact:true}).waitFor();
+    assert.equal(await editor.locator('#compose-body').inputValue(),before.body);assert.equal(await editor.locator('#compose-subject').inputValue(),subject);
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).length),0);
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
+    if(schema===56){
+      const review=page.locator('#real-send-review');await review.waitFor();assert((await review.innerText()).includes('ready.txt'));
+      await review.getByRole('button',{name:'确认发送一次',exact:true}).click();const result=page.locator('#real-send-result');await result.waitFor();
+      assert((await result.innerText()).includes('尚不代表送达'));assert.equal(providerCalls.length,1);assert.equal(providerCalls[0].attachments.length,1);
+      assert.equal(providerCalls[0].attachments[0].filename,'ready.txt');assert.deepEqual(Buffer.from(providerCalls[0].attachments[0].content,'base64'),readyBytes);
+    }else{
+      await page.getByText('无法安全确认本次发送，未提交邮件。',{exact:true}).first().waitFor();assert.equal(providerCalls.length,0);
+      assert.equal(await editor.locator('#compose-subject').inputValue(),subject);
+    }
+    assert.equal(recoveryAbandons,2);assert.equal(failedProofs,2);assert.equal(readyLookups,1);assert.equal(readyFileWrites,1);assert.equal(readyLegacyFileWrites,0);assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);
+    assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS rendered schema'+schema+' failed recovery panel: foreign/malformed receipt no fallback, uploading read-only, explicit choice/cancel, stale shared proof no write, lost ACK dedicated strip GET after reload, second failed resolved, explicit clear→strict normal open, original R2 ready/failed bytes unchanged, '+(schema===56?'one synthetic ready-file submission':'new send closed')+', zero legacy/external.');
+  }else if(failedClientCase){
     const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
     assert.equal(fixture.status,0);console.log('failed-client-browser-bundle-sha256='+createHash('sha256').update(fixture.stdout).digest('hex'));
     const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;

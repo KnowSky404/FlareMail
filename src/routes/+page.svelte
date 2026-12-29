@@ -34,9 +34,10 @@
   import { selectWebReply, previewWebReply, confirmWebReplyCreate, lookupWebReplyCreate, cancelWebReply, webReplyCreateStore, type WebReplyChoice, type WebReplyPreview, type ReplyCreateProof, type ReplyCreateResult, type WebVerifiedReply } from '$lib/client/web-authoritative-reply';
   import WebRealSendDialog from '$lib/components/mail/WebRealSendDialog.svelte';
   import WebForwardDialog from '$lib/components/mail/WebForwardDialog.svelte';
+  import WebFailedFileRecoveryDialog from '$lib/components/mail/WebFailedFileRecoveryDialog.svelte';
   import { probeWebSendMode, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult, type WebSendMode } from '$lib/client/web-real-send';
   import { prepareWebComposerReview, WebRealComposeUnsupported } from '$lib/client/web-real-send-compose';
-  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,webReadyFileMime,webReadyFileName,commitWebTypedDraft,type WebReadyFileIntent,type WebReadyFileChange,type WebForwardBinding,type WebForwardFileChoice,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
+  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,webReadyFileMime,webReadyFileName,selectWebFailedFileRecovery,refreshWebFailedFileRecovery,prepareWebFailedFileAbandon,commitWebFailedFileAbandon,lookupWebFailedFileAbandon,WebIncompleteDraftFiles,commitWebTypedDraft,type WebFailedFileRecovery,type WebReadyFileIntent,type WebReadyFileChange,type WebForwardBinding,type WebForwardFileChoice,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
   import { routeWebComposeSave,pendingTypedProof,typedRecoveryAction,TypedDraftLookupRequired,TypedComposeUnavailable,type RoutedComposeSave,type ComposeSaveReason,type TypedEditorAttempt } from '$lib/client/web-compose-save-router';
   import {
     AUTH_EXPIRED_EVENT,
@@ -366,6 +367,13 @@
   let forwardFileChoice=$state.raw<WebForwardFileChoice|null>(null);
   let forwardCopyBusy=$state(false);
   let forwardCopiedIds=$state.raw<string[]>([]);
+  let failedRecoverySelection=$state.raw<WebFailedFileRecovery|null>(null);
+  let failedRecoveryPending=$state.raw<WebTypedDraftProof|null>(null);
+  let failedRecoveryChoice=$state<string|null>(null);
+  let failedRecoveryBusy=$state(false);
+  let failedRecoveryError=$state('');
+  let failedRecoveryTask=0,failedRecoveryGeneration=0,failedRecoveryUrl='';
+  const failedPanelOpen=$derived(!!failedRecoverySelection||!!failedRecoveryPending);
 
   let realReview = $state.raw<WebRealReview|null>(null);
   let realResult = $state.raw<WebSendResult|null>(null);
@@ -2648,7 +2656,7 @@
   }
 
   function openCompose(mode: ComposeMode = 'new', initialInput: ComposeInput | null = null, authority?:WebVerifiedReply,exactDraft?:WebTypedDraft) {
-    if(forwardPreview||forwardBusy)return;
+    if(forwardPreview||forwardBusy||failedPanelOpen||failedRecoveryBusy)return;
     draftOpenRequest.cancel();
     if (readerOpen) void closeReader();
     if (composeOpen) {
@@ -3282,6 +3290,7 @@
     catch{typedDraftStorageUnavailable=true;throw new LocalizedError(t('compose.typedStorageUnavailable'));}
   }
   async function checkTypedDraftProof(proof:WebTypedDraftProof){
+    if(proof.kind==='failed-abandon')return checkFailedRecoveryProof(proof);
     if(typedDraftLookupBusy||realReviewPending||replyBusy||authExpired)return;
     const gen=workspaceAuthGeneration,editor=composeSubmissionId,origin=currentWorkspaceUrl.href;
     const current=()=>authenticated&&!authExpired&&workspaceAuthGeneration===gen;
@@ -3350,7 +3359,7 @@
       window.addEventListener('storage',sync);
       return ()=>window.removeEventListener('storage',sync);
     }
-    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();closeForwardDialog();replyProofs=[];replyInactive=null;replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;composeTypedSnapshot=null;});
+    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();closeForwardDialog();closeFailedRecovery();replyProofs=[];replyInactive=null;replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;composeTypedSnapshot=null;});
   });
 
   function cancelRealReview(){
@@ -4068,16 +4077,150 @@
     }
   }
 
+  function closeFailedRecovery(){
+    failedRecoveryTask++;failedRecoverySelection=null;failedRecoveryPending=null;failedRecoveryChoice=null;
+    failedRecoveryBusy=false;failedRecoveryError='';failedRecoveryUrl='';
+  }
+  function openFailedRecovery(selection:WebFailedFileRecovery|null,pending:WebTypedDraftProof|null=null){
+    if(!authenticated||authExpired||composeOpen||replyChoice||replyPreview||forwardPreview||forwardBusy)return;
+    closeFailedRecovery();
+    failedRecoverySelection=selection;failedRecoveryPending=pending;failedRecoveryGeneration=workspaceAuthGeneration;failedRecoveryUrl=currentWorkspaceUrl.href;
+  }
+  function recoveryPanelCurrent(task:number){
+    return failedPanelOpen&&task===failedRecoveryTask&&authenticated&&!authExpired&&!composeOpen&&
+      workspaceAuthGeneration===failedRecoveryGeneration&&currentWorkspaceUrl.href===failedRecoveryUrl;
+  }
+  $effect(()=>{
+    if(failedPanelOpen&&(!authenticated||authExpired||composeOpen||workspaceAuthGeneration!==failedRecoveryGeneration||currentWorkspaceUrl.href!==failedRecoveryUrl))
+      untrack(closeFailedRecovery);
+  });
+  function cancelFailedRecovery(){if(!failedRecoveryBusy&&!typedDraftLookupBusy)closeFailedRecovery();}
+  function selectFailedRecoveryFile(id:string){
+    if(failedRecoveryBusy||failedRecoveryPending||failedRecoverySelection?.status!=='failed'||!failedRecoverySelection.failed.some(f=>f.id===id))return;
+    failedRecoveryChoice=id;failedRecoveryError='';
+  }
+  async function refreshFailedRecovery(){
+    const selection=failedRecoverySelection,task=failedRecoveryTask;
+    const current=()=>recoveryPanelCurrent(task)&&failedRecoverySelection===selection&&!failedRecoveryPending;
+    if(!selection||!current()||failedRecoveryBusy||failedRecoveryChoice)return;
+    failedRecoveryBusy=true;failedRecoveryError='';
+    try{
+      const mode=await probeWebSendMode();if(!current())return;
+      const refreshed=await refreshWebFailedFileRecovery(mode,selection);
+      if(current())failedRecoverySelection=refreshed;
+    }catch{if(current())failedRecoveryError=t('compose.failedRecoveryUnavailable');}
+    finally{if(task===failedRecoveryTask)failedRecoveryBusy=false;}
+  }
+  function notifyFailedRecoveryChanged(draftId:string){
+    try{const change={type:'mailbox-refresh',id:draftId} as const;handleWorkspaceSync(change);workspaceSync?.publish(change);}
+    catch{notify(t('compose.realRefreshFailed'),'warning',{persistent:true});}
+  }
+  async function abandonSelectedFailedFile(){
+    const selection=failedRecoverySelection,id=failedRecoveryChoice,task=failedRecoveryTask;
+    const current=()=>recoveryPanelCurrent(task)&&failedRecoverySelection===selection&&!failedRecoveryPending;
+    if(!selection||!id||!current()||failedRecoveryBusy)return;
+    failedRecoveryBusy=true;failedRecoveryError='';
+    try{
+      const mode=await probeWebSendMode();if(!current())return;
+      if(mode.mode!=='real-v2'||mode.ownerUserId!==selection.ownerUserId||mode.schemaVersion!==selection.schemaVersion)throw new TypedComposeUnavailable();
+      assertDraftMutationProofs(mode.ownerUserId,selection.target.id);
+      const plan=prepareWebFailedFileAbandon(mode,selection,id),store=webTypedDraftStore(localStorage);
+      // The shared proof store handles typed admission in its owner lock.
+      // Check the real and reply-create lanes again within that same lock.
+      const writeCurrent=()=>current()&&!webReplyCreateStore(localStorage).list(mode.ownerUserId).length&&
+        !webLookupStore(localStorage).list(mode.ownerUserId).some(p=>p.draftId===selection.target.id);
+      const result=await commitWebFailedFileAbandon(mode,plan,store,undefined,writeCurrent);
+      if(!current()){if(authenticated&&!authExpired)void refreshRealProofs();return;}
+      failedRecoveryChoice=null;
+      if(result.kind==='lookup-only'){failedRecoveryPending=result.proof;readTypedDraftProofs(mode.ownerUserId);return;}
+      try{store.dismiss(result.proof);}catch{failedRecoveryPending=result.proof;failedRecoveryError=t('compose.typedStorageUnavailable');return;}
+      failedRecoverySelection=result.selection;
+      try{readTypedDraftProofs(mode.ownerUserId);}catch{notify(t('compose.typedStorageUnavailable'),'warning',{persistent:true});}
+      notifyFailedRecoveryChanged(selection.target.id);
+    }catch(error){
+      if(current()){
+        failedRecoveryChoice=null;
+        failedRecoveryError=t(error instanceof TypedDraftLookupRequired?'compose.typedSaveUnknown':'compose.failedRecoveryUnavailable');
+        void refreshRealProofs();
+      }
+    }finally{if(task===failedRecoveryTask)failedRecoveryBusy=false;}
+  }
+  async function checkFailedRecoveryProof(proof:WebTypedDraftProof){
+    if(typedDraftLookupBusy||failedRecoveryBusy||realReviewPending||replyBusy||forwardBusy||authExpired||
+      failedPanelOpen&&failedRecoveryPending?.operationId!==proof.operationId)return;
+    const gen=workspaceAuthGeneration,origin=currentWorkspaceUrl.href,editor=composeSubmissionId,task=failedRecoveryTask;
+    const current=()=>authenticated&&!authExpired&&workspaceAuthGeneration===gen;
+    const canShow=()=>current()&&!composeOpen&&composeSubmissionId===editor&&currentWorkspaceUrl.href===origin&&task===failedRecoveryTask;
+    typedDraftLookupBusy=true;if(failedPanelOpen)failedRecoveryBusy=true;
+    try{
+      const mode=await probeWebSendMode();if(!current()||mode.ownerUserId!==proof.ownerUserId)return;
+      const store=webTypedDraftStore(localStorage),pinned=store.list(mode.ownerUserId).find(p=>JSON.stringify(p)===JSON.stringify(proof));
+      if(!pinned||pinned.kind!=='failed-abandon')throw new TypedComposeUnavailable();
+      const r=await lookupWebFailedFileAbandon(mode,pinned,undefined,current);
+      if(!current())return;
+      if(r.kind==='lookup-only'){
+        if(canShow()){if(!failedPanelOpen)openFailedRecovery(null,pinned);failedRecoveryError=t('compose.failedRecoveryUnconfirmed');}
+        else notify(t('compose.failedRecoveryUnconfirmed'),'warning',{persistent:true});
+        return;
+      }
+      store.dismiss(r.proof);
+      try{readTypedDraftProofs(mode.ownerUserId);}catch{notify(t('compose.typedStorageUnavailable'),'warning',{persistent:true});}
+      // This receipt contains no canonical editable draft. Do not use the
+      // ordinary save-result adopter, even if another editor is open.
+      if(canShow())openFailedRecovery(r.selection);
+      else notify(t('compose.failedRecoveryChecked'),'success');
+      notifyFailedRecoveryChanged(r.selection.target.id);
+    }catch{
+      if(current()){
+        if(canShow()&&failedPanelOpen)failedRecoveryError=t('compose.failedRecoveryUnconfirmed');
+        else notify(t('compose.failedRecoveryUnconfirmed'),'warning',{persistent:true});
+      }
+    }finally{typedDraftLookupBusy=false;if(task===failedRecoveryTask)failedRecoveryBusy=false;}
+  }
+  async function openAfterFailedRecovery(){
+    const selection=failedRecoverySelection,task=failedRecoveryTask;
+    const current=()=>recoveryPanelCurrent(task)&&failedRecoverySelection===selection&&!failedRecoveryPending;
+    if(!selection||selection.status!=='clear'||!current()||failedRecoveryBusy)return;
+    failedRecoveryBusy=true;failedRecoveryError='';
+    try{
+      const mode=await probeWebSendMode();if(!current())return;
+      if(mode.mode!=='real-v2'||mode.ownerUserId!==selection.ownerUserId||mode.schemaVersion!==selection.schemaVersion)throw new TypedComposeUnavailable();
+      assertDraftMutationProofs(mode.ownerUserId,selection.target.id);
+      const d=await readWebTypedDraft(mode,selection.target.id,$state.snapshot(mailIdentityOptions.addresses));
+      if(!current())return;
+      if(d.target.addressId!==selection.target.addressId||d.target.domainId!==selection.target.domainId||
+        d.updatedAt!==selection.updatedAt||d.bodyRevision!==selection.bodyRevision||d.attachmentRevision!==selection.attachmentRevision||d.content.attachments.length!==selection.readyCount)
+        throw new TypedComposeUnavailable();
+      closeFailedRecovery();openCompose(typedComposeMode(d),typedComposeInput(d),undefined,d);
+    }catch{if(current())failedRecoveryError=t('compose.failedRecoveryOpenBlocked');}
+    finally{if(task===failedRecoveryTask)failedRecoveryBusy=false;}
+  }
+
   async function handleEditDraft(message: MailMessage) {
+    if(failedPanelOpen||failedRecoveryBusy)return;
     const request = draftOpenRequest.begin();
-    const context = currentWorkspaceUrl.href;
+    const context = currentWorkspaceUrl.href, generation=workspaceAuthGeneration;
     try {
       const mode=await probeWebSendMode();
-      if(!request.isCurrent()||currentWorkspaceUrl.href!==context||!authenticated||authExpired)return;
+      if(!request.isCurrent()||currentWorkspaceUrl.href!==context||workspaceAuthGeneration!==generation||!authenticated||authExpired)return;
       if(mode.mode==='real-v2'){
-        const d=await readWebTypedDraft(mode,message.id,$state.snapshot(mailIdentityOptions.addresses));
-        if(!request.isCurrent()||currentWorkspaceUrl.href!==context||!authenticated||authExpired)return;
-        openCompose(typedComposeMode(d),typedComposeInput(d),undefined,d);return;
+        const current=()=>request.isCurrent()&&currentWorkspaceUrl.href===context&&workspaceAuthGeneration===generation&&authenticated&&!authExpired&&!composeOpen;
+        const pending=readTypedDraftProofs(mode.ownerUserId).find(p=>p.kind==='failed-abandon'&&p.draftId===message.id);
+        if(pending){if(current())openFailedRecovery(null,pending);return;}
+        try{
+          const d=await readWebTypedDraft(mode,message.id,$state.snapshot(mailIdentityOptions.addresses));
+          if(!current())return;
+          openCompose(typedComposeMode(d),typedComposeInput(d),undefined,d);return;
+        }catch(error){
+          // Only the locally verified active detail's incomplete-file signal
+          // may lead here. Auth, permissions, malformed detail and normal
+          // ready-object selection failures do not enter recovery.
+          if(!(error instanceof WebIncompleteDraftFiles)||!current())throw error;
+          const selection=await selectWebFailedFileRecovery(mode,$state.snapshot(message),$state.snapshot(mailIdentityOptions.addresses));
+          if(!current())return;
+          if(selection.status==='clear')throw new TypedComposeUnavailable();
+          openFailedRecovery(selection);return;
+        }
       }
       const current = await fetchDraftDetail(message.id, request.signal);
       if (!request.isCurrent() || currentWorkspaceUrl.href !== context || !authenticated || authExpired) return;
@@ -5027,7 +5170,7 @@
               {#if typedInactive?.proof.operationId===proof.operationId}
                 <span class="text-xs">{t('compose.typedInactive')}</span><Button variant="outline" size="sm" disabled={authExpired} onclick={dismissTypedInactive}>{t('compose.typedAcknowledge')}</Button>
               {:else}
-                <Button variant="outline" size="sm" disabled={typedDraftLookupBusy||realReviewPending||replyBusy||authExpired} onclick={()=>void checkTypedDraftProof(proof)}>{t('compose.typedCheckDraft')} · {proof.operationId.slice(-8)}</Button>
+                <Button variant="outline" size="sm" disabled={typedDraftLookupBusy||realReviewPending||replyBusy||failedRecoveryBusy||authExpired} onclick={()=>void checkTypedDraftProof(proof)}>{t(proof.kind==='failed-abandon'?'compose.failedRecoveryCheck':'compose.typedCheckDraft')} · {proof.operationId.slice(-8)}</Button>
               {/if}
             {/each}
           </div>
@@ -5555,6 +5698,11 @@
 
     <WebReplyDialog choice={replyChoice} preview={replyPreview} recovery={replyRecovery} error={replyError} busy={replyBusy} onChoose={chooseReplyQuote} onBack={backReplyChoice} onCreate={createReplyDraft} onClose={cancelReplyDialog} onLookup={checkReplyCreation}/>
     <WebForwardDialog preview={forwardPreview} busy={forwardBusy} onCreate={createForwardDraft} onClose={cancelForwardDialog}/>
+    <WebFailedFileRecoveryDialog selection={failedRecoverySelection} pending={failedRecoveryPending} selectedId={failedRecoveryChoice}
+      busy={failedRecoveryBusy||typedDraftLookupBusy} error={failedRecoveryError} onSelect={selectFailedRecoveryFile}
+      onCancelChoice={()=>{if(!failedRecoveryBusy)failedRecoveryChoice=null;}} onConfirm={abandonSelectedFailedFile} onRefresh={refreshFailedRecovery}
+      onLookup={async()=>{if(failedRecoveryPending)await checkFailedRecoveryProof(failedRecoveryPending);}}
+      onOpen={openAfterFailedRecovery} onClose={cancelFailedRecovery}/>
     <WebRealSendDialog review={realReview} result={realResult} busy={realReviewPending} onConfirm={confirmRealReview} onCancel={cancelRealReview} onCloseResult={closeRealResult} onLookup={checkRealProof}/>
 
 
