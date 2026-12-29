@@ -10,7 +10,7 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54'].includes(arg),'fixed local fixtures only');
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--reply55'].includes(arg),'fixed local fixtures only');
 const schema=arg==='--legacy52'?52:arg==='--closed54'?54:55;
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
@@ -28,7 +28,7 @@ const assetRoot=resolve(dir,'assets');
 const mime={'.js':'application/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2'};
 let providerCalls=[],unexpectedEgress=0;
 const config=convertV4MiniflareOptions({
-  host:'127.0.0.1',port:0,telemetry:{enabled:false},compatibilityDate:local.compatibilityDate,compatibilityFlags:local.compatibilityFlags,
+  host:'127.0.0.1',port:0,unsafeTriggerHandlers:true,telemetry:{enabled:false},compatibilityDate:local.compatibilityDate,compatibilityFlags:local.compatibilityFlags,
   modules:modules.map(s=>({type:'ESModule',path:resolve(dir,'bundle',s)})),modulesRoot:resolve(dir,'bundle'),name:'flaremail',
   serviceBindings:{ASSETS:async request=>{
     const path=resolve(assetRoot,'.'+decodeURIComponent(new URL(request.url).pathname));
@@ -73,14 +73,43 @@ try{
   await run("INSERT INTO workspace_auth_credentials VALUES(?,'syntheticowner',?,?)",owner,hash,new Date().toISOString());
   await run("INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name,enabled,resend_status,resend_sending_status,resend_checked_at) VALUES(?,?,'native.test','synthetic-zone','flaremail',1,'verified','enabled',?)",domainId,owner,new Date().toISOString());
   await run("INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,display_name,signature,receive_enabled,send_enabled,lifecycle_status,routing_state,routing_owner,is_default_sender) VALUES(?,?,?,'owner@native.test','owner','Synthetic owner','Synthetic signature',1,1,'active','active','flaremail',1)",addressId,owner,domainId);
+  if(arg==='--reply55'){
+    async function ingest(id,subject,replyHeader){
+      const raw=Buffer.from(['From: Source Author <author@external.test>','To: owner@native.test, Other <other@external.test>','Cc: Team <team@external.test>',replyHeader,'Message-ID: <'+id+'@external.test>','Subject: '+subject,'MIME-Version: 1.0','Content-Type: text/plain; charset=utf-8','','Original synthetic reply text.',''].join('\r\n'));
+      const url=new URL('/cdn-cgi/local/email?from=author%40external.test&to=owner%40native.test',endpoint);
+      const response=await fetch(url,{method:'POST',body:raw,headers:{'content-type':'message/rfc822'},redirect:'error'});
+      assert.equal(response.status,200);const row=await first('SELECT id,headers_json FROM email_messages WHERE message_id=?','<'+id+'@external.test>');assert(row);return row;
+    }
+    const fresh=await ingest('web-reply-fresh','Synthetic fresh source','Reply-To: Reply Target <reply@external.test>');
+    const prior=await ingest('web-reply-old','Synthetic historical source','Reply-To: Reply Target <reply@external.test>');
+    const invalid=await ingest('web-reply-invalid','Synthetic malformed source','Reply-To:');
+    const missingParent=await ingest('web-reply-no-parent','Synthetic source without parent','Reply-To: Reply Target <reply@external.test>');
+    const marker='flaremail-reply-authority-v1';
+    assert(JSON.parse(fresh.headers_json).some(h=>h.kind===marker));assert(JSON.parse(missingParent.headers_json).some(h=>h.kind===marker));assert(!JSON.parse(invalid.headers_json).some(h=>h.kind===marker));
+    await run('UPDATE email_messages SET headers_json=? WHERE id=?',JSON.stringify(JSON.parse(prior.headers_json).filter(h=>h.kind!==marker)),prior.id);
+    // Workerd's local email HTTP tester requires a Message-ID before the
+    // handler receives MIME. Its normal parser supports idless sources;
+    // represent that persisted shape only in the disposable synthetic D1.
+    // No body/raw read is requested for this source (without quote).
+    const missingHeaders=JSON.parse(missingParent.headers_json).filter(h=>h.name?.toLowerCase()!=='message-id').map(h=>h.kind===marker?{...h,thread:{parent:null,inReplyTo:null,references:null}}:h);
+    await run('UPDATE email_messages SET message_id=NULL,headers_json=? WHERE id=?',JSON.stringify(missingHeaders),missingParent.id);
+  }
   browser=await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900},serviceWorkers:'block'});
   let legacyCalls=0, confirmCalls=0, lookupCalls=0, browserUnexpected=0;
-  let proofBeforePost=0;
+  let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
     if(u.origin!==endpoint.origin){browserUnexpected++;return route.abort();}
     if(u.pathname==='/api/send'&&req.method()==='POST')legacyCalls++;
+    if(u.pathname==='/api/workspace/composition/v1/create/from-source'&&req.method()==='POST'){
+      replyCreatePosts++;
+      const body=req.postData(),command=JSON.parse(body),stored=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:reply-create:v1:')).map(k=>JSON.parse(localStorage.getItem(k))));
+      const p=stored.find(v=>v.operationId===command.operationId);assert(p);assert.equal(p.requestSha256,createHash('sha256').update(body).digest('hex'));
+      assert.deepEqual(Object.keys(p).sort(),['version','ownerUserId','sourceId','addressId','domainId','operationId','requestSha256','expectedDraftSha256'].sort());replyProofBeforePost++;
+      if(loseReplyAck){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
+    }
+    if(u.pathname==='/api/workspace/composition/v1/create'&&req.method()==='GET')replyCreateGets++;
     if(u.pathname==='/api/workspace/composition/v2/send'){
       if(req.method()==='POST'){
         confirmCalls++;
@@ -118,7 +147,93 @@ try{
     await editor.locator('#compose-body').fill('Synthetic body');
     return editor;
   }
-  if(schema===52){
+  if(arg==='--reply55'){
+    async function reply(subject){
+      const back=page.getByRole('button',{name:'返回邮件列表',exact:true});
+      if(await back.isVisible().catch(()=>false))await back.click();
+      await page.getByText(subject,{exact:true}).first().click();
+      await page.getByRole('button',{name:'回复',exact:true}).last().click();
+      const choice=page.locator('#verified-reply-choice');await choice.waitFor();return choice;
+    }
+    const preview=page.locator('#verified-reply-preview'),recovery=page.locator('#verified-reply-recovery'),editor=page.locator('#compose-dialog');
+    const malformed=await reply('Synthetic malformed source');
+    await malformed.getByRole('button',{name:'引用原文',exact:true}).click();
+    await malformed.getByRole('alert').getByText('无法安全核对原件或回复草稿，未发送邮件。可手动新建邮件。',{exact:true}).waitFor();
+    assert.equal(await preview.count(),0);assert.equal(replyCreatePosts,0);assert.equal(providerCalls.length,0);
+    await malformed.getByRole('button',{name:'关闭',exact:true}).click();
+    const noParent=await reply('Synthetic source without parent');
+    const nullPreviewResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/workspace/composition/v1/preview'&&r.status()===200);
+    await noParent.getByRole('button',{name:'不引用原文',exact:true}).click();
+    const nullCandidate=(await (await nullPreviewResponse).json()).data.draft;
+    assert.equal(nullCandidate.inReplyTo,null);assert.equal(nullCandidate.references,null);
+    await noParent.getByRole('alert').getByText('无法安全核对原件或回复草稿，未发送邮件。可手动新建邮件。',{exact:true}).waitFor();
+    assert.equal(await preview.count(),0);assert.equal(replyCreatePosts,0);assert.equal(providerCalls.length,0);
+    await noParent.getByRole('button',{name:'关闭',exact:true}).click();
+    const choice=await reply('Synthetic fresh source');
+    await choice.getByRole('button',{name:'引用原文',exact:true}).click();await preview.waitFor();
+    const text=await preview.innerText();assert(text.includes('reply@external.test'));assert(!text.includes('author@external.test')&&!text.includes('other@external.test')&&!text.includes('team@external.test'));assert(text.includes('Original synthetic reply text.'));
+    assert.equal(replyCreatePosts,0);
+    if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-single-reply-preview.png')});
+    const source=(await first("SELECT id FROM email_messages WHERE message_id='<web-reply-fresh@external.test>'")).id;
+    const lockName='flaremail:reply-create:'+encodeURIComponent(owner)+':'+encodeURIComponent('email:'+source);
+    // An already-held same-origin lock must fail immediately, not queue a
+    // second confirmation. This fixture holds the exact source lock itself.
+    await page.evaluate(name=>{void navigator.locks.request(name,{mode:'exclusive'},()=>new Promise(resolve=>{window.__releaseSyntheticReplyLock=resolve;}));},lockName);
+    await page.waitForFunction(()=>typeof window.__releaseSyntheticReplyLock==='function');
+    await preview.getByRole('button',{name:'创建回复草稿',exact:true}).click();await preview.waitFor({state:'detached'});
+    assert.equal(replyCreatePosts,0);assert.equal(providerCalls.length,0);
+    await page.evaluate(()=>window.__releaseSyntheticReplyLock());
+    const again=await reply('Synthetic fresh source');await again.getByRole('button',{name:'引用原文',exact:true}).click();await preview.waitFor();
+    await preview.getByRole('button',{name:'创建回复草稿',exact:true}).click();await editor.waitFor();
+    assert((await editor.innerText()).includes('reply@external.test'));assert(await editor.locator('#compose-from').isDisabled());
+    assert.equal(replyCreatePosts,1);assert.equal(replyCreateGets,0);assert.equal(replyProofBeforePost,1);assert.equal(providerCalls.length,0);
+    await editor.locator('#compose-body').fill('Synthetic response\n\n> Original synthetic reply text.');
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
+    const review=page.locator('#real-send-review');await review.waitFor();
+    assert((await review.innerText()).includes('reply@external.test'));assert((await review.innerText()).includes('Synthetic response'));assert((await review.innerText()).includes('Synthetic signature'));
+    await review.getByRole('button',{name:'确认发送一次',exact:true}).click();
+    const sent=page.locator('#real-send-result');await sent.waitFor();assert((await sent.innerText()).includes('尚不代表送达'));
+    assert.equal(providerCalls.length,1);assert.equal(confirmCalls,1);assert.equal(providerCalls[0].to.length,1);assert(providerCalls[0].to[0].includes('reply@external.test'));
+    assert.equal(providerCalls[0].headers['In-Reply-To'],'<web-reply-fresh@external.test>');assert.equal(providerCalls[0].headers.References,'<web-reply-fresh@external.test>');
+    await sent.getByRole('button',{name:'关闭',exact:true}).last().click();
+    await page.setViewportSize({width:390,height:844});
+    const old=await reply('Synthetic historical source');assert((await old.innerText()).includes('旧邮件需要核验'));
+    await old.getByRole('button',{name:'不引用原文',exact:true}).click();await preview.waitFor();
+    assert((await preview.innerText()).includes('reply@external.test'));
+    const replyBox=await preview.boundingBox();assert(replyBox&&replyBox.x>=0&&replyBox.x+replyBox.width<=390);
+    if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-single-reply-mobile.png')});
+    loseReplyAck=true;await preview.getByRole('button',{name:'创建回复草稿',exact:true}).click();await recovery.waitFor();
+    assert.equal(replyCreatePosts,2);assert.equal(replyProofBeforePost,2);assert.equal(providerCalls.length,1);
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
+    const back=page.getByRole('button',{name:'返回邮件列表',exact:true});if(await back.isVisible().catch(()=>false))await back.click();
+    const pending=page.getByRole('region',{name:'待核对的发送操作'});
+    await pending.getByRole('button',{name:/查询草稿/}).click();await editor.waitFor();
+    assert.equal(replyCreateGets,1);assert.equal(replyCreatePosts,2);assert.equal(providerCalls.length,1);
+    await page.getByText('已找回原草稿。当前会话没有原件核对证据，暂不能直接真实发送。',{exact:true}).first().waitFor();
+    await editor.locator('#compose-body').fill('Unverified recovered reply test');
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
+    await page.getByText(/当前仅支持已核对的纯文本手动草稿/).first().waitFor();
+    assert.equal(confirmCalls,1);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,1);
+    // Reload closes the recovered unverified editor. Open that exact saved
+    // draft through the ordinary Drafts entry; no local authority can survive.
+    await page.reload();await page.setViewportSize({width:1280,height:900});
+    await page.getByRole('main',{name:'邮件工作区'}).waitFor();
+    await page.getByRole('button',{name:/^草稿箱(?: |$)/}).first().click();
+    await page.getByText('Re: Synthetic historical source',{exact:true}).first().click();
+    const continueDraft=page.getByRole('button',{name:'继续编辑草稿',exact:true});
+    await editor.or(continueDraft).first().waitFor();
+    if(await continueDraft.isVisible().catch(()=>false))await continueDraft.click();
+    await editor.waitFor();
+    await editor.getByRole('button',{name:'移除收件人 reply@external.test',exact:true}).waitFor();
+    await editor.locator('#compose-body').fill('Explicit ordinary reopened draft attempt');
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
+    await page.getByText(/当前仅支持已核对的纯文本手动草稿/).first().waitFor();
+    assert.equal(await page.locator('#real-send-review').count(),0);
+    assert.equal(confirmCalls,1);assert.equal(legacyCalls,0);assert.equal(providerCalls.length,1);
+    assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_drafts WHERE subject='Re: Synthetic historical source'")).n,1);
+    console.log('PASS actual Workerd55 single reply marker + historical, malformed and missing RFC parent refused, reopened recovered draft blocked, competing source lock denied, exact Reply-To and RFC parent, draft create proof before POST, lost ACK reload GET-only no new authority, one synthetic V2 send, 0 external.');
+  }else if(schema===52){
     // A previously staged real-v2 proof remains authoritative for client
     // recovery after a schema rollback. Inject a valid synthetic local proof
     // without a storage event, reproducing the stale other-tab UI list.

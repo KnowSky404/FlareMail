@@ -1,11 +1,13 @@
-// Web source-only protocol adapter. The existing composer will opt in only
-// after the separate UI integration; this module never calls a legacy sender.
+// Strict Web protocol adapter used by the reviewed composer.
+// This module never calls a legacy sender.
 import { ClientApiError, fetchApiResponse } from './api';
 import { isValidMailboxEmail, type MailAddress } from '$lib/domain/mail/addresses';
 import { MAIL_LIMITS } from '$lib/domain/mail/validation';
 
 const modePath='/api/workspace/send-mode', selectionPath='/api/workspace/composition/v1/selection';
 const realPath='/api/workspace/composition/v2/send', preflightPath=realPath+'/preflight';
+const replyPaths=new Set([selectionPath,'/api/workspace/composition/v1/reply/availability','/api/workspace/composition/v1/reply/historical/availability','/api/workspace/composition/v1/preview','/api/workspace/composition/v1/reply/historical/preview','/api/workspace/composition/v1/create/from-source','/api/workspace/composition/v1/create']);
+const activeReplyDraft=/^\/api\/workspace\/drafts\/[0-9a-f-]{36}\?active=1$/u;
 type Requester=(path:string,init?:RequestInit)=>Promise<unknown>;
 const request:Requester=(path,init)=>strictRequest(path,init);
 const noCache={cache:'no-store',credentials:'same-origin',redirect:'error'} as const;
@@ -25,7 +27,7 @@ function cancelResponse(r:Response){if(r.body&&!r.body.locked)void r.body.cancel
 // or preflight can contain up to 1 MiB text, escaped in JSON, and bounded notes/
 // attachments; 8 MiB is sufficient for the exact contracted response.
 async function boundedEnvelope(path:string,init:RequestInit|undefined,response:Response){
-  const cap=path===selectionPath||(path===preflightPath&&init?.method==='POST')?8*1024*1024:64*1024;
+  const cap=path===selectionPath||(path===preflightPath&&init?.method==='POST')||path==='/api/workspace/composition/v1/preview'||path==='/api/workspace/composition/v1/reply/historical/preview'||activeReplyDraft.test(path)?8*1024*1024:64*1024;
   const type=response.headers.get('content-type')??'';
   const declared=response.headers.get('content-length');
   if(response.redirected||response.status===206||response.headers.has('content-range')||!response.body
@@ -90,6 +92,13 @@ async function strictRequest(path:string,init?:RequestInit):Promise<unknown>{
   const header=response.headers.get('x-request-id');
   if(header!==null&&header!==payload.requestId)malformed(response.status);
   return payload.data;
+}
+
+/** Reuse the same strict bounded envelope for the narrow typed source reply
+ * endpoints. Never accept caller-provided external URLs or redirect policies. */
+export function requestWebReply(path:string,init?:RequestInit){
+  if(!replyPaths.has(path)&&!activeReplyDraft.test(path))throw new ClientApiError(400,'WEB_REPLY_REVIEW_REQUIRED','Invalid reply operation.');
+  return strictRequest(path,{...init,...noCache});
 }
 
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9:._-]{1,256}$/u.exec(v)?.[0]===v&&!/^email:/iu.test(v);

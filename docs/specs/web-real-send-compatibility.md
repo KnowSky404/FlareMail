@@ -105,10 +105,52 @@ after reload. Browser storage is origin-specific and Owner-partitioned; a
 storage failure denies confirmation. Source-only local fixture tests use
 synthetic Workerd and a disposable browser, no real provider traffic.
 
-Typed original-source Reply/Reply All/Forward, rich HTML, verified large
+Typed original-source Reply All/Forward, rich HTML, verified large
 body rewrite and complete Bcc editing support must
 preserve the existing user workflow without reducing privacy or silently
 downgrading content. No claim of Web send parity until those gates and
 isolated synthetic PRE/physical browser acceptance are complete. Actual
 hosted migration remains blocked by old production inbound writers sharing
 PRE, Web compatibility and independent rollout approval.
+
+## Authoritative Web single Reply (F3A, source-only)
+
+The same Inbox Reply action probes the authenticated current mode. Legacy
+42–52 retains its existing editor; a matching uncertain earlier typed
+creation proof blocks repeating that source even after schema rollback.
+Newer mode uses exact managed recipient address/domain, scoped V1 selection
+revision and strict direct-reply availability (or independently eligible
+strong historical proof). No From/SMTP fallback. The user explicitly chooses
+quote inclusion and reviews the derived one recipient before creating a
+draft; preview itself performs no mutation. This Web tranche additionally
+requires a canonical non-null RFC parent and References ending in that
+parent. A valid original without Message-ID cannot safely be distinguished
+from a manual draft after reopening, so it is refused before creation until
+a durable source-lineage contract exists. Reply All has legacy parser
+semantics without the complete single-reply authority proof and remains
+explicitly unsupported in real mode, pending its own review.
+
+Confirmed create uses the existing UTF-8 candidate digest and exact request
+SHA. Store minimal Owner/origin-partitioned source ID, operation, sender
+coordinates and digests before POST, never original body or recipient
+content. An immediate exclusive browser source lock rejects competing tabs
+without queueing another creation. Unknown result means exact original
+creation GET only (no repeated POST). Exact receipt, typed selection and
+active draft receipt/RFC fields verify the created draft. A persistent
+lookup proof alone cannot authorize sending as a source-verified reply:
+only the original in-process verified creation can issue that grant. A
+recovered draft after reload is surfaced with the source-send gate closed.
+An ordinary Drafts reopen also cannot enter the manual real-send path: its
+non-null stored RFC parent/References require source authority.
+The current verified editor locks From and the single recipient, retains
+canonical references and allows text/ordinary newly uploaded attachment
+editing. Subsequent real review must recheck the exact owner, reply draft,
+managed sender, recipient and thread; no auto-send. Existing large-body
+proof and persistent source-provenance gates remain separate.
+
+Actual isolated Workerd55/Chrome fixture ingests synthetic MIME, refuses
+explicit empty Reply-To, verifies genuine strong historical source, creates
+a confirmed reply draft, edits response text, submits exactly once through
+intercepted synthetic provider with expected Reply-To and RFC parent, and
+loses a historical create ACK then reloads/GETs its original draft without
+granted send authority. No live account, external provider or deployment.
