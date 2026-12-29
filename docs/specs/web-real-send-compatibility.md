@@ -293,3 +293,30 @@ UI tranche will require explicit recipient input and fresh server lineage
 review, including reopened drafts; original-file copy and pending attachment
 recovery remain separate. Hosted schema changes, actual delivery and full
 Web parity remain outside this source tranche.
+
+## F3B.2 rendered Forward and lineage-aware draft reopening (source only)
+
+On schema56, the existing Forward command opens a read-only text preview,
+with the actual managed sender, empty recipients and a clear notice that
+original files are not copied. Cancel performs no create; Create forwarded
+draft commits the existing one-use typed plan under the owner lock. Only an
+exact active verified result enters the editor. A lost response uses the
+existing pending-save strip and exact durable operation lookup, not another
+create. Recipients are explicitly entered and current exact typed values are
+reviewed again before V2 confirmation. Original-file copy and pending/failed
+attachment recovery remain separate rollout gates.
+
+Opening a typed Drafts row now derives its editor label (ordinary, reply,
+forward) from the current verified server classifier. This label is not
+authorization: before V2 review, the current selected draft's exact
+owner/identity, revisions, immutable lineage, body, recipients (including
+any explicit CC/Bcc and Reply-To), RFC thread and ready attachment pins
+must all agree, and an explicit save receipt must agree if user edits changed
+the payload. A verified source may be reopened after reload without an
+ephemeral local creation grant. Unknown/Reply All lineage, an unsupported
+body, arbitrary caller-supplied thread or mismatched mode cannot become
+manual or verified source. A current direct single Reply still retains its
+existing more restrictive local editor controls; reopened drafts display the
+actual visible roles for independent review. Earlier schema dispatch remains
+closed, legacy <=52 behavior unchanged. No automatic send, provider replay,
+hosted migration or release is part of this source change.

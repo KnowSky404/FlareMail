@@ -26,7 +26,7 @@ function fixture(initial=detail()){
   const apis:APIs={ensure:async()=>{calls.push('capability');if(!valid)throw Error('closed');},
     read:async (_m,id)=>{calls.push('typed-read');if(failRead)throw Error('lost');expect(id).toBe(stored.message.id);return structuredClone(stored);},
     review:async (_m,d)=>{calls.push('review');reviews.push(d);return review;}};
-  const save=async(input:ComposeInput)=>{calls.push('typed-save');stored=mutateSaved(detail({...input,bcc:input.bcc??stored.content.bcc,draftId:input.draftId??'d1',expectedUpdatedAt:newer}));if(failSave)throw Error('ACK lost');return structuredClone(stored);};
+  const save=async(input:ComposeInput)=>{calls.push('typed-save');stored=mutateSaved(detail({...input,bcc:input.bcc??stored.content.bcc,draftId:input.draftId??'d1',expectedUpdatedAt:newer},stored.lineage));if(failSave)throw Error('ACK lost');return structuredClone(stored);};
   return {calls,saved,reviews,review,apis,run:(input=base,kind:Parameters<typeof prepareWebComposerReview>[1]='draft',m:WebSendMode=mode)=>
     prepareWebComposerReview(m,kind,input,[sender],()=>active,d=>saved.push(d),save,undefined,apis),block:()=>{valid=false;},expire:()=>{active=false;},loseSave:()=>{failSave=true;},loseRead:()=>{failRead=true;},mutate:(f:(d:WebTypedDraft)=>WebTypedDraft)=>{mutateSaved=f;}};
 }
@@ -58,6 +58,29 @@ describe('Web composer typed saved snapshot',()=>{
     for(const lineage of ['unknown','replyAll','forward','reply'] as const){
       const f=fixture(detail(base,lineage));await expect(f.run({...base,body:'Change'},'draft',mode56)).rejects.toBeInstanceOf(WebRealComposeUnsupported);expect(f.calls).toEqual(['capability','typed-read']);
     }
+  });
+  test('56 current source classifier permits reopened Forward or Reply without a local grant, with exact explicit current roles',async()=>{
+    for(const [kind,thread] of [['forward',{inReplyTo:null,references:null}],['reply',{inReplyTo:null,references:null}],['reply',{inReplyTo:'<parent@example.test>',references:'<parent@example.test>'}]] as const){
+      const original={...base,...thread};
+      const f=fixture(detail(original,kind));await f.run(original,kind,mode56);
+      expect(f.calls).toEqual(['capability','typed-read','review']);expect(f.reviews[0]).toMatchObject({...thread,sourceAuthority:'verified-source',to});
+      const next={...original,to:[{name:'Other',email:'other@example.test'}],cc:[{name:'Copy',email:'copy@example.test'}],bcc,body:'Explicit user-edited source body'};
+      const g=fixture(detail(original,kind));await g.run(next,kind,mode56);
+      expect(g.calls).toEqual(['capability','typed-read','typed-save','review']);expect(g.reviews[0]).toMatchObject({...thread,to:next.to,cc:next.cc,bcc,body:next.body,sourceAuthority:'verified-source'});
+    }
+  });
+  test('source mode is not sufficient: role edits cannot switch lineage, bypass current revision, hide recipients or invent thread',async()=>{
+    for(const kind of ['reply','forward'] as const){
+      for(const lineage of ['unknown','replyAll','manual',kind==='reply'?'forward':'reply'] as const){
+        const f=fixture(detail(base,lineage));await expect(f.run(base,kind,mode56)).rejects.toBeInstanceOf(WebRealComposeUnsupported);expect(f.calls).toEqual(['capability','typed-read']);
+      }
+      const missing=fixture(detail(base,kind));await expect(missing.run({...base,to:[]},kind,mode56)).rejects.toBeInstanceOf(WebRealComposeUnsupported);expect(missing.calls).toEqual([]);
+      const local=fixture(detail(base,kind));await expect(local.run({...base,draftId:undefined},kind,mode56)).rejects.toBeInstanceOf(WebRealComposeUnsupported);expect(local.calls).toEqual([]);
+      const changed=fixture(detail(base,kind));changed.mutate(d=>({...d,lineage:'manual'}));await expect(changed.run({...base,body:'Edited'},kind,mode56)).rejects.toBeInstanceOf(WebRealComposeUnsupported);expect(changed.calls).toEqual(['capability','typed-read','typed-save']);expect(changed.reviews).toEqual([]);
+      const hidden=fixture(detail({...base,bcc},kind));await expect(hidden.run({...base,bcc:undefined},kind,mode56)).rejects.toBeInstanceOf(WebRealComposeUnsupported);expect(hidden.calls).toEqual(['capability','typed-read']);
+    }
+    const mismatched=fixture(detail({...base,inReplyTo:'<parent@example.test>',references:'<parent@example.test>'},'reply'));
+    await expect(mismatched.run({...base,inReplyTo:null,references:null},'reply',mode56)).rejects.toMatchObject({code:'WEB_REAL_SEND_REVIEW_REQUIRED'});expect(mismatched.calls).toEqual(['capability','typed-read']);
   });
   test('stale revision, foreign identity, attachment mismatch and invalid recipient block mutations',async()=>{
     for(const input of [{...base,expectedUpdatedAt:newer},{...base,bodyRevision:'body-new'},{...base,attachmentRevision:1}]){

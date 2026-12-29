@@ -1,5 +1,5 @@
 /** Local synthetic browser fixture entry (never imported by the app). */
-import { probeWebSendMode } from '../../src/lib/client/web-real-send';
+import { probeWebSendMode,requestWebReply } from '../../src/lib/client/web-real-send';
 import { fetchMailboxPage } from '../../src/lib/client/workspace-api';
 import { cancelWebForwardPreview,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,prepareWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,readWebTypedDraft,webTypedDraftStore,type WebTypedDraft,type WebForwardPreview } from '../../src/lib/client/web-typed-draft';
 import type { ComposeInput,WorkspaceSnapshot } from '../../src/lib/domain/mail';
@@ -111,4 +111,23 @@ async function checkForwardPending(){
   assert(result.kind==='lookup-only'&&store().list(owner).length===1);
   return result.kind;
 }
-Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable,reviewForward,cancelForward,createForward,recoverForward,checkForwardPending}});
+/** Test-fixture only: model an existing Reply All draft from a different
+ * source client, not an operation exposed by the rendered Web app. */
+async function seedExistingReplyAll(subject:string){
+  const mode=await probeWebSendMode();assert(mode.schemaVersion===56);
+  const {page}=await fetchMailboxPage(new URLSearchParams({folder:'inbox',section:'inbox',limit:'40'}));
+  const source=page.messages.find(m=>m.subject===subject);if(!source||source.entityKind!=='inbound'||source.recipientAddressId!==addressId)throw Error('source missing');
+  const target={entityKind:'inbound',folder:'inbox',id:source.id,addressId,domainId};
+  const prefix='/api/workspace/composition/v1',post=(value:unknown)=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(value)});
+  const selected=await requestWebReply(prefix+'/selection',post({ownerUserId:owner,target})) as {revision:string};
+  const command={ownerUserId:owner,target,revision:selected.revision,mode:'replyAll',includeText:true,attachments:[]};
+  const {draft:d}=await requestWebReply(prefix+'/preview',post(command)) as {draft:{from:{addressId:string;domainId:string;name:string;email:string;canSend:boolean;canReceive:boolean};to:{name:string;email:string}[];cc:{name:string;email:string}[];subject:string;body:string;inReplyTo:string|null;references:string|null}};
+  const l=(items:{name:string;email:string}[])=>[String(items.length),...items.flatMap(v=>[v.name,v.email])];
+  const values=['flaremail-candidate-v1',owner,target.entityKind,target.id,target.folder,target.addressId,target.domainId,selected.revision,'replyAll','1',d.from.addressId,d.from.domainId,d.from.name,d.from.email,d.from.canSend?'1':'0',d.from.canReceive?'1':'0',...l(d.to),...l(d.cc),d.subject,d.body,d.inReplyTo,d.references,'0'];
+  const enc=new TextEncoder(),bytes=enc.encode(values.map(v=>v===null?'-:':enc.encode(v).length+':'+v).join(''));
+  const candidateDigest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  const op=Math.floor(Date.now()/1000)+'.'+crypto.randomUUID();
+  const created=await requestWebReply(prefix+'/create/from-source',post({...command,operationId:op,candidateDigest})) as {operation:{id:string}};
+  return created.operation.id;
+}
+Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable,reviewForward,cancelForward,createForward,recoverForward,checkForwardPending,seedExistingReplyAll}});
