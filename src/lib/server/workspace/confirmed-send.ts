@@ -22,7 +22,8 @@ import { addresses, conflict, decode, digest, identities, invalid, validRecipien
 import { gatewayInput, startAttemptStatements, statusPayload, threadKey } from './outbound';
 import { createSentMessage, serializeMessageForInsert, serializeOutboundEventInsert, type WorkspaceContext } from './shared';
 
-type Sender = Actor & WorkspaceContext;
+export type ConfirmedSender = Actor & WorkspaceContext;
+type Sender = ConfirmedSender;
 const sha = (s: string|Uint8Array) => createHash('sha256').update(s).digest('hex');
 const operation = (v: unknown): v is string => typeof v==='string'
   && /^confirmed-v1\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(v);
@@ -70,7 +71,7 @@ function command(a: Actor,bytes: Uint8Array,confirm: boolean) {
     || (bodyRevision!==null && typeof bodyRevision!=='string') || !Number.isSafeInteger(attachmentRevision)
     || !Array.isArray(attachmentIds) || attachmentIds.length>10 || attachmentIds.some(v => typeof v!=='string')
     || (confirm && (!digest(input.previewSha256) || input.confirm!==true))) invalid();
-  return { t,operationId,revision,expectedUpdatedAt,bodyRevision,attachmentRevision,attachmentIds,
+  return { t,operationId,revision,expectedUpdatedAt,bodyRevision,attachmentRevision:attachmentRevision as number,attachmentIds,
     bcc: addresses(input.bcc),approved: input.previewSha256 };
 }
 
@@ -82,34 +83,40 @@ export type Frozen = {
   replyTo: MailAddress[]; subject: string; text: string; messageId: string; inReplyTo: string|null; references: string|null;
   attachments: { id: string; filename: string; contentType: string; size: number; sha256: string }[];
 };
-export function sendDigest(p: Frozen,bcc: MailAddress[]) {
+export function sendDigest(p: Frozen,bcc: MailAddress[],real?: {payloadSha256:string;objectPinsSha256:string}) {
   const hash = createHash('sha256');
   const list = (v: MailAddress[]) => [String(v.length),...v.flatMap(a => [a.name,a.email])];
-  for (const v of ['flaremail-confirmed-fake-v1',p.ownerUserId,p.operationId,'draft',p.id,'drafts',p.addressId,p.domainId,
+  for (const v of [real?'flaremail-confirmed-real-v2':'flaremail-confirmed-fake-v1',p.ownerUserId,p.operationId,'draft',p.id,'drafts',p.addressId,p.domainId,
     p.revision,p.identityRevision,p.from.name,p.from.email,...list(p.to),...list(p.cc),...list(bcc),...list(p.replyTo),
     p.subject,p.text,p.messageId,p.inReplyTo,p.references,String(p.attachments.length),
-    ...p.attachments.flatMap(f => [f.id,f.filename,f.contentType,String(f.size),f.sha256])]) {
+    ...p.attachments.flatMap(f => [f.id,f.filename,f.contentType,String(f.size),f.sha256]),
+    ...(real?[real.payloadSha256,real.objectPinsSha256]:[])]) {
     if (v===null) hash.update('-:');
     else hash.update(String(utf8ByteLength(v))+':').update(v);
   }
   return hash.digest('hex');
 }
 
-async function freeze(env: CloudflareEnv,a: Sender,c: ReturnType<typeof command>) {
+export type FreezeCommand = {
+  t: ReturnType<typeof command>['t']; operationId:string; revision:string; expectedUpdatedAt:string;
+  bodyRevision:string|null; attachmentRevision:number; attachmentIds:string[]; bcc:MailAddress[];
+  to?:MailAddress[]; cc?:MailAddress[];
+};
+export async function freezeConfirmedDraft(env: CloudflareEnv,a: Sender,c: FreezeCommand,stagedReal=false) {
   const { t,operationId,revision } = c;
-  const source = await loadComposition(env,a,t);
+  const source = await loadComposition(env,a,t,stagedReal);
   const { row:r,files,observed } = source;
   if (revision!==source.revision || c.expectedUpdatedAt!==r.updatedAt || c.bodyRevision!==r.bodyId
     || c.attachmentRevision!==r.attachmentRevision || JSON.stringify(c.attachmentIds)!==JSON.stringify(files.map(f => f.id))) conflict();
   const { from,options } = identities(r);
   await resolveManagedMailSender(env.DB,a.userId,t.addressId);
-  const identity = await sendIdentity(env.DB,a,r);
+  const identity = await sendIdentity(env.DB,a,r,stagedReal);
   if (!identity || /[\0\p{Cs}]/u.test(identity.signature)) conflict();
   const to = addresses(decode(r.toJson)),cc = addresses(decode(r.ccJson)),bcc = addresses(decode(r.bcc!));
   const replyTo = addresses(decode(r.replyJson));
   validRecipients(to,cc,bcc);
   if (!to.length || to[0].email!==r.recipient || serializeAddressList(cc)!==r.cc
-    || JSON.stringify(bcc)!==JSON.stringify(c.bcc) || replyTo.length>1
+    || JSON.stringify(bcc)!==JSON.stringify(c.bcc) || (stagedReal && (JSON.stringify(to)!==JSON.stringify(c.to) || JSON.stringify(cc)!==JSON.stringify(c.cc))) || replyTo.length>1
     || replyTo.some(v => !options.some(o => o.canReceive && o.email===v.email && o.name===v.name))) conflict();
   const body = await plainText(env,r);
   // No caller-supplied Message-ID. Accept only canonical, lossless reply chains.
@@ -117,6 +124,12 @@ async function freeze(env: CloudflareEnv,a: Sender,c: ReturnType<typeof command>
     || (r.refs!==null && !r.inReplyTo) || [r.inReplyTo,r.refs].some(v => v!==null &&
       v.split(' ').some(id => !/^<[a-z0-9_+%!-]+(?:\.[a-z0-9_+%!-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*>$/u.test(id)))) conflict();
   const messageId = '<'+operationId.toLowerCase()+'@'+from.email.split('@')[1]+'>';
+  if (stagedReal) {
+    const refs=r.refs?.split(' ')??[],parent=r.inReplyTo;
+    if ((parent!==null && (parent.split(' ').length!==1 || !refs.length || refs.at(-1)!==parent)) ||
+      new Set(refs).size!==refs.length || refs.includes(messageId) || parent===messageId ||
+      utf8ByteLength(messageId+(parent??'')+(r.refs??'')+'Message-IDIn-Reply-ToReferences')>8192) conflict();
+  }
   const message = createSentMessage({ id: r.id,from: { ...a.profile,name: from.name,email: from.email,signature: identity.signature },
     senderAddressId: t.addressId,to,cc,bcc,replyTo,body,subject: r.subject,messageId,inReplyTo: r.inReplyTo??undefined,
     references: r.refs??undefined,starred: !!r.starred,deliveryStatus: 'submitting' });
@@ -147,14 +160,14 @@ async function freeze(env: CloudflareEnv,a: Sender,c: ReturnType<typeof command>
   const previewSha256 = sendDigest(preview,bcc);
   const object = await prepareBodyObject('workspace_message',r.id,message.body,'',{ canonicalBytes: 2*1024*1024 }).catch(conflict);
   await source.recheck();
-  if ((await sendIdentity(env.DB,a,r))?.pin!==identity.pin) conflict();
+  if ((await sendIdentity(env.DB,a,r,stagedReal))?.pin!==identity.pin) conflict();
   return { source,identity,message,key,payload,object,preview: { version: 1,simulation: true,entityKind: 'draft',folder: 'drafts',
     ...preview,bccCount: bcc.length,previewSha256 } };
 }
 
 export async function preflightSend(env: CloudflareEnv,a: Sender,bytes: Uint8Array) {
   requireFake(env);
-  return (await freeze(env,a,command(a,bytes,false))).preview;
+  return (await freezeConfirmedDraft(env,a,command(a,bytes,false))).preview;
 }
 
 async function finish(db: D1Database,a: Sender,intent: SendIntent,id: string,key: string,
@@ -193,7 +206,7 @@ export async function confirmSend(env: CloudflareEnv,a: Sender,bytes: Uint8Array
   if (prior) return prior;
   let claiming = false;
   try {
-    const { source,identity,message,key,payload,preview,object } = await freeze(env,a,c);
+    const { source,identity,message,key,payload,preview,object } = await freezeConfirmedDraft(env,a,c);
     if (preview.previewSha256!==c.approved) conflict();
     const limit = await consumeOutboundSend(env.DB,a.userId);
     if (!limit.allowed) throw new ApiError(429,'SEND_RATE_LIMITED','已达到模拟发送频率限制。');

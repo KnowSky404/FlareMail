@@ -1,6 +1,6 @@
 import type { PreparedBodyObject } from '$lib/server/body';
 import { activeTargetSql, type CollectionRow, type CollectionTarget } from './collection-detail';
-import { actor, auth, type Actor } from './organization';
+import { actor, stagedRealActor, auth, type Actor } from './organization';
 import { assertOneDraftChange } from './drafts';
 import { REPLY_AUTHORITY_KIND } from '$lib/server/inbound/reply-authority';
 
@@ -35,10 +35,10 @@ const directory = `SELECT json_group_array(json_object('id',id,'email',email,'do
   FROM mail_addresses a LEFT JOIN mail_domains d ON d.owner_user_id=a.owner_user_id AND d.id=a.domain_id
   WHERE a.owner_user_id=actor.owner ORDER BY a.id LIMIT 101)`;
 
-function projection(t: CollectionTarget) {
+function projection(t: CollectionTarget,stagedReal=false) {
   const draft = t.entityKind === 'draft';
   const table = draft ? 'workspace_drafts' : t.entityKind === 'message' ? 'workspace_messages' : 'email_messages';
-  return `${actor}, target AS (${activeTargetSql(t,true)}), current AS (
+  return `${stagedReal?stagedRealActor:actor}, target AS (${activeTargetSql(t,true)}), current AS (
     SELECT target.*,actor.session,actor.selection,u.email AS profileEmail,u.login_email AS loginEmail,
       (SELECT json_group_array(domain_name) FROM (SELECT domain_name FROM mail_domains
         WHERE owner_user_id=actor.owner AND unknown_recipient_policy='collect' AND catch_all_target='this_worker'
@@ -62,7 +62,7 @@ function projection(t: CollectionTarget) {
     FROM target CROSS JOIN actor JOIN workspace_users u ON u.id=actor.owner
     JOIN ${table} r ON r.id=target.entityId
     ${draft ? 'JOIN workspace_draft_generations g ON g.draft_id=r.id' : ''}
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (48,49,50,51,52))
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53':'48,49,50,51,52'}))
       AND length(CAST(coalesce(r."references",'')||coalesce(r.message_id,'')||coalesce(r.in_reply_to,'') AS BLOB))<=8192
       ${draft ? 'AND length(CAST(r.bcc_json AS BLOB))<=16384 AND coalesce(target.htmlBytes,0)=0' : ''})
     SELECT *,json_array('compose-v1',session,generation,entityKind,id,folder,entityVersion,identityVersion,addressId,
@@ -75,8 +75,8 @@ function projection(t: CollectionTarget) {
 function bindings(a: Actor, t: CollectionTarget) {
   return [...auth(a),t.entityKind === 'inbound' ? t.id.slice(6) : t.id,t.folder,t.addressId,t.domainId];
 }
-export function compositionRow(db: D1Database, a: Actor, t: CollectionTarget) {
-  return db.prepare(projection(t)).bind(...bindings(a,t)).first<CompositionRow>();
+export function compositionRow(db: D1Database, a: Actor, t: CollectionTarget,stagedReal=false) {
+  return db.prepare(projection(t,stagedReal)).bind(...bindings(a,t)).first<CompositionRow>();
 }
 export async function compositionReceipt(db: D1Database, a: Actor, id: string, operation: string) {
   return db.prepare(`${actor} SELECT operation_id AS operationId,request_sha256 AS requestSha256,draft_id AS id,
@@ -191,4 +191,17 @@ export function candidateGuard(a: Actor,row: CompositionRow,historical?: Histori
 // Return that observation inside the reservation batch, never by a later read.
 export function draftFileSource(a: Actor,row: CompositionRow) {
   return { sql: `SELECT snapshot,selection FROM (${projection(row)})`,values: bindings(a,row) };
+}
+
+// The dormant real-send kernel pins all composition fields, not just the
+// generation: compare every selected identity, role, body and file coordinate.
+export function stagedRealSource(a: Actor,row: CompositionRow) {
+  const fields=['snapshot','selection','entityId','entityKind','id','folder','entityVersion','identityVersion',
+    'addressId','domainId','addressEmail','profileEmail','loginEmail','directory','files','bodyId','objectKey','objectDigest',
+    'objectSize','textBytes','htmlBytes','objectTime','generation','updatedAt','attachmentRevision','bcc','archivedAt',
+    'sentAt','subject','isRead','starred','deliveryStatus','deliveryTime','sender','senderName','recipient','toJson','cc',
+    'ccJson','replyJson','objectKind','hasHtml','inlineSource','selectedBody','catchAll','evidence','replyAuthority',
+    'parent','inReplyTo','refs'] as const;
+  return {sql:`EXISTS (SELECT 1 FROM (${projection(row,true)}) WHERE ${fields.map(k=>k+' COLLATE BINARY IS ?').join(' AND ')})`,
+    args:[...bindings(a,row),...fields.map(k=>(row as unknown as Record<string,unknown>)[k]??null)]};
 }

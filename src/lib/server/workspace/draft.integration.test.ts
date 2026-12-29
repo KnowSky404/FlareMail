@@ -1,4 +1,9 @@
 import { confirmSend, preflightSend, lookupSend, sendDigest } from './confirmed-send';
+import { confirmStagedRealSend,preflightStagedRealSend,lookupStagedRealSend,takeStagedRealHandoff } from './real-send';
+import { hasStagedRealSendStorage } from '$lib/server/db/real-send';
+import { getWorkspaceCapabilities } from '$lib/server/db/capabilities';
+import { assertPersistedDeliveryRetryable } from './delivery';
+import type { OutboundMailInput } from '$lib/server/outbound/gateway';
 import { retryWorkspaceMessageDelivery, sendWorkspaceMessage } from './outbound';
 import { FakeOutboundGateway, OutboundGatewayError } from '$lib/server/outbound/gateway';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
@@ -1787,6 +1792,258 @@ describe('draft composition v1', () => {
       (SELECT count(*) FROM workspace_delivery_attempts) AS attempts`).get();
     return { ...state,env,actor,preview,input,pins,gateway,confirm,preflight,receipt,count };
   }
+
+  // This is deliberately outside the normal migration tree. The only
+  // consumers of the staged kernel in this tranche are synthetic fixtures.
+  async function realSetup(withFile=true,withBody=false) {
+    const state=fileSetup(),{database,DB,session,env}=state;
+    database.exec(`UPDATE workspace_schema_metadata SET schema_version=52;
+      DELETE FROM workspace_messages;
+      UPDATE mail_domains SET resend_status='verified',resend_sending_status='enabled',
+        resend_checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minute');
+      UPDATE mail_addresses SET signature='-- Ada' WHERE id='ada';
+      UPDATE workspace_drafts SET cc_json='[{"name":"","email":"copy@example.test"}]',
+        in_reply_to='<parent@example.test>',"references"='<root@example.test> <parent@example.test>'`);
+    if(withFile)await state.submit(await state.command());
+    if(withBody)database.query('UPDATE workspace_drafts SET body=?').run('x'.repeat(280000));
+    const oldDraft=database.query('SELECT * FROM workspace_drafts').get();
+    database.exec(readFileSync(new URL('../../../../docs/specs/schema-candidates/0053_real_send_intents.sql',import.meta.url),'utf8'));
+    expect(database.query('SELECT * FROM workspace_drafts').get()).toEqual(oldDraft);
+    const actor={...session,...a},current=await loadComposition(env,actor,target,true);
+    const operationId='real-v1.'+crypto.randomUUID();
+    const pins={ownerUserId:a.userId,target,operationId,revision:current.revision,expectedUpdatedAt:current.row.updatedAt,
+      bodyRevision:current.row.bodyId,attachmentRevision:current.row.attachmentRevision,attachmentIds:current.files.map(f=>f.id),
+      to:[addr('friend@example.test','Friend')],cc:[addr('copy@example.test')],bcc:[addr('hidden@example.test','Secret')]};
+    let preparations=0,providerCalls=0,poison=false;
+    const prepare=(input:OutboundMailInput)=>{
+      preparations++;
+      // Synthetic pure serializer; the adapter's actual serializer is a separate
+      // reviewed source tranche. Include exact binary bytes, not an arbitrary digest.
+      const snapshot=JSON.stringify(input,(_,v)=>v instanceof Uint8Array?Array.from(v):v);
+      return Object.freeze({provider:'resend' as const,idempotencyKey:input.idempotencyKey,
+        payloadSha256:hash(new TextEncoder().encode(snapshot+(poison?'changed':''))),
+        // Kernel MUST NOT invoke this closure.
+        submitOnce:()=>{providerCalls++;throw Error('provider call forbidden');}});
+    };
+    const preflight=(patch={})=>preflightStagedRealSend(env,actor,bytes({...pins,...patch}),prepare);
+    const preview=await preflight(),input={...pins,previewSha256:preview.previewSha256,confirm:true};
+    const confirm=(patch={},who=actor)=>confirmStagedRealSend(env,who,bytes({...input,...patch}),prepare);
+    const receipt=(sum=hash(bytes(input)),who:typeof a=actor,operation=operationId,draftId=target.id)=>
+      lookupStagedRealSend(env,who,new URLSearchParams({entityKind:'draft',folder:'drafts',id:draftId}),
+        new Headers({'x-composition-operation-id':operation,'x-composition-request-sha256':sum}));
+    const count=()=>database.query(`SELECT (SELECT count(*) FROM workspace_real_send_intents) claims,
+      (SELECT count(*) FROM workspace_messages) sent,(SELECT count(*) FROM workspace_drafts) drafts,
+      (SELECT count(*) FROM workspace_delivery_attempts) attempts`).get();
+    return {...state,actor,pins,input,preview,prepare,preflight,confirm,receipt,count,
+      calls:()=>({preparations,providerCalls}),poison:()=>{poison=true;}};
+  }
+
+  test('staged real send preserves exact payload, consumes draft once, transfers verified files and only hands off live grant once',async()=>{
+    const f=await realSetup();
+    expect(f.preview).toMatchObject({version:2,simulation:false,text:'Original\n\n-- Ada',bccCount:1,
+      payloadSha256:expect.any(String),objectPinsSha256:expect.any(String),replyTo:[addr('team@example.test','Team')]});
+    expect(JSON.stringify(f.preview)).not.toMatch(/hidden|Secret|outbound\//);
+    expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
+    await expect(f.receipt()).rejects.toMatchObject({code:'REAL_SEND_UNCONFIRMED'});
+    const result=await f.confirm();
+    expect(result.receipt).toMatchObject({outcome:'unknown',handoffObserved:false,retryAllowed:false,simulation:false,messageId:'same'});
+    expect(JSON.stringify(result.receipt)).not.toMatch(/@|Original|hidden|Secret|outbound|payload|executor/i);
+    expect(result.grant).toBeTruthy();
+    expect(f.count()).toEqual({claims:1,sent:1,drafts:0,attempts:1});
+    expect(f.database.query('SELECT status,attempts,provider_message_id,submitted_at,delivered_at FROM workspace_delivery_statuses').get()).toEqual(
+      {status:'submitting',attempts:1,provider_message_id:null,submitted_at:null,delivered_at:null});
+    expect(f.database.query('SELECT body,bcc_json FROM workspace_messages').get()).toEqual(
+      {body:f.preview.text,bcc_json:'[{"name":"Secret","email":"hidden@example.test"}]'});
+    expect(f.database.query('SELECT relation_type FROM workspace_attachments').get()).toEqual({relation_type:'message'});
+    expect(f.calls().providerCalls).toBe(0);
+    const duplicate=await f.confirm();
+    expect(duplicate).toEqual({receipt:result.receipt,grant:null});
+    const [one,two]=await Promise.all([takeStagedRealHandoff(result.grant!),takeStagedRealHandoff(result.grant!)]);
+    const winner=one??two;
+    expect([one,two].filter(Boolean)).toHaveLength(1);
+    expect(winner?.payloadSha256).toBe(f.preview.payloadSha256);
+    expect(f.calls().providerCalls).toBe(0);
+    expect((await f.receipt()).handoffObserved).toBe(true);
+    expect((await f.confirm()).grant).toBeNull();
+    expect(await takeStagedRealHandoff(result.grant!)).toBeNull();
+    expect(()=>f.database.exec("INSERT INTO workspace_drafts(id,user_id) VALUES('same','user-1')")).toThrow('real send draft already consumed');
+    expect(()=>f.database.exec('DELETE FROM workspace_real_send_intents')).toThrow('real send receipt permanent');
+    expect(()=>f.database.exec('UPDATE workspace_real_send_intents SET handoff_at=NULL')).toThrow('real send intent immutable');
+    expect(()=>f.database.exec("UPDATE workspace_delivery_statuses SET attempts=2")).toThrow('real send lookup-only');
+    expect(()=>f.database.exec("UPDATE workspace_delivery_attempts SET attempt_number=2")).toThrow('real send lookup-only');
+    expect(()=>f.database.exec("INSERT OR REPLACE INTO workspace_delivery_attempts SELECT * FROM workspace_delivery_attempts")).toThrow('real send lookup-only');
+    // The existing retry boundary already refuses this reserved namespace.
+    const key='flaremail:confirmed:'+f.input.operationId;
+    expect(()=>assertPersistedDeliveryRetryable({status:'failed',resultKind:'temporary_failure',attempts:1,
+      idempotencyKey:key,messageIdempotencyKey:key,attemptStartedAt:new Date().toISOString()})).toThrow('lookup-only');
+  });
+
+  test('staged real send is unavailable on all existing schema versions and leaves ordinary schema52/fake contracts alone',async()=>{
+    const f=await realSetup(false);
+    expect(await hasStagedRealSendStorage(f.env.DB)).toBe(true);
+    expect((await getWorkspaceCapabilities(f.env)).drafts).toBe(false); // no global support for staged53
+    for(const version of [43,44,48,49,50,51,52]){
+      f.database.query("UPDATE workspace_schema_metadata SET schema_version=? WHERE schema_name='flaremail'").run(version);
+      expect(await hasStagedRealSendStorage(f.env.DB)).toBe(false);
+      await expect(f.preflight()).rejects.toMatchObject({status:503});
+      expect((await getWorkspaceCapabilities(f.env)).drafts).toBe(true);
+    }
+    f.database.exec("UPDATE workspace_schema_metadata SET schema_version=53 WHERE schema_name='flaremail'");
+    await expect(f.preflight({operationId:'confirmed-v1.'+crypto.randomUUID()})).rejects.toMatchObject({status:400});
+    const fakeEnv={...f.env,APP_ENV:'test',ALLOW_FAKE_SERVICES:'true',OUTBOUND_PROVIDER:'fake'} as CloudflareEnv;
+    // Direct fake helper cannot select a staged schema53 draft even if a fake
+    // operation is supplied; ordinary runtime also rejects schema53.
+    const {to:_,cc:__,...fakePins}=f.pins;
+    await expect(preflightSend(fakeEnv,f.actor,bytes({...fakePins,operationId:'confirmed-v1.'+crypto.randomUUID()}))).rejects.toMatchObject({status:409});
+    expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
+  });
+
+  test('staged real send refuses role, stale snapshot, payload or exact preview tampering before claim',async()=>{
+    for(const patch of [{to:[addr('attacker@example.test')]},{cc:[]},{bcc:[]},{revision:'0'.repeat(64)},
+      {previewSha256:'f'.repeat(64)},{confirm:false},{operationId:'confirmed-v1.'+crypto.randomUUID()},
+      {attachmentIds:['unapproved']}]){
+      const f=await realSetup(false);
+      await expect(f.confirm(patch)).rejects.toThrow();
+      expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});expect(f.calls().providerCalls).toBe(0);
+    }
+    const f=await realSetup();
+    f.poison();await expect(f.confirm()).rejects.toMatchObject({status:409});
+    expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
+  });
+
+  test('staged real send same request races have exactly one observed live grant, changed operation cannot consume again',async()=>{
+    const f=await realSetup();
+    const [a,b]=await Promise.all([f.confirm(),f.confirm()]);
+    expect([a.grant,b.grant].filter(Boolean)).toHaveLength(1);
+    expect(a.receipt.operationId).toBe(b.receipt.operationId);
+    expect(a.receipt.requestSha256).toBe(b.receipt.requestSha256);
+    expect((await f.receipt()).draftConsumed).toBe(true);
+    expect(f.count()).toEqual({claims:1,sent:1,drafts:0,attempts:1});
+    const other={operationId:'real-v1.'+crypto.randomUUID()};
+    await expect(f.confirm(other)).rejects.toThrow();
+    expect(f.count()).toEqual({claims:1,sent:1,drafts:0,attempts:1});
+  });
+
+  test('staged real send claim transport loss returns lookup-only unknown and never reconstructs grant',async()=>{
+    const f=await realSetup();
+    f.DB.afterCommit=()=>{throw Error('lost claim acknowledgement');};
+    const result=await f.confirm();
+    expect(result.grant).toBeNull();expect(result.receipt.outcome).toBe('unknown');
+    expect((await f.receipt()).handoffObserved).toBe(false);
+    expect((await f.confirm()).grant).toBeNull();
+    expect(f.count()).toEqual({claims:1,sent:1,drafts:0,attempts:1});
+    expect(f.calls().providerCalls).toBe(0);
+    await expect(f.receipt('0'.repeat(64))).rejects.toMatchObject({status:409});
+    await expect(f.receipt(undefined,{...a,userId:'foreign'})).rejects.toMatchObject({status:404});
+    await expect(f.receipt(undefined,{...a,tokenHash:'wrong'})).rejects.toMatchObject({status:404});
+    await expect(f.receipt(undefined,a,'confirmed-v1.'+crypto.randomUUID())).rejects.toMatchObject({status:400});
+    await expect(f.receipt(undefined,a,undefined,'foreign')).rejects.toMatchObject({status:409});
+  });
+
+  test('staged real send lost reservation acknowledgement does not consume draft; exact or different operation cannot reclaim',async()=>{
+    const f=await realSetup(true);
+    const operationId='real-v1.'+crypto.randomUUID(),otherPreview=await f.preflight({operationId});
+    const original=f.DB.prepare.bind(f.DB);
+    f.DB.prepare=(sql:string)=>{
+      const statement=original(sql);
+      if(!sql.startsWith('INSERT INTO workspace_real_send_intents('))return statement;
+      return {bind:(...args:unknown[])=>{const bound=statement.bind(...args);return {run:async()=>{await bound.run();throw Error('lost reservation ack');}};}} as unknown as D1PreparedStatement;
+    };
+    const result=await f.confirm();f.DB.prepare=original;
+    expect(result.grant).toBeNull();expect(result.receipt).toMatchObject({draftConsumed:false,claimedAt:null,outcome:'unknown'});
+    expect(f.count()).toEqual({claims:1,sent:0,drafts:1,attempts:0});
+    expect((await f.confirm()).grant).toBeNull();expect(await f.receipt()).toEqual(result.receipt);
+    await expect(f.preflight({operationId})).rejects.toMatchObject({status:409});
+    await expect(f.confirm({operationId,previewSha256:otherPreview.previewSha256})).rejects.toThrow();
+    expect(f.count()).toEqual({claims:1,sent:0,drafts:1,attempts:0});
+    expect(()=>f.database.exec("UPDATE workspace_drafts SET subject='others'")).toThrow('real send draft reserved');
+    expect(()=>f.database.exec("DELETE FROM workspace_drafts")).toThrow('real send draft reserved');
+    expect(()=>f.database.exec("UPDATE workspace_attachments SET filename='changed.txt'")).toThrow('real send draft reserved');
+  });
+
+  test('staged real send failed atomic claim cannot be tried again even when no Sent or delivery attempt ever materialized',async()=>{
+    const f=await realSetup(false);
+    const operationId='real-v1.'+crypto.randomUUID(),otherPreview=await f.preflight({operationId});
+    const original=f.DB.batch.bind(f.DB);f.DB.batch=async()=>{throw Error('claim never executed');};
+    const result=await f.confirm();f.DB.batch=original;
+    expect(result.grant).toBeNull();expect(result.receipt).toMatchObject({draftConsumed:false,claimedAt:null});
+    expect(f.count()).toEqual({claims:1,sent:0,drafts:1,attempts:0});
+    expect((await f.confirm()).grant).toBeNull();
+    await expect(f.preflight({operationId})).rejects.toMatchObject({status:409});
+    await expect(f.confirm({operationId,previewSha256:otherPreview.previewSha256})).rejects.toThrow();
+    expect(f.count()).toEqual({claims:1,sent:0,drafts:1,attempts:0});
+    expect(f.calls().providerCalls).toBe(0);
+  });
+
+  test('staged real handoff refuses postclaim identity ABA, changed sent payload, file bytes/version and schema, and cannot retry',async()=>{
+    for(const mutate of [
+      (f:Awaited<ReturnType<typeof realSetup>>)=>f.database.exec("UPDATE mail_addresses SET send_enabled=0 WHERE id='ada'; UPDATE mail_addresses SET send_enabled=1 WHERE id='ada'"),
+      (f:Awaited<ReturnType<typeof realSetup>>)=>f.database.exec("UPDATE workspace_messages SET bcc_json='[]'"),
+      (f:Awaited<ReturnType<typeof realSetup>>)=>{f.faults.stage='version';},
+      (f:Awaited<ReturnType<typeof realSetup>>)=>f.database.exec("UPDATE workspace_attachments SET filename='other.txt'"),
+      (f:Awaited<ReturnType<typeof realSetup>>)=>f.database.exec("UPDATE workspace_schema_metadata SET schema_version=52 WHERE schema_name='flaremail'"),
+      (f:Awaited<ReturnType<typeof realSetup>>)=>f.database.exec("UPDATE workspace_sessions SET revoked_at='now'")
+    ]){
+      const f=await realSetup();
+      const result=await f.confirm();mutate(f);
+      expect(await takeStagedRealHandoff(result.grant!)).toBeNull();
+      expect(await takeStagedRealHandoff(result.grant!)).toBeNull();
+      expect(f.database.query('SELECT handoff_at FROM workspace_real_send_intents').get()).toEqual({handoff_at:null});
+      expect(f.calls().providerCalls).toBe(0);
+    }
+  });
+
+  test('staged real claim and handoff enforce exact storage gates inside write boundary, even if trigger removed late',async()=>{
+    const f=await realSetup(false);
+    f.DB.beforeBatch=()=>f.database.exec('DROP TRIGGER real_send_no_delete');
+    const reserved=await f.confirm();
+    expect(reserved.grant).toBeNull();expect(reserved.receipt.draftConsumed).toBe(false);
+    expect(f.count()).toEqual({claims:1,sent:0,drafts:1,attempts:0});
+    const h=await realSetup(false),result=await h.confirm();
+    const prepare=h.DB.prepare.bind(h.DB);
+    h.DB.prepare=(sql:string)=>{
+      const statement=prepare(sql);
+      if(!sql.startsWith('UPDATE workspace_real_send_intents SET handoff_at='))return statement;
+      return {bind:(...args:unknown[])=>{const bound=statement.bind(...args);return {run:async()=>{
+        h.database.exec('DROP TRIGGER real_send_single_attempt');return bound.run();
+      }};}} as unknown as D1PreparedStatement;
+    };
+    expect(await takeStagedRealHandoff(result.grant!)).toBeNull();
+    expect(h.database.query('SELECT handoff_at FROM workspace_real_send_intents').get()).toEqual({handoff_at:null});
+    expect(h.calls().providerCalls).toBe(0);
+  });
+
+  test('staged real handoff lost CAS acknowledgement burns grant; observed handoff never means accepted',async()=>{
+    const f=await realSetup(false),result=await f.confirm();
+    const prepare=f.DB.prepare.bind(f.DB);
+    f.DB.prepare=(sql:string)=>{
+      const statement=prepare(sql);
+      if(!sql.startsWith('UPDATE workspace_real_send_intents SET handoff_at='))return statement;
+      return {bind:(...args:unknown[])=>{const bound=statement.bind(...args);return {run:async()=>{await bound.run();throw Error('lost handoff ack');}};}} as unknown as D1PreparedStatement;
+    };
+    expect(await takeStagedRealHandoff(result.grant!)).toBeNull();
+    f.DB.prepare=prepare;
+    expect(await takeStagedRealHandoff(result.grant!)).toBeNull();
+    expect((await f.receipt()).handoffObserved).toBe(true);
+    expect((await f.receipt()).outcome).toBe('unknown');
+    expect((await f.confirm()).grant).toBeNull();
+    expect(f.calls().providerCalls).toBe(0);
+  });
+
+  test('staged real claim atomic guard refuses same-time draft changes and preserves source on batch failure',async()=>{
+    const f=await realSetup(false,true);
+    f.DB.beforeBatch=()=>f.database.exec("UPDATE workspace_drafts SET bcc_json='[]'");
+    const failed=await f.confirm();
+    expect(failed.grant).toBeNull();expect(failed.receipt.draftConsumed).toBe(false);
+    expect(f.count()).toEqual({claims:1,sent:0,drafts:1,attempts:0});
+    expect(f.database.query("SELECT state FROM mail_body_objects WHERE entity_type='draft'").all()).toEqual([{state:'delete_pending'}]);
+    expect(f.faults.deletes).toBe(0);
+    const w=await realSetup(false,true);
+    const result=await w.confirm();
+    expect(w.database.query("SELECT entity_type,state FROM mail_body_objects").get()).toEqual({entity_type:'workspace_message',state:'active'});
+    expect((await takeStagedRealHandoff(result.grant!))?.payloadSha256).toBe(w.preview.payloadSha256);
+    expect(w.faults.deletes).toBe(0);
+  });
 
   test('confirmed send freezes complete roles, final signature and ordered verified bytes once', async () => {
     const { preview,input,gateway,confirm,receipt,count,database } = await sendSetup();

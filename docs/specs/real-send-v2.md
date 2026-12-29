@@ -1,0 +1,123 @@
+# Native real send v2 · S4B staged durable intent (source-only)
+
+This is not a release, executable migration, real send route or new deployment
+capability. The repository's production schema remains 52; schema 42/43 and
+all current runtime gates are unchanged. The SQL file
+[`schema-candidates/0053_real_send_intents.sql`](schema-candidates/0053_real_send_intents.sql)
+is intentionally **outside** the normal migrations directory and excluded from
+normal bootstrap. Tests alone explicitly apply it to isolated local schema-52
+fixtures. The release migration, all schema-53 compatibility gates, actual
+provider wiring, environment enablement, user-facing recovery, and real PRE
+acceptance require a separate reviewed integration.
+
+## Current kernel (internal, no HTTP route)
+
+- `preflightStagedRealSend` accepts a bounded exact current Owner/session,
+  typed draft identity, operation `real-v1.<lowercase UUIDv4>`, full current
+  source revision, expected draft updatedAt, body revision, attachment
+  revision and ordered IDs, plus explicit canonical To/Cc/Bcc arrays.
+  Only the staged schema-53 selector and current sender health, send-enabled
+  identity, send-clock and active auth session qualify. A preexisting
+  reservation is ineligible. Preflight is read-only.
+- Freeze the existing authoritative composition: sender's exact current
+  signature appended to the actual plain-text body, the final subject and
+  canonical recipients, owned Reply-To, generated RFC Message-ID and
+  complete unique reply chain terminating in the parent. Verify full
+  attachment bytes/digest, metadata and version; source revision binds
+  selected row and ordered object observations. No user-supplied sender,
+  Message-ID, delivery state, raw provider credentials or arbitrary files.
+- The reviewed pure Resend adapter preparer (S4A) supplies a frozen closure
+  with exact provider (resend), key
+  `flaremail:confirmed:real-v1.<UUID>`, exact serialized request SHA-256.
+  This kernel only consumes its tuple; it **never** invokes a provider.
+  The same prepared closure travels in the live grant; future S4C must pass
+  that exact closure to the adapter only after positively observed handoff.
+  Synthetic tests use a pure preparer (no network).
+- Distinct digest domain `flaremail-confirmed-real-v2`: existing confirmed
+  send length-prefixed nullable UTF-8 frames for Owner, operation, typed
+  draft, identity pin, exact reviewed From/To/Cc/Bcc/Reply-To, subject, final
+  body, RFC fields and ordered file details; append
+  `payloadSha256` (actual provider serialization) and `objectPinsSha256`
+  (opaque SHA over selected body and ordered R2 observations/file coordinates).
+  Existing confirmed **fake** domain and vectors are unchanged. Bcc is
+  explicitly provided by the authorized caller, never echoed in preview
+  (only count). The raw confirmation request SHA, preview digest and full
+  payload/identity/source/object pin digests are immutable.
+- `confirmStagedRealSend` requires exact `confirm:true` and previewSha256
+  freshly regenerated; normal rate limiting is consumed only at explicit
+  confirm. The first unique durable reservation binds one draft ID and one
+  operation globally, exact immutable digests, Owner, and a per-invocation
+  random executor fence hash. A receipt never exposes the fence or a grant.
+
+## Durable state machine
+
+| Durable observation | Draft consumed? | Provider authority? | User-facing eventual behavior |
+|---|---:|---|---|
+| No reservation observed | No proof | None | Report no confirmed operation; an unknown response permits lookup only |
+| Reserved, `claimed_at=NULL` | No | None | Unknown/not consumed; original draft is frozen |
+| Claimed, `handoff_at=NULL` | Yes | None unless same original live acknowledged grant wins CAS | Unknown/submitting; query only |
+| Handoff observed | Yes | At most one live prepared closure from CAS winner | Unknown/submitting; **not** accepted/delivered |
+
+Reservation must be positively acknowledged by the original invocation
+before consumption is attempted. Even if an ensuing claim never executes,
+the permanent reservation prevents repurposing or re-claiming the same
+draft under another key. On an uncertain reservation acknowledgement, query
+only; no claim. A durable receipt returned from any lookup or duplicate
+request never recovers executor authority. The reserved but unconsumed draft,
+existing ready attachments and original active canonical body are immutable
+via schema-53 candidate triggers until the atomic claim succeeds. Future
+user-driven abandon/reconcile/copy/edit recovery must prove no execution,
+be separately reviewed and never silently delete, unlock or re-send.
+
+The successful claim atomically sets claimed_at, activates an exact staged
+body if needed, retains the old body as delayed cleanup, inserts the Sent
+copy with exact content/roles/RFC data, transfers the exact ordered ready
+attachments and labels, consumes the draft, creates a single attempt and
+delivery status `submitting`, and commits the durable unknown receipt.
+No provider receipt or accepted/delivered status is fabricated. A failed
+batch leaves the original draft and reservation, with any staged object
+remaining under normal delayed cleanup; no compensating deletion.
+
+Every write uses the explicit schema-53 storage/trigger/clock predicate and
+current D1 pins; the claim rechecks exact source/identity inside the D1
+transaction. The live grant is a private in-process WeakMap token created
+only from a positively observed fresh claim. It is destroyed before handoff
+CAS. R2 versions are rechecked before and after handoff CAS; the same query
+atomically checks the permanent claim/fence, current Sent/attempt/identity
+and file/body pins, then sets handoff_at once. An unconfirmed CAS, altered
+source, session/identity/policy or R2 version, or lost process never restores
+authority. The returned object from a successful handoff is the original
+frozen preparer result, not a reconstructed payload. No R2 lock is claimed.
+
+`lookupStagedRealSend` is an internal GET-equivalent only: required exact
+owner session, draft ID, original operation and request SHA. Public
+projection contains outcome unknown, reservedAt, nullable claimedAt,
+draftConsumed, nullable messageId, handoffObserved and retryAllowed:false,
+plus correlation fields; no recipient, body, key, fence or adapter closure.
+No route currently exports it. Existing legacy/fake paths cannot use the
+real schema or keys; ordinary retry already blocks the entire
+`flaremail:confirmed:` namespace. Tombstones and one-attempt guards are
+permanent even after Sent cleanup.
+
+## Release gating matrix (must be completed before active schema 53)
+
+| Surface | Candidate treatment | Later activation requirement |
+|---|---|---|
+| Normal migration registry (`migrations/`), schema.sql, FLAREMAIL_SCHEMA_VERSION | Unchanged 52 | Move exactly the reviewed candidate into registry, update snapshot and latest-schema tests together |
+| Core capability/readiness (`db/schema-version.ts`, `db/capabilities.ts`, inbound writer routing) | Unchanged old 42/43–52; normal runtime refuses staged 53 | Coordinated runtime, production inbound writer/PRE binding compatibility; never migrate shared PRE first |
+| Typed scope (`db/organization.ts`, `db/composition.ts`, `workspace/composition.ts`, `db/confirmed-send.ts`) | Explicit dormant 53-only internal selector; normal queries remain the same | Audit every role/scope, permit 53 deliberately in normal paths, isolate fake from real |
+| Draft create/file/text (`db/draft-create.ts`, `db/draft-files.ts`, `workspace/draft-text.ts`) | Existing gates unchanged | Confirm reservation freezes edits, uploads, copy, labels, removal; UI recovery explicit |
+| Filing/labels/collection/trash (`db/organization.ts`, `workspace/organization.ts`, `workspace/collection-detail.ts`, `workspace/trash-restore.ts`, `db/inline.ts`) | Existing 52-only/legacy ranges unchanged | Preserve unknown claims and block inappropriate removal/retry; recheck all current schema gates |
+| Legacy send/delivery/retry/webhooks | No new route/provider; existing confirmed-key rejection remains | End-to-end adapter handoff and authoritative provider evidence, unknown no replay, accepted distinct from delivered, late/reconciled receipts |
+| Scripts (`mail-identity-backfill-core.ts` and schema-dependent deploy/migration/readiness scripts) | No version bump or remote changes | Audit every version constant, SQL allowlist, capability source, operational script and automated build trigger |
+| Native iPhone/iPad | No new wire route, no TestFlight | Exact explicit user confirmation and current owner/draft scope; no legacy fallback; test unknown reservation/claim and manual verified recovery |
+
+Use `rg -n 'FLAREMAIL_SCHEMA_VERSION|schema_version.*52' src scripts` as
+the minimum inventory for the future active migration. The current scan had
+54 version-related occurrences across capability gates and tests before
+this tranche. Recheck fresh main at release. All activation and data
+migration require isolated synthetic PRE first, including fresh inbound
+writer compatible with actually deployed production routing, before
+explicit separate approval. This PR contains no deploy, real API, credential,
+or TestFlight change and does not change an exposed user/API workflow; no
+Wiki publication is warranted for a dormant implementation.

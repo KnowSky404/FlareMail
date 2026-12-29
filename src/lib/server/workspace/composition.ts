@@ -99,8 +99,9 @@ async function versions(env: CloudflareEnv,row: CompositionRow,files: File[]) {
   return result;
 }
 
-export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionTarget) {
-  const row = await compositionRow(env.DB,a,t);
+export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionTarget,stagedReal=false) {
+  if (stagedReal && t.entityKind!=='draft') conflict();
+  const row = await compositionRow(env.DB,a,t,stagedReal);
   if (!row) conflict();
   identities(row);
   const files: File[] = JSON.parse(row.files);
@@ -116,7 +117,7 @@ export async function loadComposition(env: CloudflareEnv,a: Actor,t: CollectionT
   };
   const recheck = async () => {
     await recheckObjects();
-    const current = await compositionRow(env.DB,a,t);
+    const current = await compositionRow(env.DB,a,t,stagedReal);
     if (!current || JSON.stringify(current) !== JSON.stringify(row)) conflict();
   };
   return { row,files,revision,recheck,recheckObjects,observed };

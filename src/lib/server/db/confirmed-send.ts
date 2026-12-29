@@ -5,7 +5,7 @@ import { markBodyObjectDeletePending } from './body';
 import { draftFileSource, type CompositionRow } from './composition';
 import { assertOneDraftChange, deleteDraft } from './drafts';
 import { insertMessage } from './messages';
-import { actor, auth, type Actor } from './organization';
+import { actor, stagedRealActor, auth, type Actor } from './organization';
 
 export type SendIntent = {
   operationId: string; requestSha256: string; previewSha256: string; claimedAt: string;
@@ -32,23 +32,25 @@ export function sendReceipt(db: D1Database,a: Actor,op: string) {
 
 // The clock includes Reply-To alias and domain changes, even disable/enable ABA.
 // Session, health and signature are compared again inside the claim and before handoff.
-const identity = `${actor}
+const identitySql = (stagedReal=false) => `${stagedReal?stagedRealActor:actor}
   SELECT json_array(actor.session,CAST(c.generation AS TEXT),m.id,m.email,m.domain_id,m.signature,
       coalesce(nullif(m.display_name,''),m.local_part),m.updated_at,d.updated_at,d.resend_checked_at) AS pin,
     m.signature FROM actor JOIN mail_addresses m ON m.owner_user_id=actor.owner
     JOIN mail_domains d ON d.owner_user_id=actor.owner AND m.domain_id=d.id
     JOIN workspace_send_clock c ON c.singleton=1
-    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (51,52))
+    WHERE EXISTS (SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version IN (${stagedReal?'53':'51,52'}))
       AND m.id=? AND d.id=? AND m.email COLLATE BINARY=? AND m.email COLLATE BINARY=m.local_part||'@'||d.domain_name
       AND coalesce(nullif(m.display_name,''),m.local_part) COLLATE BINARY=?
       AND m.deleted_at IS NULL AND m.lifecycle_status='active' AND m.send_enabled=1 AND d.enabled=1
       AND d.resend_status='verified' AND d.resend_sending_status='enabled'
       AND julianday('now')-julianday(d.resend_checked_at) BETWEEN 0 AND 1
       AND length(CAST(m.signature AS BLOB))<=16384`;
-const identityArgs = (a: Actor,r: CompositionRow) => [...auth(a),r.addressId,r.domainId,r.addressEmail,r.senderName];
+const identity=identitySql();
+export const stagedRealIdentitySql=identitySql(true);
+export const identityArgs = (a: Actor,r: CompositionRow) => [...auth(a),r.addressId,r.domainId,r.addressEmail,r.senderName];
 
-export function sendIdentity(db: D1Database,a: Actor,r: CompositionRow) {
-  return db.prepare(identity).bind(...identityArgs(a,r)).first<{ pin: string; signature: string }>();
+export function sendIdentity(db: D1Database,a: Actor,r: CompositionRow,stagedReal=false) {
+  return db.prepare(stagedReal?stagedRealIdentitySql:identity).bind(...identityArgs(a,r)).first<{ pin: string; signature: string }>();
 }
 
 function guard(a: Actor,r: CompositionRow,pin: string,op: string) {
