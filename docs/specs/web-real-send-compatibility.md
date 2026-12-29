@@ -339,3 +339,38 @@ schema and must not be guessed into the durable contract, even on a newer
 server. A new V2 proof cannot fall back during rollback, to legacy create,
 or to resend. No expansion of the current Web single-reply source criteria
 or Reply All, no hosted migration or real provider activity.
+
+## F3C.1 typed original-file copy core (source only)
+
+A positively observed, direct schema56 Forward creation returns a bounded
+same-window editor binding to the exact original source selection and new
+forward draft ID. A durable lookup/reopen does not recreate that binding.
+It is an editor UX restriction, not a substitute for server authorization:
+the existing server copy command independently enforces current owner,
+managed identity, exact source coordinates/revision, native file identity
+and bytes, current destination revision and CAS.
+
+The user-visible original-file summary contributes only its ID, name,
+type, size and optional digest to a read-only one-file verification. The
+server returns an exact copy revision, which is retained with the selection.
+No browser download or re-upload is used. Before preparing an explicit
+copy, the caller must supply its exact observed saved destination. The
+independently read current destination must still classify as forward and
+match the original managed identity and that saved snapshot, including
+canonical body, all recipients, revisions and ordered ready-file pins.
+A newer other-client edit does not become an implicit copy destination. The shared one-use typed plan and owner lock save a
+`forward-copy` proof before the single copy request. Its domain-separated
+commitment covers the prior canonical draft plus the selected file metadata;
+the exact add receipt and fresh typed readback must supply the new appended
+ID, matching byte digest and unchanged previous ordered pins/content. Once
+admitted, the original file ID cannot be copied again in that same editor
+binding (also while outcome is unknown).
+
+The original scoped attachment-operation GET is the only recovery; no
+copy replay, cleanup deletion or fallback. That existing receipt expires,
+so an aged unverified outcome remains visibly unresolved rather than being
+guessed. Reopened/historically recovered forwards retain current draft
+editing and new local attachments, but cannot infer lost original-source
+context from lineage or local proof. A fresh, explicitly created forward
+can choose original files. Rendered file-selection/copy controls are the
+next tranche; no live changes, real mail or hosted migration.

@@ -113,6 +113,8 @@ export function requestWebTypedDraft(path:string,init?:RequestInit){
     (path==='/api/workspace/composition/v2/draft-lineage'&&method==='POST')||
     (path==='/api/workspace/composition/v2/create/operation'&&method==='GET')||
     ((path===typedDraftRoot+'/preview'||path===typedDraftRoot+'/create/from-source')&&method==='POST')||
+    ((path===typedDraftRoot+'/attachments/copy/selection'||path===typedDraftRoot+'/attachments/copy')&&method==='POST')||
+    (method==='GET'&&/^\/api\/workspace\/composition\/v1\/attachments\?entityKind=draft&folder=drafts&id=(?!\.{1,2}$)(?![eE][mM][aA][iI][lL]:)[A-Za-z0-9:._-]{1,128}$/u.exec(path)?.[0]===path)||
     (path===typedDraftRoot+'/create/senders'&&method==='GET')||
     (path===typedDraftRoot+'/create'&&(method==='POST'||method==='GET'))||
     (path===typedDraftRoot&&method==='PATCH')||

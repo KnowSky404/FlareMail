@@ -1,8 +1,8 @@
 import { describe,expect,test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,type WebTypedDraftProof } from './web-typed-draft';
+import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,type WebTypedDraftProof } from './web-typed-draft';
 import { requestWebTypedDraft } from './web-real-send';
-import type { ComposeInput,MailMessage,WorkspaceSnapshot } from '$lib/domain/mail';
+import type { ComposeInput,MailAttachmentSummary,MailMessage,WorkspaceSnapshot } from '$lib/domain/mail';
 
 const mode={version:1,ownerUserId:'owner',schemaVersion:55,mode:'real-v2'} as const;
 const mode56={...mode,schemaVersion:56} as const;
@@ -14,6 +14,8 @@ const directory=[address(from),address(other)];
 const to=[{name:'User',email:'to@external.test'}],bcc=[{name:'Private',email:'bcc@external.test'}];
 const pin={id:'file1',filename:'note.txt',contentType:'text/plain',size:7,sha256:'b'.repeat(64)};
 const file={...pin,inline:false,contentId:null,disposition:'attachment' as const,state:'ready' as const};
+const pin2={id:'file2',filename:'photo.png',contentType:'image/png',size:9,sha256:'c'.repeat(64)};
+const file2={...pin2,inline:false,contentId:null,disposition:'attachment' as const,state:'ready' as const};
 const sourceSubject='Original 中文 e\u0301',forwardSubject='Fwd: '+sourceSubject,forwardBody='\n\n---------- Forwarded message ----------\nText 中文 e\u0301  ';
 const inboxSource={entityKind:'inbound',folder:'inbox',source:'inbound',id:'email:source',recipientAddressId:'a',subject:sourceSubject,fromEmail:'wrong@external.test'} as MailMessage;
 const sentSource={entityKind:'message',folder:'sent',source:'workspace',id:'sent-source',senderAddressId:'a',subject:sourceSubject,toEmail:'wrong@external.test'} as MailMessage;
@@ -28,7 +30,7 @@ function fixture(initial:ComposeInput=original){
   const storage=new Storage(),store=webTypedDraftStore(storage),calls:{path:string;method?:string;body?:Record<string,unknown>}[]=[];
   let current:ComposeInput=structuredClone(initial),receipt:Record<string,unknown>|null=null,lost=false,mutateAfter:(i:ComposeInput)=>ComposeInput=i=>i;
   let transform:(path:string,data:Record<string,unknown>)=>unknown=(_p,d)=>d;
-  let lineage='manual',availability='active';
+  let lineage='manual',availability='active',copyCount=0;
   const api=async(path:string,init?:RequestInit)=>{
     const body=init?.body?JSON.parse(String(init.body)):null;
     calls.push({path,method:init?.method,body:body??undefined});
@@ -44,6 +46,24 @@ function fixture(initial:ComposeInput=original){
     if(path===root+'/selection'&&body.target.entityKind!=='draft')return transform(path,{version:1,ownerUserId:'owner',target:body.target,revision:rev,subject:sourceSubject,archivedAt:null,from,attachments:[pin]});
     if(path===root+'/preview')return transform(path,{version:1,ownerUserId:'owner',target:body.target,revision:rev,mode:'forward',includeText:true,localOnly:true,draft:{from,to:[],cc:[],subject:forwardSubject,body:forwardBody,inReplyTo:null,references:null,attachments:[]}});
     if(path===root+'/selection')return transform(path,{version:1,ownerUserId:'owner',target:body.target,revision:rev,subject:current.subject,archivedAt:null,from:sender,options:[from,other],to:current.to,cc:current.cc,replyTo:current.replyTo,hasBcc:Array.isArray(current.bcc)&&current.bcc.length>0,body:current.body,updatedAt:current.expectedUpdatedAt,bodyRevision:current.bodyRevision??null,attachmentRevision:current.attachmentRevision??0,attachments:files.map(({id,filename,contentType,size,sha256})=>({id,filename,contentType,size,sha256}))});
+    if(path===root+'/attachments/copy/selection'){
+      const selected=body.attachmentId==='file2'?pin2:pin;
+      return transform(path,{version:1,ownerUserId:'owner',target:body.target,revision:body.revision,attachment:selected,copyRevision:'fc1.'+'e'.repeat(64)});
+    }
+    if(path===root+'/attachments/copy'&&init?.method==='POST'){
+      const p=store.list('owner').find(p=>p.operationId===body.operationId)!;
+      expect(p.kind).toBe('forward-copy');expect(p.requestSha256).toBe(sum(String(init.body)));expect(body.confirm).toBe(true);
+      expect(body.expectedUpdatedAt).toBe(current.expectedUpdatedAt);expect(body.bodyRevision).toBe(current.bodyRevision??null);
+      expect(body.attachmentRevision).toBe(current.attachmentRevision);expect(body.revision).toBe(rev);
+      expect(body.attachments).toEqual(files.map(({id,filename,contentType,size,sha256})=>({id,filename,contentType,size,sha256})));
+      expect(body.source.copyRevision).toBe('fc1.'+'e'.repeat(64));
+      copyCount++;const attachmentId='abcdefab-1234-4abc-8abc-123456789ab'+copyCount;
+      const updatedAt=new Date(Date.parse(current.expectedUpdatedAt!)+1000).toISOString();
+      const appended={...body.source.attachment,id:attachmentId,inline:false,contentId:null,disposition:'attachment',state:'ready'};
+      current={...current,attachments:[...files,appended],expectedUpdatedAt:updatedAt,attachmentRevision:(current.attachmentRevision??0)+1};
+      receipt={version:1,outcome:'committed',ownerUserId:'owner',entityKind:'draft',folder:'drafts',action:'add',attachmentId,id:draft,updatedAt,bodyRevision:current.bodyRevision??null,attachmentRevision:current.attachmentRevision,operationId:body.operationId,requestSha256:p.requestSha256,expiresAt:Number(body.operationId.slice(0,10))+86400};
+      current=mutateAfter(current);if(lost)throw Error('copy ACK lost');return transform(path,{operation:receipt});
+    }
     if(init?.method==='POST'&&(path===root+'/create'||path===root+'/create/from-source')||init?.method==='PATCH'&&path===root){
       const p=store.list('owner').find(p=>p.operationId===body.operationId);expect(p).toBeDefined();expect(p!.requestSha256).toBe(sum(String(init?.body)));
       if(path===root+'/create'){
@@ -62,7 +82,7 @@ function fixture(initial:ComposeInput=original){
       receipt={version:1,outcome:'committed',ownerUserId:'owner',entityKind:'draft',folder:'drafts',id:draft,updatedAt:next,bodyRevision:current.bodyRevision??null,attachmentRevision:current.attachmentRevision,operationId:body.operationId,requestSha256:p!.requestSha256,expiresAt:Number(body.operationId.slice(0,10))+86400,...(path===root+'/create'||path===root+'/create/from-source'?{action:'create'}:{})};
       current=mutateAfter(current);if(lost)throw Error('response lost');return transform(path,{operation:receipt});
     }
-    if(init?.method==='GET'&&(path===root+'/create'||path===root+'?entityKind=draft&folder=drafts&id='+draft)){
+    if(init?.method==='GET'&&(path===root+'/create'||path===root+'?entityKind=draft&folder=drafts&id='+draft||path===root+'/attachments?entityKind=draft&folder=drafts&id='+draft)){
       const h=new Headers(init.headers);expect(h.get('x-composition-operation-id')).toBe(receipt?.operationId as string);expect(h.get('x-composition-request-sha256')).toBe(receipt?.requestSha256 as string);
       return transform(path,{operation:receipt});
     }
@@ -70,9 +90,9 @@ function fixture(initial:ComposeInput=original){
   };
   const prepare=(input=original,m=mode as typeof mode|typeof mode56)=>prepareWebTypedDraft(m,input.draftId===undefined?'manual-new':'existing-draft',input,directory,api);
   const run=async(input:ComposeInput,m=mode as typeof mode|typeof mode56)=>{const p=await prepare(input,m);if(p.kind!=='planned')throw Error('not planned');return commitWebTypedDraft(m,p.plan,store,directory,api,()=>true,admit);};
-  return {storage,store,calls,api,prepare,run,lose:()=>{lost=true;},transform:(f:typeof transform)=>{transform=f;},mutate:(f:typeof mutateAfter)=>{mutateAfter=f;},lineage:(v:string)=>{lineage=v;},availability:(v:string)=>{availability=v;}};
+  return {storage,store,calls,api,prepare,run,lose:()=>{lost=true;},transform:(f:typeof transform)=>{transform=f;},mutate:(f:typeof mutateAfter)=>{mutateAfter=f;},replace:(f:typeof mutateAfter)=>{current=f(current);},lineage:(v:string)=>{lineage=v;},availability:(v:string)=>{availability=v;}};
 }
-const writes=(f:ReturnType<typeof fixture>)=>f.calls.filter(c=>c.method==='PATCH'||c.method==='POST'&&(c.path===root+'/create'||c.path===root+'/create/from-source'));
+const writes=(f:ReturnType<typeof fixture>)=>f.calls.filter(c=>c.method==='PATCH'||c.method==='POST'&&(c.path===root+'/create'||c.path===root+'/create/from-source'||c.path===root+'/attachments/copy'));
 const fresh:ComposeInput={senderAddressId:'a',subject:'',body:'  Draft text 中文  ',to,cc:[],bcc,replyTo:[]};
 
 describe('typed Web draft save without legacy fallback',()=>{
@@ -186,7 +206,7 @@ describe('typed Web draft save without legacy fallback',()=>{
   test('ordinary strict requester denies external, legacy, send, malformed paths and wrong methods before fetch',()=>{
     for(const [path,method] of [
       ['https://outside.invalid/api/workspace/composition/v1/create','POST'],['/api/send','POST'],['/api/workspace/drafts','POST'],
-      [root+'/create','DELETE'],[root+'/preview','GET'],[root+'/create/from-source','GET'],[root+'/create/from-source','PATCH'],[root+'/create/senders','POST'],[root+'/selection','GET'],[root+'?entityKind=draft&folder=drafts&id=../x','GET'],
+      [root+'/create','DELETE'],[root+'/preview','GET'],[root+'/create/from-source','GET'],[root+'/create/from-source','PATCH'],[root+'/attachments/copy','GET'],[root+'/attachments/copy/selection','GET'],[root+'/attachments?entityKind=draft&folder=drafts&id=../bad','GET'],[root+'/attachments/export','POST'],[root+'/create/senders','POST'],[root+'/selection','GET'],[root+'?entityKind=draft&folder=drafts&id=../x','GET'],
       [root+'?entityKind=draft&folder=drafts&id=email:abc','GET'],[root+'?entityKind=draft&folder=drafts&id=draft\n','GET'],
       ['/api/workspace/drafts/..?active=1','GET'],['/api/workspace/drafts/email:abc?active=1','GET'],['/api/workspace/drafts/d1?active=1\n','GET']
     ])expect(()=>requestWebTypedDraft(path,{method})).toThrow();
@@ -281,5 +301,101 @@ describe('typed Web text-only Forward with durable lineage',()=>{
     const inactive=await lookupWebTypedDraft(mode56,f.store.list('owner')[0],directory,f.api);
     expect(inactive.kind).toBe('committed-inactive');expect(writes(f)).toHaveLength(1);
     expect(f.store.list('owner')).toHaveLength(1);f.store.dismiss(inactive.proof);expect(f.store.list('owner')).toEqual([]);
+  });
+});
+
+
+describe('same-window typed original Forward file copy',()=>{
+  async function direct(f:ReturnType<typeof fixture>){
+    const selection=await selectWebForwardDraft(mode56,inboxSource,directory,f.api);
+    const preview=await previewWebForwardDraft(mode56,selection,f.api);
+    const result=await commitWebTypedDraft(mode56,prepareWebForwardCreate(mode56,preview),f.store,directory,f.api,()=>true,admit);
+    if(result.kind!=='saved'||!result.forwardBinding)throw Error('direct forward binding missing');
+    f.store.dismiss(result.proof);return result.forwardBinding;
+  }
+  async function choose(f:ReturnType<typeof fixture>,binding:Awaited<ReturnType<typeof direct>>,visible:MailAttachmentSummary=file){
+    return selectWebForwardFile(mode56,binding,visible,f.api);
+  }
+  const observe=(f:ReturnType<typeof fixture>)=>readWebTypedDraft(mode56,draft,directory,f.api);
+  async function planCopy(f:ReturnType<typeof fixture>,selected:Awaited<ReturnType<typeof choose>>){
+    return prepareWebForwardCopy(mode56,selected,await observe(f),directory,f.api);
+  }
+  test('explicit current source metadata and destination, one copy POST, server-generated new ID and ordered pins',async()=>{
+    const f=fixture(fresh),binding=await direct(f),selected=await choose(f,binding,{...file,downloadUrl:'https://outside.invalid/never-read'}),plan=await planCopy(f,selected);
+    expect(writes(f)).toHaveLength(1);expect(plan.kind).toBe('forward-copy');expect(f.store.list('owner')).toEqual([]);
+    const r=await commitWebTypedDraft(mode56,plan,f.store,directory,f.api,()=>true,admit);
+    expect(r.kind).toBe('saved');if(r.kind!=='saved')throw Error();expect(r.draft.lineage).toBe('forward');expect(r.draft.attachmentRevision).toBe(1);
+    expect(r.draft.content.attachments[0].id).not.toBe(file.id);expect(r.draft.content.attachments[0]).toMatchObject({filename:file.filename,sha256:file.sha256,size:file.size});
+    expect(r.draft.content.body).toBe(forwardBody);expect(r.draft.content.to).toEqual([]);expect(r.proof.kind).toBe('forward-copy');
+    expect(JSON.stringify(r.proof)).not.toMatch(/note\.txt|file1|中文|Original|outside\.invalid|email:source/);
+    const command=writes(f).at(-1)!.body!;expect(command.source).toMatchObject({target:{id:inboxSource.id,addressId:'a',domainId:'d'},attachment:pin});
+    expect(JSON.stringify(command)).not.toContain('outside.invalid');
+    f.store.dismiss(r.proof);await expect(choose(f,binding)).rejects.toThrow();
+    const second=await choose(f,binding,file2),next=await planCopy(f,second);
+    const r2=await commitWebTypedDraft(mode56,next,f.store,directory,f.api,()=>true,admit);
+    expect(r2.kind).toBe('saved');if(r2.kind==='saved'){expect(r2.draft.attachmentRevision).toBe(2);expect(r2.draft.content.attachments.map(x=>x.filename)).toEqual([file.filename,file2.filename]);expect(r2.draft.content.attachments[0].id).toBe(r.draft.content.attachments[0].id);}
+    expect(writes(f)).toHaveLength(3);
+  });
+  test('forged or current-incompatible bindings, invalid visible files/selection, nonforward dest and duplicate plans do not write',async()=>{
+    const f=fixture(fresh),b=await direct(f),n=writes(f).length;
+    await expect(choose(f,{...b})).rejects.toThrow();
+    await expect(selectWebForwardFile(mode,b,file,f.api)).rejects.toThrow();
+    for(const bad of [{...file,id:undefined},{...file,inline:true},{...file,contentId:'cid'},{...file,state:'failed'},{...file,filename:'wrong.txt'},{...file,sha256:'d'.repeat(64)},{...file,size:1}] as MailAttachmentSummary[])
+      await expect(choose(f,b,bad)).rejects.toThrow();
+    for(const change of [{ownerUserId:'foreign'},{copyRevision:'fc1.bad'},{revision:'d'.repeat(64)},{target:{...b.source.target,addressId:'b'}},{attachment:{...pin,filename:'wrong.txt'}}]){
+      f.transform((p,d)=>p.endsWith('/copy/selection')?{...d,...change}:d);await expect(choose(f,b)).rejects.toThrow();
+    }
+    f.transform((_p,d)=>d);
+    const selected=await choose(f,b);await expect(planCopy(f,{...selected})).rejects.toThrow();
+    f.lineage('manual');await expect(planCopy(f,selected)).rejects.toThrow();f.lineage('forward');
+    const p1=await planCopy(f,await choose(f,b)),p2=await planCopy(f,await choose(f,b));
+    expect(writes(f)).toHaveLength(n);
+    const saved=await commitWebTypedDraft(mode56,p1,f.store,directory,f.api,()=>true,admit);expect(saved.kind).toBe('saved');f.store.dismiss(saved.proof);
+    await expect(commitWebTypedDraft(mode56,p2,f.store,directory,f.api,()=>true,admit)).rejects.toThrow();
+    expect(writes(f)).toHaveLength(n+1);
+  });
+  test('other-client changes after exact observed destination prevent preparation instead of adopting a newer saved draft',async()=>{
+    for(const changed of [
+      (d:ComposeInput)=>({...d,body:'Other client changed body',expectedUpdatedAt:'2026-12-29T11:02:00.000Z'}),
+      (d:ComposeInput)=>({...d,to:[{name:'Other',email:'other@external.test'}],expectedUpdatedAt:'2026-12-29T11:02:00.000Z'}),
+      (d:ComposeInput)=>({...d,attachments:[file2],attachmentRevision:1,expectedUpdatedAt:'2026-12-29T11:02:00.000Z'})
+    ]){
+      const f=fixture(fresh),b=await direct(f),expected=await observe(f),selected=await choose(f,b);
+      f.replace(changed);
+      await expect(prepareWebForwardCopy(mode56,selected,expected,directory,f.api)).rejects.toThrow();
+      expect(writes(f)).toHaveLength(1);expect(f.store.list('owner')).toEqual([]);
+    }
+    const f=fixture(fresh),b=await direct(f),expected=await observe(f),selected=await choose(f,b);
+    await expect(prepareWebForwardCopy(mode56,selected,{...expected,revision:'d'.repeat(64)},directory,f.api)).rejects.toThrow();
+    expect(writes(f)).toHaveLength(1);
+  });
+  test('unknown copy result keeps exact proof, current ordered pins and content required on receipt GET, no second write or binding on lookup',async()=>{
+    const f=fixture(fresh),b=await direct(f),plan=await planCopy(f,await choose(f,b));f.lose();
+    const r=await commitWebTypedDraft(mode56,plan,f.store,directory,f.api,()=>true,admit);expect(r.kind).toBe('lookup-only');
+    const p=f.store.list('owner')[0],n=f.calls.length;expect(p.kind).toBe('forward-copy');
+    expect((await lookupWebTypedDraft(mode,p,directory,f.api)).kind).toBe('lookup-only');expect(f.calls).toHaveLength(n);
+    await expect(choose(f,b)).rejects.toThrow();
+    f.transform((path,d)=>path.startsWith(root+'/attachments?')?{operation:{...d.operation as object,attachmentId:'abcdefab-1234-4abc-8abc-123456789ab9'}}:d);
+    expect((await lookupWebTypedDraft(mode56,p,directory,f.api)).kind).toBe('lookup-only');
+    f.transform((path,d)=>path===root+'/selection'?{...d,body:'Tampered'}:d);
+    expect((await lookupWebTypedDraft(mode56,p,directory,f.api)).kind).toBe('lookup-only');
+    f.transform((_path,d)=>d);const recovered=await lookupWebTypedDraft(mode56,p,directory,f.api);
+    expect(recovered.kind).toBe('saved');if(recovered.kind==='saved')expect(recovered.forwardBinding).toBeUndefined();
+    expect(writes(f)).toHaveLength(2);f.store.dismiss(recovered.proof);await expect(choose(f,b)).rejects.toThrow();
+    const lost=fixture(fresh);lost.lose();const preview=await previewWebForwardDraft(mode56,await selectWebForwardDraft(mode56,inboxSource,directory,lost.api),lost.api);
+    const initial=await commitWebTypedDraft(mode56,prepareWebForwardCreate(mode56,preview),lost.store,directory,lost.api,()=>true,admit);
+    const reopened=await lookupWebTypedDraft(mode56,initial.proof,directory,lost.api);
+    expect(reopened.kind).toBe('saved');if(reopened.kind==='saved')expect(reopened.forwardBinding).toBeUndefined();
+  });
+  test('missing/expired receipt stays lookup-only; schema55 proof and duplicate same binding never write',async()=>{
+    const f=fixture(fresh),b=await direct(f);
+    const selected=await choose(f,b);const canceled=await planCopy(f,selected);cancelWebTypedDraft(canceled);
+    const plan=await planCopy(f,await choose(f,b));f.lose();
+    await commitWebTypedDraft(mode56,plan,f.store,directory,f.api,()=>true,admit);
+    const p=f.store.list('owner')[0],key=[...f.storage.data.keys()][0];
+    f.storage.data.set(key,JSON.stringify({...p,issuedSchema:55}));expect(()=>f.store.list('owner')).toThrow();f.storage.data.set(key,JSON.stringify(p));
+    f.transform((path,d)=>{if(path.startsWith(root+'/attachments?'))throw Error('expired');return d;});
+    expect((await lookupWebTypedDraft(mode56,f.store.list('owner')[0],directory,f.api)).kind).toBe('lookup-only');expect(f.store.list('owner')).toHaveLength(1);
+    expect(writes(f)).toHaveLength(2);await expect(choose(f,b)).rejects.toThrow();
   });
 });
