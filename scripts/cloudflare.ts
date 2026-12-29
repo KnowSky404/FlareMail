@@ -36,6 +36,13 @@ if (command === 'typegen') {
   const remote = args.includes('--remote');
   const inboundRouting = args.includes('--inbound-routing');
   if (remote && inboundRouting) throw new Error('PRE_INBOUND_RELEASE_GUARDS_REQUIRED');
+  // A target's own configuration does not prove that every deployed writer,
+  // including production writers of a shared PRE database, is compatible.
+  // Until a separately reviewed remote apply path exists, keep this general
+  // command read-only; neither an environment flag nor a target can unlock it.
+  if (remote && !args.includes('--dry-run')) {
+    throw new Error('REMOTE_MIGRATION_APPLY_BLOCKED: use --dry-run to inspect the plan. A separate authorized migration procedure must verify the exact account/database, source, all active readers/writers and recovery point.');
+  }
   const target = readCloudflareTarget(process.env.FLAREMAIL_CF_CONFIG ?? (remote ? 'cloudflare.deploy.json' : 'cloudflare.local.json'), remote);
   const databaseId = inboundRouting ? target.inboundRouting?.databaseId : target.databaseId;
   if (!databaseId) throw new Error('INBOUND_ROUTING_CONFIGURATION_INVALID');

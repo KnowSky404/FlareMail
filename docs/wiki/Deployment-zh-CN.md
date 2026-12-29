@@ -43,7 +43,7 @@ bun run audit:dependencies
 
 正式 PRE 和生产构建均关闭 Worker source map。上传前核对轻量产物只包含编译后的 Worker 模块、运行所需的静态资产和部署元数据，排除未编译仓库源码、源码归档及独立或内联的 source map。按各环境现有授权和预检流程发布。
 
-1. 以 `migrations/` 的追加顺序为准。评估当前 Worker、新 Worker 和目标 schema 的兼容性，核对 D1 UUID、待应用迁移及恢复点。获准后才运行 `bun run db:migrate:remote`。迁移命令可加 `-- --dry-run` 预检。
+1. 以 `migrations/` 的追加顺序为准。评估当前 Worker、新 Worker 和目标 schema 的兼容性，核对 D1 UUID、待应用迁移及恢复点。使用 `bun run db:migrate:remote -- --dry-run` 只读预检。通用远程迁移命令已在调用 cf 之前禁止实际应用（包括全新远程库），没有覆盖开关。实际迁移须另行审查并明确授权，记录账户、D1 UUID、准确的源码 SHA、起止 schema、全部待应用迁移、所有实际部署的读写方（含写入共享 PRE 的生产收信入口）、不兼容旧实例的排空和已核验恢复点。不得绕过防护，本地迁移不受影响。
 2. 首次部署时按 [英文部署手册](Deployment) 和 [生产发布清单](Production-Checklist) 初始化 Owner，核对登录、绑定与域名。使用 Resend 验证发信域名，为接收地址配置指向正确 Worker 的 Email Routing。
 3. PRE 候选通过适用的本地检查和必要审查后，经授权运行 `bun run deploy:pre -- --preview-name mail`。记录提交、源码树、部署 ID、URL 和验收结果。PRE 默认只读验收，远端写入和真实供应商请求需各自授权。 正式入口为 `https://mail.preview.ziteng.li/`。
 4. 生产从干净、已核对的 `origin/main` 提交构建。先获取标签，浅克隆须补齐历史。发布新稳定版本时，在核验的合入提交上创建 `v主版本.次版本.补丁版本` 标签。核对本地和 PRE 证据，推送获准的标签并等待该提交的 `Release CI gate` 通过。沿用产品版本时按同一生产清单核对适用的本地和 PRE 证据。
