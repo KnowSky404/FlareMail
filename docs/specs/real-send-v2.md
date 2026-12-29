@@ -100,7 +100,14 @@ remaining under normal delayed cleanup; no compensating deletion.
 
 Every write uses the explicit schema-53 storage/trigger/clock predicate and
 current D1 pins; the claim rechecks exact source/identity inside the D1
-transaction. The live grant is a private in-process WeakMap token created
+transaction. Every prepared statement (including those in a batch) remains within
+[Cloudflare D1’s documented 100-bind limit](https://developers.cloudflare.com/d1/platform/limits/).
+The maximum-attachment + staged-body synthetic lifecycle observes 92 binds at
+most and guards the 95-bind budget. The claim evaluates the exact immutable
+intent on the outer UPDATE without rebinding the same values inside its guard.
+Conflict-row exclusions use NULL-safe SQLite comparisons so nullable legacy
+text primary keys cannot bypass reservation/attempt replacement protection.
+The live grant is a private in-process WeakMap token created
 only from a positively observed fresh claim. It is destroyed before handoff
 CAS. R2 versions are rechecked before and after handoff CAS; the same query
 atomically checks the permanent claim/fence, current Sent/attempt/identity

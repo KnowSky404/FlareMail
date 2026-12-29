@@ -50,23 +50,29 @@ export function realReceipt(db:D1Database,a:Actor,operationId:string) {
     .bind(...auth(a),operationId).first<RealReceipt>();
 }
 
-function guard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,reserved=false) {
+function guard(a:Actor,r:CompositionRow,pin:string,intent:RealIntent,phase:'reserve'|'stage'|'claim'='reserve') {
   const source=stagedRealSource(a,r);
   const ledger=intentPins(a,r,intent);
-  const intentGuard=reserved?
+  // A claim's outer UPDATE already pins the identical immutable intent and
+  // null claimed/handoff state. Do not bind the same 11 values twice.
+  const intentGuard=phase==='stage'?
     `EXISTS(SELECT 1 FROM workspace_real_send_intents WHERE ${ledger.sql} AND claimed_at IS NULL AND handoff_at IS NULL)`:
-    'NOT EXISTS(SELECT 1 FROM workspace_real_send_intents WHERE operation_id=? OR draft_id=?)';
+    phase==='reserve'?'NOT EXISTS(SELECT 1 FROM workspace_real_send_intents WHERE operation_id=? OR draft_id=?)':'1=1';
+  // Correlate all absence/ownership predicates to just two bound coordinates.
+  // D1 limits every statement (including individual batch statements) to 100
+  // bound parameters; no exact source/identity/intent check is discarded.
   return {sql:`${realStorage} AND ${source.sql} AND EXISTS (SELECT 1 FROM (${stagedRealIdentitySql}) WHERE pin COLLATE BINARY=?)
     AND ${intentGuard}
-    AND NOT EXISTS(SELECT 1 FROM workspace_confirmed_sends WHERE draft_id=?)
-    AND NOT EXISTS(SELECT 1 FROM workspace_messages WHERE id=?)
-    AND NOT EXISTS(SELECT 1 FROM workspace_delivery_statuses WHERE message_id=?)
-    AND NOT EXISTS(SELECT 1 FROM workspace_delivery_attempts WHERE message_id=?)
-    AND NOT EXISTS(SELECT 1 FROM workspace_attachments WHERE relation_type='draft' AND message_id=? AND user_id<>?)
-    AND NOT EXISTS(SELECT 1 FROM workspace_attachments WHERE relation_type='message' AND message_id=?)
-    AND NOT EXISTS(SELECT 1 FROM workspace_draft_file_operations WHERE owner_user_id=? AND draft_id=? AND updated_at IS NULL
-      AND expires_at>CAST(strftime('%s','now') AS INTEGER))`,
-    args:[...source.args,...identityArgs(a,r),pin,...(reserved?ledger.args:[intent.operationId,r.id]),r.id,r.id,r.id,r.id,r.id,a.userId,r.id,a.userId,r.id]};
+    AND EXISTS(SELECT 1 FROM (SELECT ? AS draftId,? AS owner) p
+      WHERE NOT EXISTS(SELECT 1 FROM workspace_confirmed_sends WHERE draft_id=p.draftId)
+      AND NOT EXISTS(SELECT 1 FROM workspace_messages WHERE id=p.draftId)
+      AND NOT EXISTS(SELECT 1 FROM workspace_delivery_statuses WHERE message_id=p.draftId)
+      AND NOT EXISTS(SELECT 1 FROM workspace_delivery_attempts WHERE message_id=p.draftId)
+      AND NOT EXISTS(SELECT 1 FROM workspace_attachments WHERE relation_type='draft' AND message_id=p.draftId AND user_id<>p.owner)
+      AND NOT EXISTS(SELECT 1 FROM workspace_attachments WHERE relation_type='message' AND message_id=p.draftId)
+      AND NOT EXISTS(SELECT 1 FROM workspace_draft_file_operations WHERE owner_user_id=p.owner AND draft_id=p.draftId AND updated_at IS NULL
+        AND expires_at>CAST(strftime('%s','now') AS INTEGER)))`,
+    args:[...source.args,...identityArgs(a,r),pin,...(phase==='stage'?ledger.args:phase==='reserve'?[intent.operationId,r.id]:[]),r.id,a.userId]};
 }
 
 // Reserve a permanent immutable intent BEFORE attempting any consumption.
@@ -82,7 +88,7 @@ export function reserveRealIntent(db:D1Database,a:Actor,r:CompositionRow,pin:str
 }
 
 export function reserveRealSentBody(db:D1Database,a:Actor,r:CompositionRow,pin:string,intent:RealIntent,stage:Staging) {
-  const {object:o,cleanup}=stage,g=guard(a,r,pin,intent,true);
+  const {object:o,cleanup}=stage,g=guard(a,r,pin,intent,'stage');
   return db.prepare(`INSERT INTO mail_body_objects(id,owner_user_id,entity_type,entity_id,r2_key,size_bytes,sha256,
     text_bytes,html_bytes,state,created_at,updated_at,delete_after)
     SELECT ?,?,'draft',?,?,?,?,?,0,'delete_pending',?,?,? WHERE ${g.sql}`)
@@ -94,7 +100,7 @@ export function reserveRealSentBody(db:D1Database,a:Actor,r:CompositionRow,pin:s
 // Nothing here contacts a provider or reports acceptance.
 export async function claimRealSend(db:D1Database,a:Actor,r:CompositionRow,pin:string,intent:RealIntent,
   sent:Sent,stage:Staging|null,ids:string[],attempt:D1PreparedStatement[]) {
-  const g=guard(a,r,pin,intent,true),ledger=intentPins(a,r,intent);
+  const g=guard(a,r,pin,intent,'claim'),ledger=intentPins(a,r,intent);
   const statements=[
     db.prepare(`UPDATE workspace_real_send_intents SET claimed_at=? WHERE ${ledger.sql}
       AND claimed_at IS NULL AND handoff_at IS NULL AND ${g.sql}`)

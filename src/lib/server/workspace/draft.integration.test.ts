@@ -33,8 +33,8 @@ import type { WorkspaceContext } from './shared';
 
 class Statement {
   private values: SQLQueryBindings[] = [];
-  constructor(private readonly db: Database, private readonly sql: string) {}
-  bind(...values: unknown[]) { this.values = values as SQLQueryBindings[]; return this as unknown as D1PreparedStatement; }
+  constructor(private readonly db: Database, private readonly sql: string,private readonly count?: (n:number)=>void) {}
+  bind(...values: unknown[]) { this.count?.(values.length);this.values = values as SQLQueryBindings[]; return this as unknown as D1PreparedStatement; }
   async first<T>() { return (this.db.query(this.sql).get(...this.values) as T | null) ?? null; }
   async all<T>() { return { success: true, results: this.db.query(this.sql).all(...this.values) as T[] }; }
   async run() { return this.runSync(); }
@@ -43,7 +43,17 @@ class Statement {
 
 class D1 {
   constructor(readonly database: Database) {}
-  prepare(sql: string) { return new Statement(this.database, sql) as unknown as D1PreparedStatement; }
+  // Enable D1's documented per-statement binding limit in staged fixtures.
+  enforceD1Bindings=false;
+  bindings:Array<{sql:string;count:number}>=[];
+  prepare(sql: string) {
+    const record={sql,count:0};
+    if(this.enforceD1Bindings)this.bindings.push(record);
+    return new Statement(this.database,sql,n=>{
+      record.count=n;
+      if(this.enforceD1Bindings&&n>100)throw Error('D1 per-statement bound parameter limit exceeded: '+n);
+    }) as unknown as D1PreparedStatement;
+  }
   beforeBatch?: () => void;
   afterCommit?: () => void;
   async batch(statements: D1PreparedStatement[]) {
@@ -1796,7 +1806,7 @@ describe('draft composition v1', () => {
 
   // This is deliberately outside the normal migration tree. The only
   // consumers of the staged kernel in this tranche are synthetic fixtures.
-  async function realSetup(withFile=true,withBody=false,storedBody=false) {
+  async function realSetup(withFile=true,withBody=false,storedBody=false,fileCount=withFile?1:0) {
     const state=fileSetup(),{database,DB,session}=state;
     const env=state.env as CloudflareEnv;
     database.exec(`UPDATE workspace_schema_metadata SET schema_version=52;
@@ -1806,7 +1816,7 @@ describe('draft composition v1', () => {
       UPDATE mail_addresses SET signature='-- Ada' WHERE id='ada';
       UPDATE workspace_drafts SET cc_json='[{"name":"","email":"copy@example.test"}]',
         in_reply_to='<parent@example.test>',"references"='<root@example.test> <parent@example.test>'`);
-    if(withFile)await state.submit(await state.command());
+    for(let i=0;i<fileCount;i++)await state.submit(await state.command());
     if(withBody)database.query('UPDATE workspace_drafts SET body=?').run('x'.repeat(280000));
     let sourceBody:Awaited<ReturnType<typeof prepareBodyObject>>=null;
     if(storedBody){
@@ -1822,6 +1832,7 @@ describe('draft composition v1', () => {
     const oldDraft=database.query('SELECT * FROM workspace_drafts').get();
     database.exec(readFileSync(new URL('../../../../docs/specs/schema-candidates/0053_real_send_intents.sql',import.meta.url),'utf8'));
     expect(database.query('SELECT * FROM workspace_drafts').get()).toEqual(oldDraft);
+    DB.enforceD1Bindings=true;
     const actor={...session,...a},current=await loadComposition(env,actor,target,true);
     const operationId='real-v1.'+crypto.randomUUID();
     const pins={ownerUserId:a.userId,target,operationId,revision:current.revision,expectedUpdatedAt:current.row.updatedAt,
@@ -1930,6 +1941,14 @@ describe('draft composition v1', () => {
     expect(()=>f.database.query("UPDATE OR REPLACE mail_body_objects SET r2_key=? WHERE id='other-body'").run(body.r2_key)).toThrow('real send draft reserved');
     f.database.exec("INSERT INTO workspace_drafts(id,user_id,idempotency_key) VALUES('other-draft','user-1','other')");
     expect(()=>f.database.query("UPDATE OR REPLACE workspace_drafts SET idempotency_key=? WHERE id='other-draft'").run(draft.idempotency_key)).toThrow('real send draft reserved');
+    // SQLite TEXT PRIMARY KEY in a rowid table permits NULL. SQL != OLD.id
+    // would silently skip the frozen conflict due to three-valued logic.
+    // The existing draft-generation trigger rejects a NULL draft primary key.
+    expect(()=>f.database.exec("INSERT INTO workspace_drafts(id,user_id,idempotency_key) VALUES(NULL,'user-1','nullable-draft')")).toThrow('NOT NULL constraint failed');
+    replaceFixtureRow(f.database,'workspace_attachments',file,{id:null,relation_type:'message',message_id:'nullable-source',r2_key:'nullable-key'});
+    expect(()=>f.database.query("UPDATE OR REPLACE workspace_attachments SET id=? WHERE id IS NULL").run(file.id)).toThrow('real send draft reserved');
+    replaceFixtureRow(f.database,'mail_body_objects',body,{id:null,entity_type:'workspace_message',entity_id:'nullable-source',r2_key:'nullable-body-key'});
+    expect(()=>f.database.query("UPDATE OR REPLACE mail_body_objects SET r2_key=? WHERE id IS NULL").run(body.r2_key)).toThrow('real send draft reserved');
     expect(f.database.query('SELECT * FROM workspace_attachments WHERE id=?').get(file.id)).toEqual(file);
     expect(f.database.query('SELECT * FROM mail_body_objects WHERE id=?').get(body.id)).toEqual(body);
     expect(f.database.query("SELECT * FROM workspace_drafts WHERE id='same'").get()).toEqual(draft);
@@ -1957,6 +1976,10 @@ describe('draft composition v1', () => {
     replaceFixtureRow(f.database,'workspace_delivery_attempts',attempt,{id:'foreign-attempt',message_id:'foreign',idempotency_key:'foreign-key',provider:'fake'});
     expect(()=>f.database.query("UPDATE OR REPLACE workspace_delivery_attempts SET id=? WHERE id='foreign-attempt'").run(attempt.id)).toThrow('lookup-only');
     expect(()=>f.database.exec("UPDATE OR REPLACE workspace_delivery_attempts SET message_id='same' WHERE id='foreign-attempt'")).toThrow('lookup-only');
+    replaceFixtureRow(f.database,'workspace_delivery_statuses',status,{message_id:null,idempotency_key:'nullable-status-key',provider:'fake'});
+    expect(()=>f.database.query("UPDATE OR REPLACE workspace_delivery_statuses SET idempotency_key=? WHERE message_id IS NULL").run(status.idempotency_key)).toThrow('lookup-only');
+    replaceFixtureRow(f.database,'workspace_delivery_attempts',attempt,{id:null,message_id:'nullable-source',idempotency_key:'nullable-key',provider:'fake'});
+    expect(()=>f.database.query("UPDATE OR REPLACE workspace_delivery_attempts SET id=? WHERE id IS NULL").run(attempt.id)).toThrow('lookup-only');
     expect(f.database.query("SELECT * FROM workspace_delivery_statuses WHERE message_id='same'").get()).toEqual(status);
     expect(f.database.query("SELECT * FROM workspace_delivery_attempts WHERE message_id='same'").get()).toEqual(attempt);
     // Correct initial claim remains handoff-eligible and still unknown.
@@ -2061,6 +2084,26 @@ describe('draft composition v1', () => {
       expect((await g.receipt()).handoffObserved).toBe(after);
       expect((await g.receipt()).outcome).toBe('unknown');
       expect(g.calls().providerCalls).toBe(0);
+    }
+  });
+
+  test('staged real send maximal ordered attachments and staged body keep EVERY D1 statement within 100 bound parameters',async()=>{
+    const f=await realSetup(true,true,false,10);
+    expect(f.pins.attachmentIds).toHaveLength(10);
+    const claimed=await f.confirm();
+    expect(claimed.receipt.draftConsumed).toBe(true);
+    expect(await takeStagedRealHandoff(claimed.grant!)).toBeTruthy();
+    expect((await f.receipt()).handoffObserved).toBe(true);
+    expect(f.database.query("SELECT count(*) n FROM workspace_attachments WHERE relation_type='message'").get()).toEqual({n:10});
+    const counts=f.DB.bindings;
+    const max=Math.max(...counts.map(x=>x.count));
+    // Cloudflare D1 imposes 100 binds per individual statement, even in
+    // a batch. Assert both the hard limit and the reserved margin.
+    expect(counts.length).toBeGreaterThan(20);
+    expect(max).toBeLessThanOrEqual(95);
+    for(const sql of ['INSERT INTO workspace_real_send_intents','INSERT INTO mail_body_objects','UPDATE workspace_real_send_intents SET claimed_at=',
+      'UPDATE workspace_real_send_intents SET handoff_at=','SELECT 1 FROM workspace_real_send_intents WHERE']){
+      expect(counts.some(x=>x.sql.startsWith(sql)&&x.count>0&&x.count<=95)).toBe(true);
     }
   });
 

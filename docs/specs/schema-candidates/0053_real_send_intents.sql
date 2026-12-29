@@ -43,7 +43,7 @@ CREATE TRIGGER real_send_no_replace BEFORE INSERT ON workspace_real_send_intents
 CREATE TRIGGER real_send_reserved_draft_update BEFORE UPDATE ON workspace_drafts
   WHEN EXISTS(SELECT 1 FROM workspace_real_send_intents WHERE draft_id=OLD.id AND claimed_at IS NULL)
     OR EXISTS(SELECT 1 FROM workspace_drafts d JOIN workspace_real_send_intents r ON r.draft_id=d.id
-      WHERE r.claimed_at IS NULL AND d.id<>OLD.id AND d.idempotency_key=NEW.idempotency_key)
+      WHERE r.claimed_at IS NULL AND d.id IS NOT OLD.id AND d.idempotency_key=NEW.idempotency_key)
   BEGIN SELECT RAISE(ABORT,'real send draft reserved'); END;
 CREATE TRIGGER real_send_reserved_draft_delete BEFORE DELETE ON workspace_drafts
   WHEN EXISTS(SELECT 1 FROM workspace_real_send_intents WHERE draft_id=OLD.id AND claimed_at IS NULL)
@@ -58,7 +58,7 @@ CREATE TRIGGER real_send_reserved_file_update BEFORE UPDATE ON workspace_attachm
   WHEN (OLD.relation_type='draft' AND EXISTS(SELECT 1 FROM workspace_real_send_intents WHERE draft_id=OLD.message_id AND claimed_at IS NULL))
     OR (NEW.relation_type='draft' AND EXISTS(SELECT 1 FROM workspace_real_send_intents WHERE draft_id=NEW.message_id AND claimed_at IS NULL))
     OR EXISTS(SELECT 1 FROM workspace_attachments f JOIN workspace_real_send_intents r ON r.draft_id=f.message_id
-      WHERE f.relation_type='draft' AND r.claimed_at IS NULL AND f.id<>OLD.id
+      WHERE f.relation_type='draft' AND r.claimed_at IS NULL AND f.id IS NOT OLD.id
       AND (f.id=NEW.id OR (f.message_id=NEW.message_id AND f.r2_key=NEW.r2_key)))
   BEGIN SELECT RAISE(ABORT,'real send draft reserved'); END;
 CREATE TRIGGER real_send_reserved_file_delete BEFORE DELETE ON workspace_attachments
@@ -76,7 +76,7 @@ CREATE TRIGGER real_send_reserved_body_update BEFORE UPDATE ON mail_body_objects
     OR (NEW.entity_type='draft' AND NEW.state='active' AND EXISTS(
       SELECT 1 FROM workspace_real_send_intents WHERE draft_id=NEW.entity_id AND claimed_at IS NULL))
     OR EXISTS(SELECT 1 FROM mail_body_objects b JOIN workspace_real_send_intents r ON r.draft_id=b.entity_id
-      WHERE b.entity_type='draft' AND b.state='active' AND r.claimed_at IS NULL AND b.id<>OLD.id
+      WHERE b.entity_type='draft' AND b.state='active' AND r.claimed_at IS NULL AND b.id IS NOT OLD.id
       AND (b.id=NEW.id OR b.r2_key=NEW.r2_key))
   BEGIN SELECT RAISE(ABORT,'real send draft reserved'); END;
 CREATE TRIGGER real_send_reserved_body_delete BEFORE DELETE ON mail_body_objects
@@ -114,7 +114,7 @@ CREATE TRIGGER real_send_single_status BEFORE UPDATE ON workspace_delivery_statu
   WHEN EXISTS(SELECT 1 FROM workspace_real_send_intents r WHERE r.draft_id IN (OLD.message_id,NEW.message_id)
     OR NEW.idempotency_key='flaremail:confirmed:'||r.operation_id)
     OR EXISTS(SELECT 1 FROM workspace_delivery_statuses s JOIN workspace_real_send_intents r ON r.draft_id=s.message_id
-      WHERE s.message_id<>OLD.message_id AND (s.message_id=NEW.message_id OR s.idempotency_key=NEW.idempotency_key
+      WHERE s.message_id IS NOT OLD.message_id AND (s.message_id=NEW.message_id OR s.idempotency_key=NEW.idempotency_key
         OR s.provider_message_id=NEW.provider_message_id))
   BEGIN SELECT RAISE(ABORT,'real send lookup-only'); END;
 CREATE TRIGGER real_send_single_status_delete BEFORE DELETE ON workspace_delivery_statuses
@@ -137,7 +137,7 @@ CREATE TRIGGER real_send_attempt_identity BEFORE UPDATE ON workspace_delivery_at
   WHEN EXISTS(SELECT 1 FROM workspace_real_send_intents r WHERE r.draft_id IN (OLD.message_id,NEW.message_id)
     OR NEW.idempotency_key='flaremail:confirmed:'||r.operation_id)
     OR EXISTS(SELECT 1 FROM workspace_delivery_attempts x JOIN workspace_real_send_intents r ON r.draft_id=x.message_id
-      WHERE x.id<>OLD.id AND (x.id=NEW.id OR x.message_id=NEW.message_id))
+      WHERE x.id IS NOT OLD.id AND (x.id=NEW.id OR x.message_id=NEW.message_id))
   BEGIN SELECT RAISE(ABORT,'real send lookup-only'); END;
 CREATE TRIGGER real_send_single_attempt_delete BEFORE DELETE ON workspace_delivery_attempts
   WHEN EXISTS(SELECT 1 FROM workspace_real_send_intents r WHERE r.draft_id=OLD.message_id)
