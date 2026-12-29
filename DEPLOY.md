@@ -201,7 +201,8 @@ Follow the [MCP deployment guide](docs/MCP.md) for optional KV, URL and Access c
 
 0053 is a formal append-only migration in source only. It creates an empty
 real intent ledger and immutable result evidence with atomic guards; no
-configuration or route activates actual dispatch here. Safe typed draft,
+configuration or deployment activates actual dispatch here. The real-v2
+HTTP source is default closed; safe typed draft,
 file, text, read and organization scopes accept 53, but legacy direct
 send/retry deliberately fail closed on 53 and simulation V1 stays 51–52.
 **Do not apply 0053 to shared PRE or production.** All actual inbound
@@ -215,3 +216,14 @@ before any hosted migration. Roll back only to code preserving 53 and
 immutable real-send records; never rewrite old schema markers or erase
 an unknown operation. No production data, real send or hosted migration
 was executed by this source tranche.
+
+### Confirmed real-send v2 integration (not rollout authorization)
+
+The source-only [real-send v2 HTTP contract](specs/real-send-v2-http.md) is
+closed by default. Dedicated `REAL_V2_ENABLED`, `REAL_V2_PROVIDER`,
+`REAL_V2_OWNER_USER_ID` and secret `REAL_V2_RESEND_API_KEY` are separate from
+legacy outbound, with no configurable endpoint. No production configuration,
+shared PRE migration or provider callback is implied. Before any rollout,
+prove new and old writers' schema compatibility, isolated PRE, signed delivery
+receipt, incumbent Web send parity, and exact private runtime configuration.
+Disabling real send does not disable authorized receipt lookup.

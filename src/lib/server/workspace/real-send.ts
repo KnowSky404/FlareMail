@@ -14,9 +14,8 @@ import { addresses,conflict,digest,invalid,validRecipients } from './composition
 import { startAttemptStatements } from './outbound';
 import { serializeMessageForInsert } from './shared';
 
-// Dormant schema-53 kernel. Nothing in this module is a route or starts a
-// provider call. The later integration passes the reviewed PURE adapter
-// serializer/closure; testing injects only a deterministic synthetic prepare.
+// Schema-53 kernel. Runtime integration supplies the separately authorized
+// transport policy. The frozen adapter payload is never recreated from a receipt.
 export type PreparedRealPayload = Readonly<{provider:'resend';idempotencyKey:string;payloadSha256:string}>;
 export type PrepareRealPayload<P extends PreparedRealPayload> = (input:OutboundMailInput)=>P;
 const sha=(v:string|Uint8Array)=>createHash('sha256').update(v).digest('hex');
@@ -38,12 +37,16 @@ function command(a:Actor,bytes:Uint8Array,confirm:boolean) {
   const {input,t}=parseComposition(a,bytes,['operationId','revision','expectedUpdatedAt','bodyRevision','attachmentRevision',
     'attachmentIds','to','cc','bcc',...(confirm?['previewSha256','confirm']:[])]);
   const {operationId,revision,expectedUpdatedAt,bodyRevision,attachmentRevision,attachmentIds}=input;
-  if(t.entityKind!=='draft'||t.folder!=='drafts'||!op(operationId)||!id(t.id)||!exactDigest(revision)||typeof expectedUpdatedAt!=='string'||
+  if(t.entityKind!=='draft'||t.folder!=='drafts'||!op(operationId)||!id(t.id)||!exactDigest(revision)||typeof expectedUpdatedAt!=='string'||expectedUpdatedAt.length>64||
     (bodyRevision!==null&&!id(bodyRevision))||!Number.isSafeInteger(attachmentRevision)||Number(attachmentRevision)<0||
     !Array.isArray(attachmentIds)||attachmentIds.length>10||attachmentIds.some(x=>!id(x))||
     new Set(attachmentIds).size!==attachmentIds.length||(confirm&&(!exactDigest(input.previewSha256)||input.confirm!==true))) invalid();
   const to=addresses(input.to),cc=addresses(input.cc),bcc=addresses(input.bcc);
   validRecipients(to,cc,bcc);
+  // No silent case canonicalization of caller-provided address pins.
+  for(const [raw,canonical] of [[input.to,to],[input.cc,cc],[input.bcc,bcc]] as const) {
+    if((raw as Array<{name:string;email:string}>).some((v,i)=>v.name!==canonical[i]?.name||v.email!==canonical[i]?.email)) invalid();
+  }
   if(!to.length) invalid();
   return {t,operationId,revision,expectedUpdatedAt,bodyRevision,attachmentRevision:attachmentRevision as number,
     attachmentIds:attachmentIds as string[],to,cc,bcc,approved:input.previewSha256};
@@ -104,7 +107,8 @@ type InternalGrant = {
 const live=new WeakMap<object,InternalGrant>();
 
 export async function confirmStagedRealSend<P extends PreparedRealPayload>(
-  env:CloudflareEnv,a:ConfirmedSender,bytes:Uint8Array,prepare:PrepareRealPayload<P>) {
+  env:CloudflareEnv,a:ConfirmedSender,bytes:Uint8Array,prepare:PrepareRealPayload<P>,assertExecution?:()=>void) {
+  assertExecution?.();
   await requireStorage(env);
   const c=command(a,bytes,true),requestSha256=sha(bytes),{operationId,t}=c;
   const read=()=>lookup(env,a,t.id,operationId,requestSha256);
@@ -114,6 +118,7 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
   try {
     const {source,identity,message,key,object,prepared,preview}=await frozen(env,a,c,prepare);
     if(preview.previewSha256!==c.approved) conflict();
+    assertExecution?.();
     const rate=await consumeOutboundSend(env.DB,a.userId);
     if(!rate.allowed)throw new ApiError(429,'REAL_SEND_RATE_LIMITED','已达到发送频率限制。');
     const intent:RealIntent={operationId,requestSha256,previewSha256:preview.previewSha256,payloadSha256:preview.payloadSha256,
@@ -121,6 +126,7 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
     // The exact same immutable intent is reserved once before any claim
     // attempt. If acknowledgement is lost, do not move or consume the draft.
     await source.recheckObjects();
+    assertExecution?.();
     reserving=true;
     const reservation=await reserveRealIntent(env.DB,a,source.row,identity.pin,intent);
     if(!reservation.success)unknown();
@@ -130,6 +136,7 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
       reserving=false;
       conflict();
     }
+    assertExecution?.();
     const stage=object?{object,cleanup:new Date(Date.now()+86400000).toISOString()}:null;
     let version:string|undefined;
     if(stage){
@@ -140,6 +147,7 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
     const checkObjects=async()=>{await source.recheckObjects();if(stage)await checkCompositionBody(env,stage.object,version,true);};
     await checkObjects();
     await requireStorage(env);
+    assertExecution?.();
     const projection=projectBody(message.body);
     const sent=serializeMessageForInsert(a.userId,{...message,body:object?projection.textBody:message.body,preview:projection.snippet},key);
     sent.bodyObjectId=object?.id??null;
@@ -164,15 +172,17 @@ export async function confirmStagedRealSend<P extends PreparedRealPayload>(
 
 /** No provider call. Gives the later orchestrator ONE live prepared payload only
  * if the same acknowledged claim wins the final durable handoff CAS. */
-async function burnHandoff<P extends PreparedRealPayload>(grant:LiveRealGrant<P>) {
+async function burnHandoff<P extends PreparedRealPayload>(grant:LiveRealGrant<P>,assertExecution?:()=>void) {
   const g=live.get(grant);
   if(!g)return null;
   live.delete(grant);
   const {env,a,intent,prepared,source,pin,sent,stage,checkObjects}=g;
   try{
+    assertExecution?.();
     await requireStorage(env);
     if(prepared.idempotencyKey!==sent.idempotencyKey||prepared.payloadSha256!==intent.payloadSha256) return null;
     await checkObjects();
+    assertExecution?.();
     const time=new Date().toISOString();
     const won=await claimRealHandoff(env.DB,a,source.row,pin,intent,sent,stage,time);
     if(!won.success||won.meta?.changes!==1)return null;
@@ -190,15 +200,14 @@ export async function takeStagedRealHandoff<P extends PreparedRealPayload>(grant
 
 type Submission=Parameters<PreparedConfirmedResend['submitOnce']>[1];
 
-/** Dormant V2 orchestration. No route or live configuration calls this.
- * Only the original fresh acknowledged claim can consume its grant and obtain
+/** V2 orchestration. Only the original fresh acknowledged claim can consume its grant and obtain
  * the positively observed handoff. Prepare the actual adapter once in confirm,
  * submit the same closure exactly once, and append a bounded safe observation.
  * Never reconstruct a payload or invoke legacy retry after any uncertainty. */
-export async function dispatchStagedRealSend(env:CloudflareEnv,a:ConfirmedSender,bytes:Uint8Array,submission:Submission) {
-  const confirmed=await confirmStagedRealSend(env,a,bytes,prepareConfirmedResend);
+export async function dispatchStagedRealSend(env:CloudflareEnv,a:ConfirmedSender,bytes:Uint8Array,submission:Submission,assertExecution?:()=>void) {
+  const confirmed=await confirmStagedRealSend(env,a,bytes,prepareConfirmedResend,assertExecution);
   if(!confirmed.grant)return confirmed.receipt;
-  const handoff=await burnHandoff(confirmed.grant);
+  const handoff=await burnHandoff(confirmed.grant,assertExecution);
   const read=async()=>{
     const receipt=await lookup(env,a,confirmed.receipt.id,confirmed.receipt.operationId,confirmed.receipt.requestSha256);
     if(!receipt)unknown();
@@ -208,8 +217,15 @@ export async function dispatchStagedRealSend(env:CloudflareEnv,a:ConfirmedSender
   const {g,time,prepared}=handoff;
   let result:ConfirmedResendResult;
   try {
-    const claim=Object.freeze({provider:prepared.provider,idempotencyKey:prepared.idempotencyKey,payloadSha256:g.intent.payloadSha256});
-    result=await prepared.submitOnce(claim,submission);
+    // An in-flight configuration/cancellation change after durable handoff
+    // cannot restore authority or result in a provider request.
+    let permitted=true;
+    try { assertExecution?.(); } catch { permitted=false; }
+    if(!permitted)result={outcome:'stopped',reason:submission.signal?.aborted?'cancelled':'configuration',retryAllowed:false};
+    else {
+      const claim=Object.freeze({provider:prepared.provider,idempotencyKey:prepared.idempotencyKey,payloadSha256:g.intent.payloadSha256});
+      result=await prepared.submitOnce(claim,submission);
+    }
   } catch {
     result={outcome:'unknown',reason:'transport',remoteStatus:null,retryAllowed:false};
   }

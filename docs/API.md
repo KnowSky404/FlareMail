@@ -2548,3 +2548,13 @@ refusal (`AI_REFUSED`) return 502 without partial analysis or upstream messages.
 Provider failures may include a safe `error.details.reason`: `provider_http_<status>` or a fixed network category (`provider_redirect`, `provider_tls_error`, `provider_dns_error`, `provider_header_error`, `provider_network_error`). These diagnostics never include upstream messages, URLs, keys or email content.
 
 `AI_TIMEOUT` with `error.details.reason: before_provider_request` means the local time budget expired before invoking the provider. Background classification defers this work without consuming its single generation attempt; a timeout after invoking the provider is not automatically retried.
+
+## Confirmed real-send v2 (default closed)
+
+The [v2 HTTP contract](specs/real-send-v2-http.md) defines authenticated
+capability, exact saved-draft preflight, explicit one-shot confirmation and
+read-only receipt lookup. It is separate from fake v1 and legacy send. The
+source requires schema 53 and dedicated Owner/provider authorization; there
+is no enabled runtime or provider acceptance evidence from this source change.
+Accepted is not delivered. After a possibly attempted confirmation, use the
+original operation and request digest for lookup only, never re-submit.

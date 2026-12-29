@@ -23,6 +23,13 @@ declare global {
     ACCESS_ALLOWED_SUBJECT?: string;
     ACCESS_OWNER_USER_ID?: string;
     RESEND_API_KEY?: string;
+    /** Confirmed real-v2 only; absent by default, never a legacy gateway. */
+    REAL_V2_ENABLED?: string;
+    REAL_V2_OWNER_USER_ID?: string;
+    REAL_V2_PROVIDER?: string;
+    REAL_V2_RESEND_API_KEY?: string;
+    DEV_FAKE_SERVICES?: string;
+    USE_FAKE_SERVICES?: string;
     FLAREMAIL_CLOUDFLARE_API_TOKEN?: string;
     FLAREMAIL_CLOUDFLARE_ROUTING_MODE?: string;
     /** Legacy runtime secrets for existing deployments. */

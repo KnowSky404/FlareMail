@@ -171,3 +171,13 @@ Telegram notifications are optional. An operator configures the Bot, then the Ow
 Use **Settings → AI** to list and manage providers for optional mail summaries and automatic classification. Add or edit a provider in its dialog, then open **Routing and behavior** to choose a default and use that provider alone or rotate among the enabled providers. Save routing changes from the top right. [AI guide](AI.md)
 
 Use **Settings → Integrations → FlareMail MCP Server** to enable optional read-only Remote MCP access. Expand **Authorized clients**, **Tool activity**, or **Connect ChatGPT** when you need those controls. [Remote MCP guide](MCP.md)
+
+### Confirmed real sending (v2 source contract)
+
+The separate confirmed real-send protocol is default closed. When a compatible,
+explicitly authorized server and client are available, review the saved draft's
+final recipients, body, signature and attachments before confirming once.
+An accepted submission is not a delivery receipt. If confirmation becomes
+uncertain, check the original operation rather than pressing Send again. This
+source contract is not a live service or a release; existing clients must not
+fallback to the fake or legacy sending path.
