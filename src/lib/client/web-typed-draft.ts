@@ -147,8 +147,10 @@ function sameSavedSnapshot(before:WebTypedDraft,expected:WebTypedDraft){
     same(before.content,expected.content)&&same(before.attachments,expected.attachments);
 }
 export type WebReadyFileChange={action:'add';filename:string;contentType:string;bytes:Uint8Array}|{action:'rename';attachmentId:string;filename:string}|{action:'remove';attachmentId:string};
-const validFileName=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v===sanitizeFilename(v)&&length(v)<=255&&!/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(v);
+export const webReadyFileName=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v===sanitizeFilename(v)&&length(v)<=255&&!/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(v);
 const validMime=(v:unknown):v is string=>whole(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/u,v)&&v.length<=127;
+export const webReadyFileMime=(value:string)=>{const normalized=value.trim().toLowerCase();return validMime(normalized)?normalized:'application/octet-stream';};
+export type WebReadyFileIntent={action:'add';file:File}|{action:'rename';attachmentId:string;filename:string}|{action:'remove';attachmentId:string};
 /** Prepare one explicit ready-file action against the editor's own saved
  * typed draft. Never adopt another editor's newer current state. Uses the
  * existing binary-framed composition operation, without a legacy upload. */
@@ -158,14 +160,14 @@ export async function prepareWebReadyFileChange(mode:WebSendMode,expectedDestina
   if(expected.ownerUserId!==user||!draftId(expected.target.id))invalid();
   let edit:ReadyFileEdit,payload=new Uint8Array(0);
   if(change.action==='add'){
-    if(!validFileName(change.filename)||!validMime(change.contentType)||!(change.bytes instanceof Uint8Array)||change.bytes.byteLength>8*1024*1024)invalid();
+    if(!webReadyFileName(change.filename)||!validMime(change.contentType)||!(change.bytes instanceof Uint8Array)||change.bytes.byteLength>8*1024*1024)invalid();
     // Copy the supplied buffer before any await; the caller may mutate its
     // file buffer while a fresh destination is read.
     payload=new Uint8Array(change.bytes);
     const {filename,contentType}=change;
     edit={action:'add',filename,contentType,size:payload.byteLength,sha256:await hashBytes(payload.buffer)};
   }else if(change.action==='rename'){
-    if(!id(change.attachmentId)||!validFileName(change.filename))invalid();edit={action:'rename',attachmentId:change.attachmentId,filename:change.filename};
+    if(!id(change.attachmentId)||!webReadyFileName(change.filename))invalid();edit={action:'rename',attachmentId:change.attachmentId,filename:change.filename};
   }else if(change.action==='remove'){
     if(!id(change.attachmentId))invalid();edit={action:'remove',attachmentId:change.attachmentId};
   }else invalid();

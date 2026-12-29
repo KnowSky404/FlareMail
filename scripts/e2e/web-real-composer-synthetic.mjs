@@ -10,9 +10,9 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-files53','--ready-files54','--ready-files55','--ready-files56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-files53','--ready-files54','--ready-files55','--ready-files56','--ready-ui56','--file-lanes56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
 const readyFilesCase=/^--ready-files(53|54|55|56)$/.test(arg);
-const schema=readyFilesCase?Number(arg.slice(-2)):arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56'].includes(arg)?56:55;
+const schema=readyFilesCase?Number(arg.slice(-2)):arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--copy56','--copy-ui56','--ready-ui56','--file-lanes56'].includes(arg)?56:55;
 const copyCase=arg==='--copy56'||arg==='--copy-ui56';
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
@@ -125,23 +125,19 @@ try{
   let legacyCalls=0,legacyDraftWrites=0,confirmCalls=0,lookupCalls=0,browserUnexpected=0;
   let proofBeforePost=0,replyCreatePosts=0,replyCreateGets=0,replyProofBeforePost=0,loseReplyAck=false;
   let attachmentWrites=[],trashWrites=0,releaseLateAttachment,forwardCreatePosts=0,forwardProofBeforePost=0,loseForwardAck=false,copySelections=0,copyWrites=0,copyProofs=0,copyLookups=0,originalDownloads=0,copyLegacyFileWrites=0,loseCopyAck=false;
-  let readyFileWrites=0,readyProofs=0,readyLookups=0,loseReadyAck=false,readyLegacyFileWrites=0;
+  let readyFileWrites=0,readyProofs=0,readyLookups=0,loseReadyAck=false,readyLegacyFileWrites=0,readyFileActions=[],releaseReadyAck;
   let typedCreates=0,typedPatches=0,typedLookups=0,typedProofsBeforeWrite=0,durableLookups=0,typedClassifies=0,releasePatchAck;
   await context.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
     if(u.origin!==endpoint.origin){browserUnexpected++;return route.abort();}
     if(/\/api\/workspace\/drafts\/[^/]+\/attachments\/[^/]+$/.test(u.pathname)&&['PUT','PATCH','DELETE'].includes(req.method())){
       attachmentWrites.push(req.method());
-      if(arg==='--lifecycle56'&&req.method()==='PATCH'){
-        const real=await route.fetch({maxRedirects:0});assert.equal(real.status(),200);
-        await new Promise(resolve=>{releaseLateAttachment=resolve;});return route.fulfill({response:real});
-      }
     }
     if(req.method()==='DELETE'&&u.pathname.startsWith('/api/workspace/messages/'))trashWrites++;
-    if(readyFilesCase){
+    if(schema>=53){
       if(/\/api\/workspace\/drafts\/[^/]+\/attachments(?:\/|$)/.test(u.pathname)&&req.method()!=='GET')readyLegacyFileWrites++;
       if(u.pathname==='/api/workspace/composition/v1/attachments'&&req.method()==='POST'){
-        readyFileWrites++;const frame=req.postDataBuffer(),end=4+frame.readUInt32BE(0),c=JSON.parse(frame.subarray(4,end).toString('utf8')),payload=frame.subarray(end);
+        readyFileWrites++;const frame=req.postDataBuffer(),end=4+frame.readUInt32BE(0),c=JSON.parse(frame.subarray(4,end).toString('utf8')),payload=frame.subarray(end);readyFileActions.push(c.change.action);
         assert.equal(req.headers()['content-type'],'application/octet-stream');assert.deepEqual(Object.keys(c).sort(),['ownerUserId','target','revision','operationId','expectedUpdatedAt','bodyRevision','attachmentRevision','attachments','change'].sort());
         const proof=await page.evaluate(id=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k))).find(p=>p.operationId===id),c.operationId);
         assert(proof);assert.equal(proof.kind,'file-'+c.change.action);assert.equal(proof.issuedSchema,schema);assert.equal(proof.requestSha256,createHash('sha256').update(frame).digest('hex'));
@@ -150,7 +146,15 @@ try{
         if(c.change.action==='add'){assert.equal(c.change.size,payload.length);assert.equal(c.change.sha256,createHash('sha256').update(payload).digest('hex'));}
         else assert.equal(payload.length,0);
         readyProofs++;
-        if(loseReadyAck){const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);return route.abort('failed');}
+        if(arg==='--lifecycle56'&&c.change.action==='rename'){
+          const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);
+          await new Promise(resolve=>{releaseLateAttachment=resolve;});return route.fulfill({response:actual});
+        }
+        if(loseReadyAck){
+          const actual=await route.fetch({maxRedirects:0});assert.equal(actual.status(),200);
+          if(arg==='--ready-ui56')await new Promise(resolve=>{releaseReadyAck=resolve;});
+          return route.abort('failed');
+        }
       }
       if(u.pathname==='/api/workspace/composition/v1/attachments'&&req.method()==='GET')readyLookups++;
     }
@@ -578,6 +582,124 @@ try{
     assert.equal(forwardCreatePosts,3);assert.equal(confirmCalls,2);assert.equal(providerCalls.length,2);assert.equal(durableLookups,2);assert.equal(legacyDraftWrites,0);
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
     console.log('PASS rendered Workerd56 Inbox/Sent Forward: mobile quote review/cancel, no automatic recipients/files, explicit To/Cc/Bcc and preview, 2 accepted synthetic submissions with no thread, lost forward ACK durable GET + ordinary reopened lineage, stale source create/GET-only rejected, zero legacy/external.');
+  }else if(arg==='--ready-ui56'){
+    const editor=await compose('Synthetic typed local files');
+    const fileInput=editor.getByLabel('选择附件');
+    await page.waitForFunction(()=>!document.querySelector('input[type=file][aria-label="选择附件"]')?.disabled);
+    const a=Buffer.from([0,255,13,10,42]),b=Buffer.from('Second exact local file 中文');
+    // Invalid filename is rejected before any draft or file write, and only
+    // its local failed queue item is discarded.
+    await fileInput.setInputFiles({name:'ｆｏｏ.txt',mimeType:'text/plain',buffer:a});
+    await editor.getByText('文件名不符合服务要求。请修改名称后重试。',{exact:true}).waitFor();
+    assert.equal(typedCreates,0);assert.equal(readyFileWrites,0);
+    await editor.getByRole('button',{name:'取消上传 ｆｏｏ.txt',exact:true}).click();
+    // A blank browser MIME becomes octet-stream. Pending valid To text is
+    // committed explicitly before save/add, without dropping existing roles.
+    await editor.locator('#compose-to').fill('pending@external.test');
+    await editor.locator('#compose-body').fill('Saved first local body');
+    await fileInput.setInputFiles({name:'first.bin',mimeType:'',buffer:a});
+    await editor.getByRole('textbox',{name:'附件名称 first.bin',exact:true}).waitFor();
+    const draft=await first("SELECT id,body,to_json,attachment_revision FROM workspace_drafts WHERE subject='Synthetic typed local files'");assert(draft);
+    assert.equal(draft.body,'Saved first local body');assert.equal(draft.attachment_revision,1);
+    assert.deepEqual(JSON.parse(draft.to_json).map(r=>r.email),['recipient@external.test','pending@external.test']);
+    const bucket=await mf.getR2Bucket('BUCKET');
+    const checkFile=async(name,bytes,mime)=>{
+      const row=await first("SELECT id,r2_key,sha256,content_type FROM workspace_attachments WHERE message_id=? AND filename=? AND state='ready'",draft.id,name);
+      assert(row);assert.equal(row.content_type,mime);assert.equal(row.sha256,createHash('sha256').update(bytes).digest('hex'));
+      const object=await bucket.get(row.r2_key);assert(object);assert.deepEqual(Buffer.from(await object.arrayBuffer()),bytes);return row;
+    };
+    const firstFile=await checkFile('first.bin',a,'application/octet-stream');assert.deepEqual(readyFileActions,['add']);
+    await editor.locator('#compose-body').fill('Unsaved text while changing a file');
+    await editor.locator('#compose-to').fill('dirty-before-rename@external.test');await editor.locator('#compose-to').press('Enter');
+    // Metadata-only rename is uncertain with dirty body and roles ALREADY
+    // present before admission, without any later typing.
+    await editor.getByRole('textbox',{name:'附件名称 first.bin',exact:true}).fill('renamed.bin');
+    loseReadyAck=true;releaseReadyAck=undefined;
+    await editor.getByRole('button',{name:'重命名',exact:true}).click();
+    for(let i=0;i<60&&!releaseReadyAck;i++)await page.waitForTimeout(100);
+    assert(releaseReadyAck);releaseReadyAck();
+    const check=editor.getByRole('button',{name:'查询保存结果',exact:true});await check.waitFor();await check.click();
+    await editor.getByRole('textbox',{name:'附件名称 renamed.bin',exact:true}).waitFor();assert.equal(readyLookups,1);
+    const renamed=await checkFile('renamed.bin',a,'application/octet-stream');assert.equal(renamed.id,firstFile.id);assert.equal(renamed.r2_key,firstFile.r2_key);
+    const beforeSave=await first('SELECT body,to_json FROM workspace_drafts WHERE id=?',draft.id);
+    assert.equal(beforeSave.body,'Saved first local body');assert(!beforeSave.to_json.includes('dirty-before-rename@external.test'));
+    assert.equal(await editor.locator('#compose-body').inputValue(),'Unsaved text while changing a file');
+    await editor.getByRole('button',{name:'移除收件人 dirty-before-rename@external.test',exact:true}).waitFor();
+    assert((await editor.innerText()).includes('改动尚未保存'));
+    await editor.getByRole('button',{name:'取消',exact:true}).last().click();const keep=page.getByRole('button',{name:'继续编辑',exact:true});await keep.waitFor();
+    assert.equal(typedPatches,0);await keep.click();await keep.waitFor({state:'detached'});assert.equal(await editor.locator('#compose-body').inputValue(),'Unsaved text while changing a file');
+    // Explicit new add saves the current dirty body, then loses the already
+    // committed ACK. Later local typing must survive GET recovery; the local
+    // queue may not offer retry/cancel for this admitted operation.
+    loseReadyAck=true;releaseReadyAck=undefined;await fileInput.setInputFiles({name:'second.txt',mimeType:'text/plain',buffer:b});
+    for(let i=0;i<60&&!releaseReadyAck;i++)await page.waitForTimeout(100);
+    assert(releaseReadyAck);assert.equal((await first('SELECT body FROM workspace_drafts WHERE id=?',draft.id)).body,'Unsaved text while changing a file');
+    await checkFile('second.txt',b,'text/plain');
+    await editor.locator('#compose-body').fill('Later local typing during file ACK loss');
+    releaseReadyAck();
+    await check.waitFor();
+    assert.equal(await editor.getByRole('button',{name:'重试上传 second.txt',exact:true}).count(),0);
+    assert.equal(await editor.getByRole('button',{name:'取消上传 second.txt',exact:true}).count(),0);
+    assert(await editor.getByRole('button',{name:'发送邮件',exact:true}).isDisabled());
+    assert.deepEqual(readyFileActions,['add','rename','add']);
+    await check.click();await editor.getByRole('textbox',{name:'附件名称 second.txt',exact:true}).waitFor();assert.equal(readyLookups,2);
+    assert.equal(await editor.locator('#compose-body').inputValue(),'Later local typing during file ACK loss');
+    // Repeat metadata-only uncertainty while local text is already dirty,
+    // this time remove instead of rename. Nothing is typed after admission.
+    loseReadyAck=true;releaseReadyAck=undefined;
+    await editor.getByRole('button',{name:'删除附件 renamed.bin',exact:true}).click();
+    for(let i=0;i<60&&!releaseReadyAck;i++)await page.waitForTimeout(100);
+    assert(releaseReadyAck);releaseReadyAck();await check.waitFor();await check.click();
+    await editor.getByRole('textbox',{name:'附件名称 renamed.bin',exact:true}).waitFor({state:'detached'});assert.equal(readyLookups,3);
+    assert((await editor.innerText()).includes('改动尚未保存'));
+    await editor.getByRole('button',{name:'取消',exact:true}).last().click();await keep.waitFor();await keep.click();await keep.waitFor({state:'detached'});
+    loseReadyAck=false;
+    assert.equal(await editor.locator('#compose-body').inputValue(),'Later local typing during file ACK loss');
+    assert.equal((await first('SELECT body FROM workspace_drafts WHERE id=?',draft.id)).body,'Unsaved text while changing a file');
+    assert.deepEqual(readyFileActions,['add','rename','add','remove']);
+    await page.setViewportSize({width:390,height:844});if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-typed-local-files-mobile.png')});
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();const review=page.locator('#real-send-review');await review.waitFor();
+    const text=await review.innerText();assert(text.includes('Later local typing during file ACK loss')&&text.includes('second.txt')&&!text.includes('renamed.bin'));
+    await review.getByRole('button',{name:'确认发送一次',exact:true}).click();const result=page.locator('#real-send-result');await result.waitFor();
+    assert((await result.innerText()).includes('尚不代表送达'));assert.equal(providerCalls.length,1);const sent=providerCalls[0];assert.equal(sent.attachments.length,1);
+    assert.equal(sent.attachments[0].filename,'second.txt');assert.deepEqual(Buffer.from(sent.attachments[0].content,'base64'),b);
+    assert.equal(readyFileWrites,4);assert.equal(readyProofs,4);assert.equal(readyLookups,3);assert.equal(readyLegacyFileWrites,0);assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(confirmCalls,1);
+    assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS rendered schema56 typed local file editor: invalid filename local only, MIME fallback, pending recipients saved, binary add/rename/remove exact GET-only lost ACK preserves dirty-before body/roles and explicit close confirmation, lost add retains later typing/no retry or cancel, one synthetic send with exact remaining bytes, zero legacy/external.');
+  }else if(arg==='--file-lanes56'){
+    // Disposable schema metadata toggles exercise the actual authenticated
+    // send-mode route without touching hosted data. The complete local56
+    // fixture exists throughout, so an unintended old/new save would have
+    // been observable in D1 and the intercepted HTTP counters.
+    async function denyLane(from,to,subject){
+      await run("UPDATE workspace_schema_metadata SET schema_version=? WHERE schema_name='flaremail'",from);
+      // No text edits: isolate attachment preparation from the legacy lane's
+      // separately supported normal autosave timer.
+      await page.getByRole('button',{name:'写邮件',exact:true}).first().click();
+      const editor=page.getByRole('dialog',{name:'新邮件'});await editor.waitFor();
+      await page.waitForFunction(()=>{const input=document.querySelector('input[type=file][aria-label="选择附件"]');return !!input&&!input.disabled;});
+      if(from===56)await editor.getByText('添加本地附件前会保存当前草稿。已提交的附件操作只核对结果，不会自动重试或删除。',{exact:true}).waitFor();
+      else assert.equal(await editor.getByText('添加本地附件前会保存当前草稿。已提交的附件操作只核对结果，不会自动重试或删除。',{exact:true}).count(),0);
+      await run("UPDATE workspace_schema_metadata SET schema_version=? WHERE schema_name='flaremail'",to);
+      await editor.getByLabel('选择附件').setInputFiles({name:'lane-swap.txt',mimeType:'text/plain',buffer:Buffer.from('must not write')});
+      await editor.getByText('服务版本或编辑状态已变化，请重新打开草稿后再操作附件。',{exact:true}).waitFor();
+      assert.equal(typedCreates,0);assert.equal(typedPatches,0);assert.equal(legacyDraftWrites,0);assert.equal(readyFileWrites,0);assert.equal(readyLegacyFileWrites,0);
+      assert.equal((await first('SELECT count(*) AS n FROM workspace_drafts WHERE subject=?',subject)).n,0);
+      assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments')).n,0);
+      // Explicit discard; the failed local file queue cannot mutate the
+      // server, and no lane is inferred or silently retried.
+      await editor.getByRole('button',{name:'取消',exact:true}).last().click();
+      const discard=page.getByRole('button',{name:'放弃改动',exact:true});
+      await Promise.race([editor.waitFor({state:'detached'}),discard.waitFor()]);
+      if(await discard.isVisible())await discard.click();
+      await editor.waitFor({state:'detached'});
+      assert.equal(typedCreates,0);assert.equal(legacyDraftWrites,0);assert.equal(readyFileWrites,0);
+    }
+    await denyLane(56,52,'Synthetic modern to legacy lane');
+    await denyLane(52,56,'Synthetic legacy to modern lane');
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_drafts')).n,0);
+    assert.equal(typedCreates,0);assert.equal(legacyDraftWrites,0);assert.equal(readyFileWrites,0);assert.equal(providerCalls.length,0);assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS rendered exact capability swap modern56→legacy52 and legacy52→modern56 before attachment preparation: fresh mode stops all draft create/patch, attachment writes and fallback, explicit discard, zero provider/external.');
   }else if(arg==='--lifecycle56'){
     const editor=await compose('Synthetic retired editor');
     await editor.getByLabel('选择附件').setInputFiles({name:'old.txt',mimeType:'text/plain',buffer:Buffer.from('old synthetic file')});
@@ -602,12 +724,18 @@ try{
     assert.equal(await replacement.locator('#compose-subject').inputValue(),'Synthetic replacement editor');
     assert.equal(await replacement.locator('#compose-body').inputValue(),'Intact replacement text');
     assert.equal(await replacement.locator('.compose-attachment-name').count(),0);
-    assert.deepEqual(attachmentWrites,['PUT','PATCH']);
+    assert.deepEqual(readyFileActions,['add','rename']);assert.equal(readyLegacyFileWrites,0);
     await replacement.getByRole('button',{name:'保存草稿',exact:true}).click();await replacement.waitFor({state:'detached'});
     const fresh=await first("SELECT id,body FROM workspace_drafts WHERE subject='Synthetic replacement editor'");assert(fresh&&fresh.id!==old.id);assert.equal(fresh.body,'Intact replacement text');
     assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments WHERE message_id=?',fresh.id)).n,0);
     assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments WHERE message_id=?',old.id)).n,1);
-    assert.deepEqual(attachmentWrites,['PUT','PATCH']);assert.equal(typedCreates,2);assert.equal(legacyDraftWrites,0);assert.equal(providerCalls.length,0);
+    assert.deepEqual(readyFileActions,['add','rename']);assert.equal(readyLegacyFileWrites,0);assert.equal(typedCreates,2);assert.equal(legacyDraftWrites,0);assert.equal(providerCalls.length,0);
+    const pending=page.getByRole('region',{name:'待核对的发送操作'});await pending.getByRole('button',{name:/查询保存结果/}).waitFor();
+    const proof=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k)))[0]);assert.equal(proof.kind,'file-rename');assert.equal(proof.draftId,old.id);
+    await pending.getByRole('button',{name:/查询保存结果/}).click();
+    const recovered=page.locator('#compose-dialog');await recovered.waitFor();await recovered.getByRole('textbox',{name:'附件名称 committed-old.txt',exact:true}).waitFor();
+    assert.equal(await recovered.locator('#compose-subject').inputValue(),'Synthetic retired editor');assert.equal(readyLookups,1);assert.deepEqual(readyFileActions,['add','rename']);
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).length),0);
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
     await other.close();
     console.log('PASS actual schema56 delayed committed rename across real cross-tab logout/login: old server write retained, replacement editor/body/file scope untouched, no duplicate or external egress.');
@@ -617,24 +745,24 @@ try{
     await editor.locator('.compose-attachment-name').first().waitFor();
     const rename=editor.getByRole('button',{name:'重命名',exact:true});
     await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='重命名')?.disabled);
-    assert.deepEqual(attachmentWrites,['PUT']);
+    assert.deepEqual(readyFileActions,['add']);assert.equal(readyLegacyFileWrites,0);
     let draft=await first("SELECT id,updated_at,attachment_revision FROM workspace_drafts WHERE subject='Synthetic attachment guard'");assert(draft);
     let row=await first("SELECT id,filename FROM workspace_attachments WHERE message_id=? AND state='ready'",draft.id);assert.equal(row.filename,'guard.txt');
     let key=await injectTypedFileProof(draft);
     await editor.locator('.compose-attachment-name').first().fill('must-not-rename.txt');
     await rename.click();await editor.getByRole('button',{name:'查询保存结果',exact:true}).waitFor();
-    assert.deepEqual(attachmentWrites,['PUT']);
+    assert.deepEqual(readyFileActions,['add']);assert.equal(readyLegacyFileWrites,0);
     assert.equal((await first('SELECT filename FROM workspace_attachments WHERE id=?',row.id)).filename,'guard.txt');
     await removeFixtureProof(key);await rename.click();
     await page.waitForFunction(()=>Array.from(document.querySelectorAll('.compose-attachment-delete')).some(b=>b.getAttribute('aria-label')?.includes('must-not-rename.txt')));
-    assert.deepEqual(attachmentWrites,['PUT','PATCH']);
+    assert.deepEqual(readyFileActions,['add','rename']);assert.equal(readyLegacyFileWrites,0);
     draft=await first('SELECT id,updated_at,attachment_revision FROM workspace_drafts WHERE id=?',draft.id);
     key=await injectTypedFileProof(draft);
     await editor.getByRole('button',{name:'删除附件 must-not-rename.txt',exact:true}).click();await editor.getByRole('button',{name:'查询保存结果',exact:true}).waitFor();
-    assert.deepEqual(attachmentWrites,['PUT','PATCH']);assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments WHERE id=?',row.id)).n,1);
+    assert.deepEqual(readyFileActions,['add','rename']);assert.equal(readyLegacyFileWrites,0);assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments WHERE id=?',row.id)).n,1);
     await removeFixtureProof(key);await editor.getByRole('button',{name:'删除附件 must-not-rename.txt',exact:true}).click();
     await editor.locator('.compose-attachment-name').waitFor({state:'detached'});
-    assert.deepEqual(attachmentWrites,['PUT','PATCH','DELETE']);
+    assert.deepEqual(readyFileActions,['add','rename','remove']);assert.equal(readyLegacyFileWrites,0);
     await editor.getByRole('button',{name:'保存草稿',exact:true}).click();await editor.waitFor({state:'detached'});
     await page.getByRole('button',{name:/^草稿箱(?: |$)/}).first().click();
     const draftRow=page.getByRole('listitem').filter({hasText:'Synthetic attachment guard'});await draftRow.waitFor();
@@ -649,12 +777,12 @@ try{
     await second.getByRole('button',{name:'查询保存结果',exact:true}).waitFor();
     const target=await first("SELECT id,attachment_revision FROM workspace_drafts WHERE subject='Synthetic guarded upload'");assert(target);
     assert.equal(target.attachment_revision,0);assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments WHERE message_id=?',target.id)).n,0);
-    assert.deepEqual(attachmentWrites,['PUT','PATCH','DELETE']);
+    assert.deepEqual(readyFileActions,['add','rename','remove']);assert.equal(readyLegacyFileWrites,0);
     const cancel=second.getByRole('button',{name:'取消上传 blocked.txt',exact:true});
     // Cancel may be disabled by the reactive lock; either way it does not
     // start cleanup while the exact original result remains unresolved.
     if(await cancel.isEnabled().catch(()=>false))await cancel.click({force:true});
-    await page.waitForTimeout(500);assert.deepEqual(attachmentWrites,['PUT','PATCH','DELETE']);
+    await page.waitForTimeout(500);assert.deepEqual(readyFileActions,['add','rename','remove']);assert.equal(readyLegacyFileWrites,0);
     assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
     console.log('PASS actual schema56 attachment guard: stale typed proof blocks rename/delete and proof between save ACK/upload blocks upload+cancel cleanup, normal ready upload/rename/delete works, stale draft trash blocked, no provider or external egress.');

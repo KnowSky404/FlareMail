@@ -36,7 +36,7 @@
   import WebForwardDialog from '$lib/components/mail/WebForwardDialog.svelte';
   import { probeWebSendMode, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult, type WebSendMode } from '$lib/client/web-real-send';
   import { prepareWebComposerReview, WebRealComposeUnsupported } from '$lib/client/web-real-send-compose';
-  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,commitWebTypedDraft,type WebForwardBinding,type WebForwardFileChoice,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
+  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,webReadyFileMime,webReadyFileName,commitWebTypedDraft,type WebReadyFileIntent,type WebReadyFileChange,type WebForwardBinding,type WebForwardFileChoice,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
   import { routeWebComposeSave,pendingTypedProof,typedRecoveryAction,TypedDraftLookupRequired,TypedComposeUnavailable,type RoutedComposeSave,type ComposeSaveReason,type TypedEditorAttempt } from '$lib/client/web-compose-save-router';
   import {
     AUTH_EXPIRED_EVENT,
@@ -107,7 +107,8 @@
     renameMailLabel,
     deleteMailLabel,
     setMailMessageLabel,
-    setManyMailMessageLabels
+    setManyMailMessageLabels,
+    type DraftAttachmentResponse
   } from '$lib/client/workspace-api';
   import { isEditableShortcutTarget, WorkspaceShortcutController, type WorkspaceShortcutAction } from '$lib/client/workspace-shortcuts';
   import { ToastController, type ToastMessage, type ToastTone } from '$lib/client/toast-controller';
@@ -334,6 +335,9 @@
   let composeAutosaveMessage = $state(t('compose.autosaveIdle'));
   let composeLastSavedSignature = $state('');
   let composeWriteMode=$state.raw<WebSendMode|null>(null);
+  // The editor's exact last saved typed readback. Local unsaved text is a
+  // separate value; a file edit must never adopt a different client's draft.
+  let composeTypedSnapshot=$state.raw<WebTypedDraft|null>(null);
   let typedDraftProofs=$state.raw<WebTypedDraftProof[]>([]);
   let typedDraftStorageUnavailable=$state(false);
   let typedDraftLookupBusy=$state(false);
@@ -1237,7 +1241,7 @@
     clearComposeAutosaveTimer();
     composeAutosave.reset();
     if(realReview)cancelWebRealReview(realReview);
-    realReview=null; realSaveUncertain=false; replyAuthority=undefined;composeWriteMode=null;typedEditorProof=null;
+    realReview=null; realSaveUncertain=false; replyAuthority=undefined;composeWriteMode=null;composeTypedSnapshot=null;typedEditorProof=null;
     composeManualPending = false;
     composeAttachmentsBusy = false;
     composeOpen = false;
@@ -1269,6 +1273,7 @@
     const nextInput = exactDraft?typedComposeInput(exactDraft):composeInputFromSavedDraft(message, bodyRevision, attachments, attachmentRevision);
 
     composeDraftId = message.id;
+    composeTypedSnapshot=exactDraft??null;
     composeLiveInput = nextInput;
     composeTouched = false;
     composeAutosaveStatus = 'saved';
@@ -2642,7 +2647,7 @@
     } finally { turningPageScope = null; }
   }
 
-  function openCompose(mode: ComposeMode = 'new', initialInput: ComposeInput | null = null, authority?:WebVerifiedReply) {
+  function openCompose(mode: ComposeMode = 'new', initialInput: ComposeInput | null = null, authority?:WebVerifiedReply,exactDraft?:WebTypedDraft) {
     if(forwardPreview||forwardBusy)return;
     draftOpenRequest.cancel();
     if (readerOpen) void closeReader();
@@ -2665,6 +2670,7 @@
     composeAttachmentsBusy = false;
     composeMode = mode;
     composeWriteMode=null;
+    composeTypedSnapshot=exactDraft??null;
     replyAuthority=authority;
     composeInitialInput = nextInitialInput;
     composeDraftId = nextInitialInput.draftId;
@@ -2838,6 +2844,7 @@
           );
         } else if (composeLiveInput) {
           composeDraftId = result.message.id;
+          composeTypedSnapshot=result.typed??null;
           composeLiveInput = mergeSavedDraftMetadata(
             composeLiveInput,
             result.message,
@@ -3010,6 +3017,7 @@
           value, result.message, result.bodyRevision, result.attachments, result.attachmentRevision
         );
         composeDraftId = result.message.id;
+        composeTypedSnapshot=result.typed??null;
         composeLastSavedSignature = serializeComposeInput(result.typed?typedComposeInput(result.typed):withReceipt(submitted));
         composeLiveInput = withReceipt(composeLiveInput);
         composeTouched = serializeComposeInput(composeLiveInput) !== composeLastSavedSignature;
@@ -3138,16 +3146,62 @@
     catch{replyStorageUnavailable=true;throw new LocalizedError(t('compose.replyStorageUnavailable'));}
     if(replyProofs.length)throw new LocalizedError(t('compose.replyVerificationFailed'));
   }
-  async function mutateComposeAttachment<T>(observed:ComposeInput,mutation:()=>Promise<T>):Promise<T>{
-    const gen=workspaceAuthGeneration,editor=composeSubmissionId,scope=observed.draftId;
+  async function mutateComposeAttachment(observed:ComposeInput,mutation:()=>Promise<DraftAttachmentResponse>,intent?:WebReadyFileIntent):Promise<DraftAttachmentResponse>{
+    const gen=workspaceAuthGeneration,editor=composeSubmissionId,scope=observed.draftId,expectedMode=composeWriteMode;
     const current=()=>authenticated&&!authExpired&&workspaceAuthGeneration===gen&&composeOpen&&composeSubmissionId===editor&&
       !draftConflict&&!!scope&&composeDraftId===scope&&composeLiveInput?.draftId===scope&&
       (composeLiveInput.attachmentRevision??0)===(observed.attachmentRevision??0)&&
       composeLiveInput.expectedUpdatedAt===observed.expectedUpdatedAt;
     try{
       const mode=await probeWebSendMode();
-      if(!current())throw new LocalizedError(t('compose.draftUnavailable'));
-      return await withWebDraftMutationLock(mode.ownerUserId,mode.mode==='real-v2',async()=>{
+      if(!current()||!expectedMode||expectedMode.mode!==mode.mode||expectedMode.ownerUserId!==mode.ownerUserId||expectedMode.schemaVersion!==mode.schemaVersion)
+        throw new LocalizedError(t('compose.draftUnavailable'));
+      if(mode.mode==='real-v2'){
+        const snapshot=composeTypedSnapshot;
+        const active=()=>current()&&composeTypedSnapshot===snapshot;
+        if(!snapshot||!intent||!editor||snapshot.ownerUserId!==mode.ownerUserId||snapshot.target.id!==scope||
+          snapshot.updatedAt!==observed.expectedUpdatedAt||snapshot.bodyRevision!==(observed.bodyRevision??null)||snapshot.attachmentRevision!==(observed.attachmentRevision??0))
+          throw new TypedComposeUnavailable();
+        assertDraftMutationProofs(mode.ownerUserId,scope);
+        let change:WebReadyFileChange;
+        if(intent.action==='add'){
+          const file=intent.file;
+          if(file.size>8*1024*1024||!webReadyFileName(file.name))throw new LocalizedError(t('compose.typedFileNameInvalid'));
+          const bytes=new Uint8Array(await file.arrayBuffer());
+          if(bytes.byteLength!==file.size||!active())throw new TypedComposeUnavailable();
+          change={action:'add',filename:file.name,contentType:webReadyFileMime(file.type),bytes};
+        }else change=intent;
+        const addresses=$state.snapshot(mailIdentityOptions.addresses);
+        const plan=await prepareWebReadyFileChange(mode,snapshot,change,addresses);
+        if(!active())throw new TypedComposeUnavailable();
+        const store=webTypedDraftStore(localStorage);
+        // Keep the exact proof before the one binary frame. The typed store
+        // checks its own pending operations under the shared owner lock,
+        // and the other two lanes are checked here within that same lock.
+        const writeCurrent=()=>active()&&!webReplyCreateStore(localStorage).list(mode.ownerUserId).length&&
+          !webLookupStore(localStorage).list(mode.ownerUserId).some(p=>p.draftId===scope);
+        const result=await commitWebTypedDraft(mode,plan,store,addresses,undefined,writeCurrent);
+        const unclear=()=>{
+          const error=new TypedDraftLookupRequired(result.proof,true);
+          // Ready-file operations change only attachment metadata. Text
+          // may already be dirty before admission (or during preparation
+          // of an add), even if no keystroke follows the network request.
+          if(active())typedEditorProof={editorId:editor,operationId:result.proof.operationId,isCurrent:()=>false};
+          else if(authenticated&&!authExpired)void refreshRealProofs();
+          return error;
+        };
+        if(result.kind!=='saved'||!active())throw unclear();
+        // Readback moves only attachment metadata. The child's ordinary
+        // merger keeps all local edits made after the saved snapshot.
+        try{store.dismiss(result.proof);}catch{throw unclear();}
+        const d=result.draft;
+        composeTypedSnapshot=d;
+        composeLastSavedSignature=serializeComposeInput(typedComposeInput(d));
+        try{readTypedDraftProofs(mode.ownerUserId);}catch{notify(t('compose.typedStorageUnavailable'),'warning',{persistent:true});}
+        applyComposeSaved({typed:d,message:d.message,bodyRevision:d.bodyRevision,attachments:d.attachments,attachmentRevision:d.attachmentRevision});
+        return {attachments:d.attachments,attachmentRevision:d.attachmentRevision,draftUpdatedAt:d.updatedAt};
+      }
+      return await withWebDraftMutationLock(mode.ownerUserId,false,async()=>{
         if(!current())throw new LocalizedError(t('compose.draftUnavailable'));
         assertDraftMutationProofs(mode.ownerUserId,scope);
         const result=await mutation();
@@ -3164,26 +3218,33 @@
         return result;
       });
     }catch(error){
-      if(error instanceof TypedDraftLookupRequired)typedSaveFailure(error);
+      if(error instanceof TypedDraftLookupRequired&&current())typedSaveFailure(error);
       throw error;
     }
   }
 
-  async function prepareComposeAttachments(input: ComposeInput) {
+  async function prepareComposeAttachments(input: ComposeInput,lane:'legacy'|'modern') {
     if (authExpired) throw new ClientApiError(401, 'AUTH_SESSION_EXPIRED', t('auth.sessionExpiredTitle'));
+    const expected=composeWriteMode,editor=composeSubmissionId,gen=workspaceAuthGeneration;
+    const sameMode=(mode:WebSendMode|null)=>!!mode&&!!expected&&mode.mode===expected.mode&&mode.ownerUserId===expected.ownerUserId&&mode.schemaVersion===expected.schemaVersion;
+    const current=()=>authenticated&&!authExpired&&composeOpen&&composeSubmissionId===editor&&workspaceAuthGeneration===gen&&sameMode(composeWriteMode);
+    if(!expected||!editor||(expected.mode==='real-v2'?'modern':'legacy')!==lane)throw new LocalizedError(t('compose.typedFileLaneChanged'));
     clearComposeAutosaveTimer();
     const pendingSave = composeSavePromise;
     if (pendingSave) await pendingSave;
-    if (draftConflict || !composeOpen || composeBusy || realComposerLocked || authExpired) {
-      throw new LocalizedError(t('compose.draftUnavailable'));
-    }
+    if (draftConflict || !current() || composeBusy || realComposerLocked) throw new LocalizedError(t('compose.draftUnavailable'));
+    // An upload's explicit pre-save belongs to the exact rendered lane. A
+    // fresh server mode change must stop BEFORE a legacy or modern save, not
+    // after a draft has already been created or changed in the wrong lane.
+    const mode=await probeWebSendMode();
+    if(!current()||!sameMode(mode))throw new LocalizedError(t('compose.typedFileLaneChanged'));
     if (pendingSave && composeLiveInput) input = mergePreparedComposeInput(input, composeLiveInput);
     composeAutosavePending = true;
     composeAutosaveStatus = 'saving';
     composeAutosaveMessage = t('compose.preparingAttachments');
     try {
-      const editor=composeSubmissionId;
-      const result = await persistComposeDraft(withCurrentComposePersistence(input),'attachment',()=>composeSubmissionId===editor);
+      const result = await persistComposeDraft(withCurrentComposePersistence(input),'attachment',current,mode);
+      if(!current())throw new LocalizedError(t('compose.draftUnavailable'));
       applyComposeSaved(result);
       syncComposeDraftState(
         result.message,
@@ -3194,6 +3255,7 @@
       );
       return composeLiveInput!;
     } catch (error) {
+      if(!current())throw error;
       if(typedSaveFailure(error))throw error;
       const conflict = draftConflictFromError(error, input);
       if (conflict) {
@@ -3204,7 +3266,7 @@
       composeAutosaveMessage = displayError(error, t('compose.prepareAttachmentsFailed'));
       throw error;
     } finally {
-      composeAutosavePending = false;
+      if(composeSubmissionId===editor&&workspaceAuthGeneration===gen)composeAutosavePending = false;
     }
   }
 
@@ -3241,12 +3303,19 @@
         if(action==='adopt'||!composeLiveInput)syncComposeDraftState(d.message,t('compose.statusSaved'),d.bodyRevision,d.attachments,d.attachmentRevision,d);
         else{
           composeDraftId=d.target.id;
+          composeTypedSnapshot=d;
           composeLiveInput=mergeSavedDraftMetadata(composeLiveInput,d.message,d.bodyRevision,d.attachments,d.attachmentRevision);
           composeLastSavedSignature=serializeComposeInput(typedComposeInput(d));
-          composeTouched=true;composeAutosaveStatus='dirty';composeAutosaveMessage=t('compose.typedManualSave');
+          // Metadata-only file recovery must retain the actual saved
+          // baseline and never classify preexisting local text as saved.
+          // Pending recipient chips remain in the child and still require
+          // explicit confirmation even if the parent's committed fields match.
+          const clean=pinned.kind.startsWith('file-')&&serializeComposeInput(composeLiveInput)===composeLastSavedSignature;
+          composeTouched=!clean;composeAutosaveStatus=clean?'saved':'dirty';
+          composeAutosaveMessage=t(clean?'compose.statusSaved':'compose.typedManualSave');
         }
       }else if(!composeOpen&&editor===composeSubmissionId&&origin===currentWorkspaceUrl.href){
-        openCompose(typedComposeMode(d),typedComposeInput(d));
+        openCompose(typedComposeMode(d),typedComposeInput(d),undefined,d);
       }else if(composeOpen&&editor===composeSubmissionId&&!realSaveUncertain&&!typedDraftLocked){
         // A different tab/editor's result must never overwrite these local
         // fields simply because both were new drafts without an assigned ID.
@@ -3281,7 +3350,7 @@
       window.addEventListener('storage',sync);
       return ()=>window.removeEventListener('storage',sync);
     }
-    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();closeForwardDialog();replyProofs=[];replyInactive=null;replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;});
+    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();closeForwardDialog();replyProofs=[];replyInactive=null;replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;composeTypedSnapshot=null;});
   });
 
   function cancelRealReview(){
@@ -4008,7 +4077,7 @@
       if(mode.mode==='real-v2'){
         const d=await readWebTypedDraft(mode,message.id,$state.snapshot(mailIdentityOptions.addresses));
         if(!request.isCurrent()||currentWorkspaceUrl.href!==context||!authenticated||authExpired)return;
-        openCompose(typedComposeMode(d),typedComposeInput(d));return;
+        openCompose(typedComposeMode(d),typedComposeInput(d),undefined,d);return;
       }
       const current = await fetchDraftDetail(message.id, request.signal);
       if (!request.isCurrent() || currentWorkspaceUrl.href !== context || !authenticated || authExpired) return;
@@ -4299,7 +4368,7 @@
       closeForwardDialog();
       if(result.kind==='saved'){
         const d=result.draft;
-        openCompose(typedComposeMode(d),typedComposeInput(d));
+        openCompose(typedComposeMode(d),typedComposeInput(d),undefined,d);
         if(result.forwardBinding&&files.length&&composeOpen&&composeSubmissionId&&composeDraftId===d.target.id){
           forwardFileSession={binding:result.forwardBinding,editorId:composeSubmissionId,generation:gen,url:currentWorkspaceUrl.href,files};
         }
@@ -5420,6 +5489,7 @@
           manualSaving={composeManualPending}
           savedAttachments={composeLiveInput?.attachments}
           savedAttachmentRevision={composeLiveInput?.attachmentRevision}
+          fileMode={composeWriteMode?.mode==='real-v2'?'modern':composeWriteMode?.mode==='legacy'?'legacy':'checking'}
           {authExpired}
           {profile}
           senderAddresses={mailIdentityOptions.addresses}

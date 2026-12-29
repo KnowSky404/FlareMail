@@ -1,6 +1,6 @@
 import { describe,expect,test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,type WebReadyFileChange,type WebTypedDraftProof } from './web-typed-draft';
+import { cancelWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,prepareWebTypedDraft,readWebTypedDraft,webTypedDraftStore,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,webReadyFileMime,webReadyFileName,type WebReadyFileChange,type WebTypedDraftProof } from './web-typed-draft';
 import { requestWebTypedDraft } from './web-real-send';
 import type { ComposeInput,MailAttachmentSummary,MailMessage,WorkspaceSnapshot } from '$lib/domain/mail';
 
@@ -426,6 +426,12 @@ describe('same-window typed original Forward file copy',()=>{
 
 
 describe('ready-file binary typed actions from exact saved editor',()=>{
+  test('browser local file metadata never silently changes the user-selected filename',()=>{
+    for(const name of ['报告.pdf','document.txt','a b.bin'])expect(webReadyFileName(name)).toBe(true);
+    for(const name of ['ｆｏｏ.txt','../note.txt','a?.txt',' note.txt','note.txt ','a\u0000.txt'])expect(webReadyFileName(name)).toBe(false);
+    for(const type of ['', 'unknown', 'text/plain; charset=utf-8', 'invalid/invalid/format'])expect(webReadyFileMime(type)).toBe('application/octet-stream');
+    expect(webReadyFileMime(' Image/PNG ')).toBe('image/png');
+  });
   test('binary path rejects loose JSON, wrong media type and query/external methods before fetch',()=>{
     for(const init of [{method:'POST',body:'{}',headers:{'content-type':'application/json'}},{method:'POST',body:new ArrayBuffer(8),headers:{'content-type':'application/json'}},{method:'POST',body:new ArrayBuffer(3),headers:{'content-type':'application/octet-stream'}},{method:'POST',body:new ArrayBuffer(4+16*1024+8*1024*1024+1),headers:{'content-type':'application/octet-stream'}},{method:'GET'},{method:'PUT',body:new ArrayBuffer(8),headers:{'content-type':'application/octet-stream'}}])expect(()=>requestWebTypedDraft(root+'/attachments',init)).toThrow();
     expect(()=>requestWebTypedDraft(root+'/attachments?extra=1',{method:'POST',body:new ArrayBuffer(8),headers:{'content-type':'application/octet-stream'}})).toThrow();
