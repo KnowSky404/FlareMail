@@ -931,6 +931,69 @@ verify HEAD metadata without transferring file contents. Removal schedules
 delayed cleanup. No synchronous R2 deletion occurs. Object checks cannot
 lock R2 against a later external change.
 
+### Download a selected draft attachment (schemas 50–52)
+
+Use `POST /api/workspace/composition/v1/attachments/export` only for an
+explicit user file action. The existing `/selection` response already
+contains all required metadata; no new discovery call, object URL or
+receipt is needed. The request uses the current authenticated Owner session
+and same-origin request protection, `Content-Type: application/json` (optional
+`charset=utf-8`), UTF-8 JSON up to 16 KiB, no query, content encoding, Range, conditional
+request or other attachment/receipt/proof headers. Copy the exact selected
+values and the complete ordered attachment list unchanged:
+
+```json
+{
+  "ownerUserId":"<owner>",
+  "target":{"entityKind":"draft","folder":"drafts","id":"<draft>","addressId":"<address>","domainId":"<domain>"},
+  "revision":"<selection revision>",
+  "expectedUpdatedAt":"<selection updatedAt>",
+  "bodyRevision":null,
+  "attachmentRevision":1,
+  "attachments":[{"id":"<file ID>","filename":"note.txt","contentType":"text/plain","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}],
+  "attachmentId":"<file ID>"
+}
+```
+
+A 200 is raw attachment bytes (including zero bytes), not JSON. Require
+exact `Content-Type: application/octet-stream`, `Content-Length` equal to
+the selected size, `X-Attachment-Id` equal to the selected ID,
+`X-Attachment-Revision: d1.<selection revision>` and `Content-Digest:
+sha-256=:<standard padded base64 of the selected SHA-256>:`. Verify actual
+bytes and length again on the device before preview, sharing or export. The
+server returns a safe `Content-Disposition: attachment` with ASCII fallback
+and complete UTF-8 `filename*`, private no-store, nosniff, no-referrer and
+sandboxed default-deny CSP. The selected filename and MIME are metadata,
+not evidence that the content is safe to interpret. Do not automatically
+render web/active content or interpret binary bytes using a claimed MIME.
+Keep an explicit safe native preview policy; otherwise offer ordinary
+file export to a user-selected destination. Scope temporary local files
+to the current Owner, instance and selection, and clear when no longer
+needed. No inline response or broad file access is granted.
+
+The server reuses the typed draft composition selection, covering the
+current session, managed sender, draft generation, body pointer, draft
+time, attachment counter, ordered file metadata and R2 versions. Reject
+foreign, shared, retired, non-ready, inline or ambiguous references and
+changed metadata. A file must retain its private scoped key, expected
+size, native SHA-256, version and upload lifecycle/attachment ID. The
+server checks the exact current R2 head and GET object, reads the complete
+selected file into a bounded buffer (at most 8 MiB), verifies byte count
+and SHA-256, then rechecks R2 versions, current schema/table/index/trigger capability
+and D1 selection before releasing any bytes. D1 and R2 have no distributed lock; a later independent change
+invalidates the selection. No request changes any draft, attachment, object,
+receipt, message state or delivery. No provider is called.
+
+Malformed input returns 400; old schemas or missing required storage
+return 503; conflicts, invalid/stale references or failed integrity checks
+return 409, with no bytes returned. Unauthenticated requests return 401,
+and unsupported body type/oversized JSON return 415/413. A transport or
+verification failure leaves no write to reconcile. Reinspect and present
+current state before the user retries; do not fall back to legacy message
+or raw-object routes. Reads require additional bounded HEAD checks for all
+selected files/body, one selected-object GET and byte verification. No
+migration, new binding, credential or send feature is enabled.
+
 ### Discover and build a single-recipient Reply (schemas 49–52)
 
 After the ordinary active Inbox selection, optionally check
