@@ -11,6 +11,12 @@ type Canonical={from:Choice;to:MailAddress[];cc:MailAddress[];bcc:MailAddress[];
 export type WebDraftLineage='manual'|'reply'|'replyAll'|'forward'|'unknown';
 export type WebTypedDraft=Readonly<{ownerUserId:string;lineage:WebDraftLineage;target:WebSendTarget;revision:string;updatedAt:string;bodyRevision:string|null;attachmentRevision:number;options:Choice[];content:Canonical;message:MailMessage;attachments:MailAttachmentSummary[]}>;
 function invalid():never{throw new ClientApiError(409,'WEB_TYPED_DRAFT_REQUIRED','The draft must be verified before saving.');}
+/** Only signaled after the exact active-draft owner/receipt and safe
+ * historical incomplete file summaries have been verified locally. Generic
+ * errors, missing scope, malformed data and ready R2 failures never grant it. */
+export class WebIncompleteDraftFiles extends ClientApiError{
+  constructor(){super(409,'WEB_INCOMPLETE_DRAFT_FILES','This verified active draft contains incomplete attachment attempts.');}
+}
 const dict=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const exact=(v:unknown,keys:string[]):v is Record<string,unknown>=>dict(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const whole=(re:RegExp,v:unknown):v is string=>typeof v==='string'&&re.exec(v)?.[0]===v;
@@ -79,11 +85,24 @@ export async function readWebTypedDraft(mode:WebSendMode,draft:string,addresses:
   if(!exact(d,['message','html','bodyRevision','attachmentRevision','attachments','receipt'])||!dict(d.message)||d.html!==''||
     !(d.bodyRevision===null||id(d.bodyRevision))||!count(d.attachmentRevision)||!Array.isArray(d.attachments))invalid();
   const m=d.message,a=scopedAddress(addresses,m.senderAddressId),target=targetFor(draft,{addressId:a.id,domainId:a.domainId});
-  if(m.id!==draft||m.folder!=='drafts'||m.source!=='workspace'||m.ownerUserId!==undefined&&m.ownerUserId!==user||m.fromEmail!==a.email||!iso(m.sentAt)||m.html!=='')invalid();
+  if(m.id!==draft||m.folder!=='drafts'||m.source!=='workspace'||m.entityKind!==undefined&&m.entityKind!=='draft'||m.ownerUserId!==undefined&&m.ownerUserId!==user||m.fromEmail!==a.email||!mailbox({name:m.fromName,email:m.fromEmail})||!iso(m.sentAt)||m.html!=='')invalid();
   const t=validateThread(m);
   if(!d.attachments.every(x=>exact(x,['id','filename','contentType','size','inline','contentId','disposition','state','sha256'])&&x.contentId===null&&x.disposition==='attachment'))invalid();
-  const pins=attachmentPins(d.attachments);
   if(!same(d.receipt,{version:1,ownerUserId:user,entityKind:'draft',folder:'drafts',id:draft,status:'active',updatedAt:m.sentAt,bodyRevision:d.bodyRevision,attachmentRevision:d.attachmentRevision}))invalid();
+  // Prove common active-detail shape before distinguishing incomplete from
+  // ready files. A malformed normal draft must not gain a recovery choice.
+  if(!list(m.toAddresses)||!list(m.ccAddresses)||!list(m.bccAddresses)||!list(m.replyToAddresses)||
+    !clean(m.subject,MAIL_LIMITS.subject)||/[\p{Cc}]/u.test(m.subject)||!clean(m.body,1024*1024)||
+    m.toEmail!==(m.toAddresses[0]?.email??'')||!clean(m.toName,800)||!clean(m.preview,2048)||typeof m.read!=='boolean'||typeof m.starred!=='boolean'||
+    !Array.isArray(m.labels)||m.labels.length>32||!m.labels.every(v=>clean(v,256))||m.deliveryStatus!=='draft'||m.hasAttachments!==Boolean(d.attachments.length))invalid();
+  if(d.attachments.some(f=>f.state==='failed'||f.state==='uploading')){
+    if(d.attachments.length>10||!d.attachments.every(f=>draftId(f.id)&&webReadyFileName(f.filename)&&validMime(f.contentType)&&count(f.size)&&f.size<=8*1024*1024&&
+      f.inline===false&&f.contentId===null&&f.disposition==='attachment'&&
+      (f.state==='ready'&&sha(f.sha256)||(f.state==='failed'||f.state==='uploading')&&(f.sha256===null||sha(f.sha256))))||
+      new Set(d.attachments.map(f=>f.id)).size!==d.attachments.length)invalid();
+    throw new WebIncompleteDraftFiles();
+  }
+  const pins=attachmentPins(d.attachments);
   const s=await api(root+'/selection',json({ownerUserId:user,target}));
   if(!exact(s,['version','ownerUserId','target','revision','subject','archivedAt','from','options','to','cc','replyTo','hasBcc','body','updatedAt','bodyRevision','attachmentRevision','attachments'])||
     s.version!==1||s.ownerUserId!==user||!same(s.target,target)||!sha(s.revision)||s.archivedAt!==null||!choice(s.from)||!s.from.canSend||s.from.addressId!==a.id||s.from.domainId!==a.domainId||s.from.email!==m.fromEmail||s.from.name!==m.fromName||
@@ -91,7 +110,6 @@ export async function readWebTypedDraft(mode:WebSendMode,draft:string,addresses:
     !list(s.to)||!list(s.cc)||!list(s.replyTo)||!list(m.bccAddresses)||s.hasBcc!==(m.bccAddresses.length>0)||!same(m.toAddresses,s.to)||!same(m.ccAddresses,s.cc)||!same(m.replyToAddresses,s.replyTo)||
     !clean(s.subject,MAIL_LIMITS.subject)||/[\p{Cc}]/u.test(s.subject)||!clean(s.body,1024*1024)||m.subject!==projectedSubject(s.subject)||
     (m.body!==s.body&&!(d.bodyRevision===null&&m.body===s.body.trim()))||s.updatedAt!==m.sentAt||s.bodyRevision!==d.bodyRevision||s.attachmentRevision!==d.attachmentRevision||!files(s.attachments)||!same(s.attachments,pins))invalid();
-  if(m.toEmail!==(s.to[0]?.email??'')||!clean(m.toName,800)||!clean(m.preview,2048)||typeof m.read!=='boolean'||typeof m.starred!=='boolean'||!Array.isArray(m.labels)||m.labels.length>32||!m.labels.every(v=>clean(v,256))||m.deliveryStatus!=='draft'||m.hasAttachments!==Boolean(pins.length))invalid();
   let lineage:WebDraftLineage='unknown';
   if(mode.schemaVersion===56){
     const r=await api(lineageRoot+'/draft-lineage',json({ownerUserId:user,target,revision:s.revision}));
@@ -489,6 +507,7 @@ type FailedFileSummary=Readonly<{id:string;filename:string;contentType:string;si
 export type WebFailedFileRecovery=Readonly<{version:1;ownerUserId:string;target:WebSendTarget;schemaVersion:number;revision:string;updatedAt:string;bodyRevision:string|null;
   attachmentRevision:number;readyCount:number;failed:readonly FailedFileSummary[];status:'failed'|'clear'|'uploading'}>;
 const recoverySelections=new WeakSet<WebFailedFileRecovery>();
+const verifiedRecoveryTargets=new WeakSet<WebFailedFileRecovery>();
 const failedSummary=(v:unknown):v is FailedFileSummary=>exact(v,['id','filename','contentType','size'])&&draftId(v.id)&&webReadyFileName(v.filename)&&validMime(v.contentType)&&count(v.size)&&v.size<=8*1024*1024;
 async function readWebFailedRecoveryTarget(mode:WebSendMode,target:WebSendTarget,api:API):Promise<WebFailedFileRecovery>{
   const user=owner(mode);target=structuredClone(target);
@@ -501,7 +520,7 @@ async function readWebFailedRecoveryTarget(mode:WebSendMode,target:WebSendTarget
     new Set(d.failed.map(f=>f.id)).size!==d.failed.length||
     (d.failed.length?d.status!=='failed':d.status!=='clear'&&d.status!=='uploading'))invalid();
   const value=freeze(structuredClone(d)) as WebFailedFileRecovery;
-  recoverySelections.add(value);return value;
+  recoverySelections.add(value);verifiedRecoveryTargets.add(value);return value;
 }
 /** Only after an explicit current Drafts row selection; no inferred origin
  * from a body error, incomplete file ID, or a previous browser's proof. */
@@ -510,6 +529,13 @@ export function selectWebFailedFileRecovery(mode:WebSendMode,message:MailMessage
   if(message.folder!=='drafts'||message.source!=='workspace'||message.entityKind!==undefined&&message.entityKind!=='draft'||message.archivedAt||!draftId(message.id))invalid();
   const selected=scopedAddress(addresses,message.senderAddressId);
   return readWebFailedRecoveryTarget(mode,targetFor(message.id,{addressId:selected.id,domainId:selected.domainId}),api);
+}
+/** Explicit read-only refresh of a target previously verified by this
+ * client. Does not bypass the shared pending-proof write admission. */
+export function refreshWebFailedFileRecovery(mode:WebSendMode,previous:WebFailedFileRecovery,api:API=requestWebTypedDraft){
+  mode=requireWebModernDraftMode(mode);
+  if(!verifiedRecoveryTargets.has(previous)||owner(mode)!==previous.ownerUserId||mode.schemaVersion!==previous.schemaVersion)invalid();
+  return readWebFailedRecoveryTarget(mode,previous.target,api);
 }
 export type WebFailedFileAbandonPlan=Readonly<{ownerUserId:string;schemaVersion:number;draftId:string;operationId:string}>;
 const abandonPlans=new WeakMap<WebFailedFileAbandonPlan,{bytes:string;selection:WebFailedFileRecovery;attachmentId:string;remaining:readonly FailedFileSummary[]}>();

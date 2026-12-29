@@ -518,3 +518,25 @@ status becomes `clear`. A later user action must independently read the
 current normal typed draft and ready object pins before editing or sending.
 No rendered caller yet; the explicit recovery panel and its separate proof
 lookup UI follow in the next batch. No deployment or genuine mail.
+
+## F4C.2B rendered failed-file recovery panel (source only)
+
+An explicit current Drafts edit action enters the recovery panel only after
+the normal strict typed open verifies the current managed active detail and
+finds a bounded, well-formed incomplete-file projection. Generic auth,
+ownership, malformed-detail or ready-object verification failures do not
+trigger this fallback. The independently authenticated recovery selection,
+current editor/session and owner mutation lock guard each file choice.
+Uploading is read-only; one definitely failed file can be explicitly
+confirmed for abandonment while all ready files, body and other files remain
+untouched. Pending typed, source and real-send proofs block admission.
+
+After a lost acknowledgment the panel and the persistent pending strip
+offer only the exact issued-schema GET to check the original operation,
+not another abandonment or upload. The recovery result is a metadata
+selection, never a normal draft. A clear selection stays in the panel
+until an explicit independent normal typed open verifies the current draft
+generation, identity and ready file pins. No automatic editor adoption,
+send, physical object cleanup or legacy fallback. Historical uploading
+recovery remains unsupported; no production or shared PRE migration or
+deployment is authorized by this source work.
