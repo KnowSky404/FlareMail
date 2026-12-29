@@ -1,7 +1,7 @@
 /** Local synthetic browser fixture entry (never imported by the app). */
 import { probeWebSendMode,requestWebReply } from '../../src/lib/client/web-real-send';
 import { fetchMailboxPage,fetchInboundDetail,fetchMessageBody } from '../../src/lib/client/workspace-api';
-import { cancelWebForwardPreview,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,selectWebForwardFile,prepareWebForwardCopy,prepareWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,readWebTypedDraft,webTypedDraftStore,type WebTypedDraft,type WebForwardPreview,type WebForwardBinding,type WebForwardFileChoice } from '../../src/lib/client/web-typed-draft';
+import { cancelWebForwardPreview,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,prepareWebTypedDraft,commitWebTypedDraft,lookupWebTypedDraft,readWebTypedDraft,webTypedDraftStore,type WebTypedDraft,type WebForwardPreview,type WebForwardBinding,type WebForwardFileChoice,type WebReadyFileChange } from '../../src/lib/client/web-typed-draft';
 import type { ComposeInput,WorkspaceSnapshot } from '../../src/lib/domain/mail';
 const owner='synthetic-owner',addressId='synthetic-address',domainId='synthetic-domain';
 const directory=[{id:addressId,domainId,email:'owner@native.test',displayName:'Synthetic owner',lifecycleStatus:'active',sendEnabled:true,isDefaultSender:true,domainEnabled:true,resendStatus:'verified',resendSendingStatus:'enabled',resendCheckedAt:'2026-12-29T00:00:00.000Z',resendCheckFailed:false,sendReady:true}] as const satisfies WorkspaceSnapshot['mailIdentityOptions']['addresses'];
@@ -162,4 +162,32 @@ async function checkCopyPending(){
   const mode=await probeWebSendMode(),pending=store().list(owner);assert(pending.length===1&&pending[0].kind==='forward-copy');
   const r=await lookupWebTypedDraft(mode,pending[0],directory);assert(r.kind==='lookup-only'&&store().list(owner).length===1);return r.kind;
 }
-Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable,reviewForward,cancelForward,createForward,recoverForward,checkForwardPending,seedExistingReplyAll,reviewCopy,createCopy,recoverCopy,checkCopyPending}});
+let currentReadyDraft:WebTypedDraft|null=null,pendingReadyPlan:Awaited<ReturnType<typeof prepareWebReadyFileChange>>|null=null;
+async function startReadyDraft(subject:string){
+  const mode=await probeWebSendMode(),prepared=await prepareWebTypedDraft(mode,'manual-new',{...initial,subject},directory);
+  if(prepared.kind!=='planned')throw Error('expected draft create');
+  const r=await commitWebTypedDraft(mode,prepared.plan,store(),directory);
+  if(r.kind!=='saved')throw Error('manual draft not verified');
+  currentReadyDraft=r.draft;store().dismiss(r.proof);return {draftId:r.draft.target.id,revision:r.draft.attachmentRevision};
+}
+async function observeReadyDraft(id:string){const mode=await probeWebSendMode();currentReadyDraft=await readWebTypedDraft(mode,id,directory);return currentReadyDraft.content.attachments;}
+async function prepareReadyChange(change:{action:'add';filename:string;contentType:string;bytes:number[]}|{action:'rename';attachmentId:string;filename:string}|{action:'remove';attachmentId:string}){
+  const mode=await probeWebSendMode(),d=currentReadyDraft;if(!d)throw Error('missing observed draft');
+  const request:WebReadyFileChange=change.action==='add'?{...change,bytes:Uint8Array.from(change.bytes)}:change;
+  pendingReadyPlan=await prepareWebReadyFileChange(mode,d,request,directory);
+}
+async function commitReadyChange(lost:boolean){
+  const mode=await probeWebSendMode(),plan=pendingReadyPlan;if(!plan)throw Error('missing ready-file plan');pendingReadyPlan=null;
+  const r=await commitWebTypedDraft(mode,plan,store(),directory);
+  if(lost){if(r.kind!=='lookup-only')throw Error('file ACK unexpectedly verified');return {operationId:r.proof.operationId,kind:r.proof.kind};}
+  if(r.kind!=='saved')throw Error('file action not verified');
+  currentReadyDraft=r.draft;store().dismiss(r.proof);return {draftId:r.draft.target.id,revision:r.draft.attachmentRevision,files:r.draft.content.attachments,body:r.draft.content.body,bcc:r.draft.content.bcc};
+}
+async function recoverReadyChange(active:boolean){
+  const mode=await probeWebSendMode(),pending=store().list(owner);assert(pending.length===1&&pending[0].kind.startsWith('file-'));
+  const r=await lookupWebTypedDraft(mode,pending[0],directory);
+  if(!active){assert(r.kind==='lookup-only');return r.kind;}
+  if(r.kind!=='saved')throw Error('file operation not received');
+  currentReadyDraft=r.draft;store().dismiss(r.proof);return {draftId:r.draft.target.id,revision:r.draft.attachmentRevision,files:r.draft.content.attachments};
+}
+Object.assign(window,{__flaremailTypedSynthetic:{start,recover,startDurable,recoverDurable,reviewForward,cancelForward,createForward,recoverForward,checkForwardPending,seedExistingReplyAll,reviewCopy,createCopy,recoverCopy,checkCopyPending,startReadyDraft,observeReadyDraft,prepareReadyChange,commitReadyChange,recoverReadyChange}});
