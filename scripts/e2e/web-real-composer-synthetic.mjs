@@ -10,8 +10,8 @@ import { chromium } from '@playwright/test';
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const dir=resolve(root,'worker/.cloudflare/output/v1/workers/default');
-const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
-const schema=arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56'].includes(arg)?56:55;
+const arg=process.argv[2]??'';assert(process.argv.length<=3&&['','--legacy52','--closed54','--closed55','--reply55','--reply56','--manual56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56','--typed55','--typed56'].includes(arg),'fixed local fixtures only');
+const schema=arg==='--legacy52'?52:arg==='--closed54'?54:['--typed56','--manual56','--reply56','--guard56','--lifecycle56','--forward56','--forward-ui56','--source-gates56'].includes(arg)?56:55;
 const local=JSON.parse(await readFile(resolve(root,'cloudflare.local.json'),'utf8'));
 assert.equal(local.vars.APP_ENV,'development');
 const plugin=createRequire(await realpath(resolve(root,'node_modules/@cloudflare/vite-plugin/dist/index.mjs')));
@@ -49,7 +49,7 @@ const config=convertV4MiniflareOptions({
     assert.equal(request.headers.get('authorization'),'Bearer re_SYNTHETIC_INVALID_ONLY_NOT_A_REAL_KEY');
     const body=await request.json();providerCalls.push(body);
     if(body.subject==='Synthetic unknown')return new Response(null,{status:503});
-    return Response.json({id:'12345678-1234-4abc-8abc-123456789abc'});
+    return Response.json({id:'12345678-1234-4abc-8abc-'+(0x123456789abb+providerCalls.length).toString(16).padStart(12,'0')});
   }
 });
 assert.equal(config.workers.length,1);assert.equal(config.workers[0].dev.outboundService.type,'fetcher');
@@ -73,7 +73,7 @@ try{
   await run("INSERT INTO workspace_auth_credentials VALUES(?,'syntheticowner',?,?)",owner,hash,new Date().toISOString());
   await run("INSERT INTO mail_domains(id,owner_user_id,domain_name,cloudflare_zone_id,worker_name,enabled,resend_status,resend_sending_status,resend_checked_at) VALUES(?,?,'native.test','synthetic-zone','flaremail',1,'verified','enabled',?)",domainId,owner,new Date().toISOString());
   await run("INSERT INTO mail_addresses(id,owner_user_id,domain_id,email,local_part,display_name,signature,receive_enabled,send_enabled,lifecycle_status,routing_state,routing_owner,is_default_sender) VALUES(?,?,?,'owner@native.test','owner','Synthetic owner','Synthetic signature',1,1,'active','active','flaremail',1)",addressId,owner,domainId);
-  if(arg==='--forward56'){
+  if(arg==='--forward56'||arg==='--forward-ui56'||arg==='--source-gates56'){
     for(const [id,subject] of [['fwd-source-inbox','Synthetic Inbox forward'],['fwd-source-lost','Synthetic lost forward'],['fwd-source-inactive','Synthetic inactive forward']]){
       const raw=Buffer.from(['From: Source Author <author@external.test>','To: owner@native.test, Other <other@external.test>','Cc: Team <team@external.test>','Message-ID: <'+id+'@external.test>','Subject: '+subject,'MIME-Version: 1.0','Content-Type: text/plain; charset=utf-8','','Synthetic forwarded body 中文 e\u0301',''].join('\r\n'));
       const response=await fetch(new URL('/cdn-cgi/local/email?from=author%40external.test&to=owner%40native.test',endpoint),{method:'POST',body:raw,headers:{'content-type':'message/rfc822'},redirect:'error'});
@@ -81,6 +81,9 @@ try{
     }
     // Historical Sent projection only; no provider or real mail is invoked to seed it.
     await run("INSERT INTO workspace_messages(id,user_id,folder,direction,from_name,from_email,to_name,to_email,to_json,subject,body,text_body,sent_at,sender_address_id) VALUES(?,?,'sent','outbound','Synthetic owner','owner@native.test','Prior recipient','other@external.test',?,'Synthetic Sent forward','Synthetic Sent body','Synthetic Sent body',?,?)",'forward-sent',owner,JSON.stringify([{name:'Prior recipient',email:'other@external.test'}]),new Date().toISOString(),addressId);
+  }
+  if(arg==='--source-gates56'){
+    await run("INSERT INTO workspace_drafts(id,user_id,from_name,from_email,sender_address_id,to_email,to_json,subject,body,updated_at) VALUES(?,?,'Synthetic owner','owner@native.test',?,'reader@external.test',?,'Synthetic unknown draft lineage','Old legacy text',?)",'unknown-source-draft',owner,addressId,JSON.stringify([{name:'Reader',email:'reader@external.test'}]),new Date().toISOString());
   }
   if(arg==='--reply55'||arg==='--reply56'){
     async function ingest(id,subject,replyHeader){
@@ -151,7 +154,12 @@ try{
       if(req.method()==='POST'&&u.pathname==='/api/workspace/composition/v2/draft-lineage')typedClassifies++;
     }
     if(u.pathname==='/api/workspace/composition/v1/create/from-source'&&req.method()==='POST'){
-      if(arg==='--forward56'){
+      if(arg==='--source-gates56'){
+        // One fixture-only Reply All created as if from a different source
+        // client. The rendered app must never create/send one automatically.
+        const c=JSON.parse(req.postData());assert.equal(c.mode,'replyAll');replyCreatePosts++;return route.continue();
+      }
+      if(arg==='--forward56'||arg==='--forward-ui56'){
         forwardCreatePosts++;
         const body=req.postData(),command=JSON.parse(body);
         assert.deepEqual({mode:command.mode,includeText:command.includeText,attachments:command.attachments},{mode:'forward',includeText:true,attachments:[]});
@@ -259,6 +267,100 @@ try{
     assert.equal((await first('SELECT count(*) AS n FROM workspace_attachments')).n,0);
     assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
     console.log('PASS actual schema56 browser Forward core: Inbox and historical Sent selection+explicit text/no recipients/files, cancel read-only, 4 exact create proofs and forward lineage, lost ACK reload durable active/inactive after transient expiry, stale source refused and exact GET-only, 0 legacy/provider/external.');
+  }else if(arg==='--source-gates56'){
+    await page.getByText('Synthetic Inbox forward',{exact:true}).first().click();
+    await page.getByRole('button',{name:'回复全部',exact:true}).last().click();
+    await page.getByText(/真实发送的全部回复尚未完成独立核对/).first().waitFor();assert.equal(replyCreatePosts,0);assert.equal(typedCreates,0);
+    while(await page.locator('.toast button.dismiss').count())await page.locator('.toast button.dismiss').first().click();
+    const fixture=spawnSync('bun',['build',resolve(root,'scripts/e2e/web-typed-draft-browser-entry.ts'),'--target=browser','--format=iife'],{cwd:root,encoding:'utf8',maxBuffer:2*1024*1024});
+    assert.equal(fixture.status,0);const fixtureUrl=new URL('/__local_synthetic_typed_draft.js',endpoint).href;
+    await context.route(fixtureUrl,r=>r.fulfill({status:200,contentType:'application/javascript',body:fixture.stdout}));
+    await page.addScriptTag({url:fixtureUrl});
+    const replyAllId=await page.evaluate(()=>window.__flaremailTypedSynthetic.seedExistingReplyAll('Synthetic Inbox forward'));
+    assert.equal((await first('SELECT kind FROM workspace_draft_lineage WHERE draft_id=?',replyAllId)).kind,'replyAll');
+    assert.equal(replyCreatePosts,1);
+    for(const [id,subject] of [['unknown-source-draft','Synthetic unknown draft lineage'],[replyAllId,'Re: Synthetic Inbox forward']]){
+      await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
+      await page.getByRole('button',{name:/^草稿箱(?: |$)/}).first().click();await page.getByText(subject,{exact:true}).first().click();
+      const editor=page.locator('#compose-dialog'),resume=page.getByRole('button',{name:'继续编辑草稿',exact:true});await editor.or(resume).first().waitFor();if(await resume.isVisible().catch(()=>false))await resume.click();await editor.waitFor();
+      const before=await first('SELECT body,updated_at FROM workspace_drafts WHERE id=?',id);assert(before);
+      await editor.locator('#compose-body').fill('Must not be sent');
+      await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
+      await page.getByText(/仅发送已核对的新建/).first().waitFor();
+      assert.equal(await page.locator('#real-send-review').count(),0);assert.deepEqual(await first('SELECT body,updated_at FROM workspace_drafts WHERE id=?',id),before);
+      assert.equal(typedPatches,0);assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);
+    }
+    assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS rendered schema56 source gates: Reply All entry does not create, existing actual typed ReplyAll and unknown legacy lineage drafts cannot auto-save/send or become manual; drafts unchanged, 0 provider/legacy/external.');
+  }else if(arg==='--forward-ui56'){
+    const preview=page.locator('#verified-forward-preview'),editor=page.locator('#compose-dialog'),review=page.locator('#real-send-review'),result=page.locator('#real-send-result');
+    async function forward(folder,subject){
+      const back=page.getByRole('button',{name:'返回邮件列表',exact:true});if(await back.isVisible().catch(()=>false))await back.click();
+      if(folder==='sent')await page.getByRole('button',{name:/^已发送(?: |$)/}).first().click();
+      await page.getByText(subject,{exact:true}).first().click();
+      await page.getByRole('button',{name:'转发',exact:true}).last().click();await preview.waitFor();
+      const text=await preview.innerText();assert(text.includes('创建草稿后由你填写')&&text.includes('原附件不会自动带入')&&text.includes('Fwd: '+subject));
+    }
+    async function recipient(mail){
+      await editor.locator('#compose-to').fill(mail);await editor.locator('#compose-to').press('Enter');
+      await editor.getByRole('button',{name:'移除收件人 '+mail,exact:true}).waitFor();
+    }
+    await page.setViewportSize({width:390,height:844});
+    await forward('inbox','Synthetic Inbox forward');
+    const box=await preview.boundingBox();assert(box&&box.x>=0&&box.x+box.width<=390);
+    if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-forward-preview-mobile.png')});
+    assert.equal(forwardCreatePosts,0);await preview.getByRole('button',{name:'取消',exact:true}).click();await preview.waitFor({state:'detached'});assert.equal(forwardCreatePosts,0);
+    await forward('inbox','Synthetic Inbox forward');
+    await preview.getByRole('button',{name:'创建转发草稿',exact:true}).click();await editor.waitFor();
+    assert.equal(forwardCreatePosts,1);assert.equal(forwardProofBeforePost,1);assert.equal(await editor.locator('#compose-to').inputValue(),'');
+    assert(!(await editor.innerText()).includes('other@external.test'));assert(await editor.getByRole('button',{name:'发送邮件',exact:true}).isDisabled());
+    assert((await editor.locator('#compose-body').inputValue()).includes('Synthetic forwarded body'));
+    await page.setViewportSize({width:1280,height:900});await recipient('new@external.test');
+    await editor.getByRole('button',{name:'添加抄送',exact:true}).click();await editor.locator('#compose-cc').fill('copy@external.test');await editor.locator('#compose-cc').press('Enter');
+    await editor.getByRole('button',{name:'添加密送',exact:true}).click();await editor.locator('#compose-bcc').fill('blind@external.test');await editor.locator('#compose-bcc').press('Enter');
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();await review.waitFor();
+    const rt=await review.innerText();for(const exact of ['new@external.test','copy@external.test','blind@external.test','Synthetic forwarded body','Synthetic signature'])assert(rt.includes(exact));
+    assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);assert.equal(typedPatches,1);
+    await review.getByRole('button',{name:'确认发送一次',exact:true}).click();await result.waitFor();assert((await result.innerText()).includes('尚不代表送达'));
+    assert.equal(confirmCalls,1);assert.equal(providerCalls.length,1);assert(providerCalls[0].to[0].includes('new@external.test'));assert.equal(providerCalls[0].to.length,1);
+    assert(providerCalls[0].cc[0].includes('copy@external.test'));assert(providerCalls[0].bcc[0].includes('blind@external.test'));
+    assert.equal(providerCalls[0].headers?.['In-Reply-To'],undefined);assert.equal(providerCalls[0].headers?.References,undefined);
+    await result.getByRole('button',{name:'关闭',exact:true}).last().click();await result.waitFor({state:'detached'});
+    loseForwardAck=true;await forward('sent','Synthetic Sent forward');
+    await preview.getByRole('button',{name:'创建转发草稿',exact:true}).click();await preview.waitFor({state:'detached'});
+    const pending=page.getByRole('region',{name:'待核对的发送操作'});
+    await pending.getByRole('button',{name:/查询保存结果/}).waitFor();
+    const p=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('flaremail:typed-draft:v1:')).map(k=>JSON.parse(localStorage.getItem(k)))[0]);
+    assert.equal(p.kind,'forward-create');const durable=await first('SELECT draft_id,kind FROM workspace_draft_lineage WHERE operation_id=?',p.operationId);assert.equal(durable.kind,'forward');
+    await run('DELETE FROM workspace_draft_create_operations WHERE operation_id=?',p.operationId);
+    await page.reload();await page.getByRole('main',{name:'邮件工作区'}).waitFor();
+    await pending.getByRole('button',{name:/查询保存结果/}).click();await editor.waitFor();
+    assert.equal(forwardCreatePosts,2);assert.equal(durableLookups,1);assert.equal(await editor.locator('#compose-to').inputValue(),'');
+    assert((await editor.locator('#compose-body').inputValue()).includes('Synthetic Sent body'));
+    await recipient('sent-forward@external.test');await editor.getByRole('button',{name:'保存草稿',exact:true}).click();await editor.waitFor({state:'detached'});
+    await page.getByRole('button',{name:/^草稿箱(?: |$)/}).first().click();await page.getByText('Fwd: Synthetic Sent forward',{exact:true}).first().click();
+    const resume=page.getByRole('button',{name:'继续编辑草稿',exact:true});await editor.or(resume).first().waitFor();if(await resume.isVisible().catch(()=>false))await resume.click();await editor.waitFor();
+    await editor.getByRole('button',{name:'移除收件人 sent-forward@external.test',exact:true}).waitFor();
+    await editor.locator('#compose-body').fill('Edited from reopened forwarded draft');
+    await editor.getByRole('button',{name:'发送邮件',exact:true}).click();await review.waitFor();
+    assert((await review.innerText()).includes('Edited from reopened forwarded draft'));await review.getByRole('button',{name:'确认发送一次',exact:true}).click();await result.waitFor();
+    assert((await result.innerText()).includes('尚不代表送达'));assert.equal(confirmCalls,2);assert.equal(providerCalls.length,2);assert(providerCalls[1].to[0].includes('sent-forward@external.test'));
+    assert.equal(providerCalls[1].headers?.['In-Reply-To'],undefined);assert.equal(providerCalls[1].headers?.References,undefined);
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_messages WHERE subject='Synthetic Sent forward'")).n,1);
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_messages WHERE subject IN ('Fwd: Synthetic Inbox forward','Fwd: Synthetic Sent forward') AND folder='sent'")).n,2);
+    assert.equal(forwardCreatePosts,2);assert.equal(forwardProofBeforePost,2);assert.equal(legacyDraftWrites,0);assert.equal(legacyCalls,0);assert.equal(typedCreates,0);assert.equal(typedPatches,3);
+    if(saveEvidence)await page.screenshot({path:resolve(saveEvidence,'web-forward-accepted.png')});
+    await result.getByRole('button',{name:'关闭',exact:true}).last().click();await result.waitFor({state:'detached'});
+    await page.getByRole('button',{name:/^收件箱(?: |$)/}).first().click();
+    loseForwardAck=false;await forward('inbox','Synthetic lost forward');
+    await run("UPDATE email_messages SET subject='Changed after rendered preview' WHERE message_id='<fwd-source-lost@external.test>'");
+    await preview.getByRole('button',{name:'创建转发草稿',exact:true}).click();await preview.waitFor({state:'detached'});
+    await pending.getByRole('button',{name:/查询保存结果/}).waitFor();await pending.getByRole('button',{name:/查询保存结果/}).click();
+    await page.getByText(/草稿保存待核对/).first().waitFor();assert.equal(await editor.count(),0);
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_draft_lineage WHERE kind='forward'")).n,2);
+    assert.equal(forwardCreatePosts,3);assert.equal(confirmCalls,2);assert.equal(providerCalls.length,2);assert.equal(durableLookups,2);assert.equal(legacyDraftWrites,0);
+    assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
+    console.log('PASS rendered Workerd56 Inbox/Sent Forward: mobile quote review/cancel, no automatic recipients/files, explicit To/Cc/Bcc and preview, 2 accepted synthetic submissions with no thread, lost forward ACK durable GET + ordinary reopened lineage, stale source create/GET-only rejected, zero legacy/external.');
   }else if(arg==='--lifecycle56'){
     const editor=await compose('Synthetic retired editor');
     await editor.getByLabel('选择附件').setInputFiles({name:'old.txt',mimeType:'text/plain',buffer:Buffer.from('old synthetic file')});
@@ -552,13 +654,16 @@ try{
     const pending=page.getByRole('region',{name:'待核对的发送操作'});
     await pending.getByRole('button',{name:/查询草稿/}).click();await editor.waitFor();
     assert.equal(replyCreateGets,1);assert.equal(replyCreatePosts,2);assert.equal(providerCalls.length,schema===56?1:0);
-    await page.getByText('已找回原草稿。当前会话没有原件核对证据，暂不能直接真实发送。',{exact:true}).first().waitFor();
-    await editor.locator('#compose-body').fill('Unverified recovered reply test');
+    await page.getByText(schema===56?'回复草稿已找回，发送前会重新核对当前草稿与收件人。':'已找回原草稿。当前会话没有原件核对证据，暂不能直接真实发送。',{exact:true}).first().waitFor();
+    await editor.locator('#compose-body').fill('Recovered reply review test');
     await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
-    await page.getByText(/当前仅支持已核对的纯文本手动草稿/).first().waitFor();
+    const reopenedReview=page.locator('#real-send-review');
+    if(schema===56){
+      await reopenedReview.waitFor();assert((await reopenedReview.innerText()).includes('reply@external.test'));
+      await reopenedReview.getByRole('button',{name:'取消',exact:true}).click();await reopenedReview.waitFor({state:'detached'});
+    }else await page.getByText(/仅发送已核对的新建/).first().waitFor();
     assert.equal(confirmCalls,schema===56?1:0);assert.equal(legacyCalls,0);assert.equal(legacyDraftWrites,0);assert.equal(providerCalls.length,schema===56?1:0);
-    // Reload closes the recovered unverified editor. Open that exact saved
-    // draft through the ordinary Drafts entry; no local authority can survive.
+    // No ephemeral original creation grant survives ordinary Drafts reopen.
     await page.reload();await page.setViewportSize({width:1280,height:900});
     await page.getByRole('main',{name:'邮件工作区'}).waitFor();
     await page.getByRole('button',{name:/^草稿箱(?: |$)/}).first().click();
@@ -568,14 +673,20 @@ try{
     if(await continueDraft.isVisible().catch(()=>false))await continueDraft.click();
     await editor.waitFor();
     await editor.getByRole('button',{name:'移除收件人 reply@external.test',exact:true}).waitFor();
-    await editor.locator('#compose-body').fill('Explicit ordinary reopened draft attempt');
+    await editor.locator('#compose-body').fill('Explicit ordinary reopened reply');
     await editor.getByRole('button',{name:'发送邮件',exact:true}).click();
-    await page.getByText(/当前仅支持已核对的纯文本手动草稿/).first().waitFor();
-    assert.equal(await page.locator('#real-send-review').count(),0);
-    assert.equal(confirmCalls,schema===56?1:0);assert.equal(legacyCalls,0);assert.equal(legacyDraftWrites,0);assert.equal(providerCalls.length,schema===56?1:0);
+    if(schema===56){
+      await reopenedReview.waitFor();assert((await reopenedReview.innerText()).includes('Explicit ordinary reopened reply'));
+      await reopenedReview.getByRole('button',{name:'确认发送一次',exact:true}).click();const sent=page.locator('#real-send-result');await sent.waitFor();
+      assert((await sent.innerText()).includes('尚不代表送达'));assert.equal(providerCalls.length,2);assert.equal(confirmCalls,2);
+      assert.equal(providerCalls[1].headers['In-Reply-To'],'<web-reply-old@external.test>');assert.equal(providerCalls[1].headers.References,'<web-reply-old@external.test>');assert.equal(providerCalls[1].to.length,1);assert(providerCalls[1].to[0].includes('reply@external.test'));
+    }else{
+      await page.getByText(/仅发送已核对的新建/).first().waitFor();assert.equal(await reopenedReview.count(),0);assert.equal(confirmCalls,0);assert.equal(providerCalls.length,0);
+    }
+    assert.equal(legacyCalls,0);assert.equal(legacyDraftWrites,0);
     assert.equal(unexpectedEgress,0);assert.equal(browserUnexpected,0);assert.deepEqual(errors,[]);
-    assert.equal((await first("SELECT count(*) AS n FROM workspace_drafts WHERE subject='Re: Synthetic historical source'")).n,1);
-    console.log('PASS actual Workerd'+schema+' single reply marker + historical, malformed/missing parent refused, reopened recovered draft blocked, source lock and proof-before-create, exact Reply-To and RFC parent, lost ACK GET-only, '+(schema===56?'same-editor typed PATCH + 1 accepted synthetic provider':'new V2 denied')+', 0 legacy/external.');
+    assert.equal((await first("SELECT count(*) AS n FROM workspace_drafts WHERE subject='Re: Synthetic historical source'")).n,schema===56?0:1);
+    console.log('PASS actual Workerd'+schema+' single reply marker + historical, malformed/missing parent refused, source lock and proof-before-create, exact Reply-To and RFC parent, lost ACK GET-only, '+(schema===56?'same-editor and ordinary reopened reply fresh server lineage + 2 accepted synthetic provider calls':'new V2 denied, reopened source closed')+', 0 legacy/external.');
   }else if(schema===52){
     // A previously staged real-v2 proof remains authoritative for client
     // recovery after a schema rollback. Inject a valid synthetic local proof

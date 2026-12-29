@@ -33,9 +33,10 @@
   import WebReplyDialog from '$lib/components/mail/WebReplyDialog.svelte';
   import { selectWebReply, previewWebReply, confirmWebReplyCreate, lookupWebReplyCreate, cancelWebReply, webReplyCreateStore, type WebReplyChoice, type WebReplyPreview, type ReplyCreateProof, type ReplyCreateResult, type WebVerifiedReply } from '$lib/client/web-authoritative-reply';
   import WebRealSendDialog from '$lib/components/mail/WebRealSendDialog.svelte';
+  import WebForwardDialog from '$lib/components/mail/WebForwardDialog.svelte';
   import { probeWebSendMode, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult, type WebSendMode } from '$lib/client/web-real-send';
   import { prepareWebComposerReview, WebRealComposeUnsupported } from '$lib/client/web-real-send-compose';
-  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
+  import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,commitWebTypedDraft,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
   import { routeWebComposeSave,pendingTypedProof,typedRecoveryAction,TypedDraftLookupRequired,TypedComposeUnavailable,type RoutedComposeSave,type ComposeSaveReason,type TypedEditorAttempt } from '$lib/client/web-compose-save-router';
   import {
     AUTH_EXPIRED_EVENT,
@@ -346,6 +347,11 @@
   let replyBusy=$state(false);
   let replyOriginUrl='';
   let replyError=$state('');
+  let forwardPreview=$state.raw<WebForwardPreview|null>(null);
+  let forwardBusy=$state(false);
+  let forwardTask=0;
+  let forwardOriginUrl='';
+
   let realReview = $state.raw<WebRealReview|null>(null);
   let realResult = $state.raw<WebSendResult|null>(null);
   let realProofs = $state.raw<WebLookupProof[]>([]);
@@ -2625,6 +2631,7 @@
   }
 
   function openCompose(mode: ComposeMode = 'new', initialInput: ComposeInput | null = null, authority?:WebVerifiedReply) {
+    if(forwardPreview||forwardBusy)return;
     draftOpenRequest.cancel();
     if (readerOpen) void closeReader();
     if (composeOpen) {
@@ -2656,15 +2663,18 @@
     draftConflict = null;
     draftConflictLocalEditedAt = null;
     composeAutosaveStatus = nextInitialInput.draftId ? 'saved' : 'idle';
-    composeAutosaveMessage = nextInitialInput.draftId
-      ? t('compose.draftLoaded')
-      : t('compose.autosaveIdle');
+    composeAutosaveMessage = t('compose.typedModeChecking');
     composeLastSavedSignature = nextInitialInput.draftId ? serializeComposeInput(nextInitialInput) : '';
     composeOpen = true;
     void loadComposeModule();
     void detectComposeWriteMode();
   }
 
+  function typedComposeMode(d:WebTypedDraft):ComposeMode{
+    // This is a display/editor mode only. Actual send re-reads server lineage
+    // at the current revision, including reopened source drafts.
+    return d.lineage==='reply'?'reply':d.lineage==='forward'?'forward':'draft';
+  }
   function typedComposeInput(d:WebTypedDraft):ComposeInput{
     // The legacy presentation converts the literal untitled label and trims
     // text. The typed selection is authoritative even for those exact values.
@@ -2679,6 +2689,8 @@
       const mode=await probeWebSendMode();if(!current())return;
       composeWriteMode=mode;readRealProofs(mode.ownerUserId);readTypedDraftProofs(mode.ownerUserId);
       if(composeTouched&&composeAutosaveStatus==='dirty')composeAutosaveMessage=t(mode.mode==='legacy'?'compose.autosavePending':'compose.typedManualSave');
+      else if(!composeTouched&&composeAutosaveStatus==='saved')composeAutosaveMessage=t(mode.mode==='legacy'?'compose.draftLoaded':'compose.typedDraftLoaded');
+      else if(!composeTouched&&composeAutosaveStatus==='idle')composeAutosaveMessage=t(mode.mode==='legacy'?'compose.autosaveIdle':'compose.typedManualIdle');
     }catch{
       if(current()&&composeAutosaveStatus!=='saving')composeAutosaveMessage=t('compose.typedModeUnavailable');
     }
@@ -3221,7 +3233,7 @@
           composeTouched=true;composeAutosaveStatus='dirty';composeAutosaveMessage=t('compose.typedManualSave');
         }
       }else if(!composeOpen&&editor===composeSubmissionId&&origin===currentWorkspaceUrl.href){
-        openCompose('draft',typedComposeInput(d));
+        openCompose(typedComposeMode(d),typedComposeInput(d));
       }else if(composeOpen&&editor===composeSubmissionId&&!realSaveUncertain&&!typedDraftLocked){
         // A different tab/editor's result must never overwrite these local
         // fields simply because both were new drafts without an assigned ID.
@@ -3256,7 +3268,7 @@
       window.addEventListener('storage',sync);
       return ()=>window.removeEventListener('storage',sync);
     }
-    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();replyProofs=[];replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;});
+    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;closeReplyDialog();closeForwardDialog();replyProofs=[];replyStorageUnavailable=false;replyAuthority=undefined;typedDraftProofs=[];typedDraftStorageUnavailable=false;typedInactive=null;typedEditorProof=null;composeWriteMode=null;});
   });
 
   function cancelRealReview(){
@@ -3983,7 +3995,7 @@
       if(mode.mode==='real-v2'){
         const d=await readWebTypedDraft(mode,message.id,$state.snapshot(mailIdentityOptions.addresses));
         if(!request.isCurrent()||currentWorkspaceUrl.href!==context||!authenticated||authExpired)return;
-        openCompose('draft',typedComposeInput(d));return;
+        openCompose(typedComposeMode(d),typedComposeInput(d));return;
       }
       const current = await fetchDraftDetail(message.id, request.signal);
       if (!request.isCurrent() || currentWorkspaceUrl.href !== context || !authenticated || authExpired) return;
@@ -4017,13 +4029,13 @@
     finally{replyBusy=false;}
   }
   function backReplyChoice(){if(!replyBusy&&replyPreview){cancelWebReply(replyPreview);replyPreview=null;replyError='';}}
-  function adoptReplyResult(result:ReplyCreateResult){
+  function adoptReplyResult(result:ReplyCreateResult,mode:WebSendMode){
     if(result.kind==='lookup-only'){replyChoice=null;replyPreview=null;replyRecovery=result.proof;void refreshRealProofs(result.proof.ownerUserId);return;}
     if(composeOpen){replyRecovery=result.proof;replyChoice=null;replyPreview=null;void refreshRealProofs(result.proof.ownerUserId);return;}
     closeReplyDialog();
     const verified=result.kind==='created'?result.authority:undefined;
     openCompose('reply',result.input,verified);
-    if(result.kind==='recovered')notify(t('compose.replyRecoveredUnverified'),'warning',{persistent:true});
+    if(result.kind==='recovered')notify(t(mode.schemaVersion===56?'compose.replyRecoveredForReview':'compose.replyRecoveredUnverified'),'warning',{persistent:true});
     if(composeOpen&&composeDraftId===result.input.draftId&&replyAuthority===verified){
       try{webReplyCreateStore(localStorage).dismiss(result.proof);}catch{replyStorageUnavailable=true;}
       void refreshRealProofs(result.proof.ownerUserId);
@@ -4050,7 +4062,7 @@
       }));
       if(generation!==workspaceAuthGeneration||authExpired)return;
       if(currentWorkspaceUrl.href!==origin){closeReplyDialog();void refreshRealProofs(mode.ownerUserId);return;}
-      adoptReplyResult(result);
+      adoptReplyResult(result,mode);
     }catch{if(generation===workspaceAuthGeneration&&!authExpired){closeReplyDialog();void refreshRealProofs();notify(t('compose.replyVerificationFailed'),'warning',{persistent:true});}}
     finally{replyBusy=false;}
   }
@@ -4063,14 +4075,14 @@
       if(mode.ownerUserId!==proof.ownerUserId||generation!==workspaceAuthGeneration||authExpired||composeOpen)return;
       const result=await lookupWebReplyCreate(proof);
       if(generation!==workspaceAuthGeneration||authExpired||currentWorkspaceUrl.href!==origin)return;
-      adoptReplyResult(result);
+      adoptReplyResult(result,mode);
     }catch{if(generation===workspaceAuthGeneration&&!authExpired)notify(t('compose.replyVerificationFailed'),'warning',{persistent:true});}
     finally{replyBusy=false;}
   }
 
   async function handleReplyMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
-    if(authExpired||replyBusy||replyChoice||replyRecovery)return;
+    if(authExpired||replyBusy||replyChoice||replyRecovery||forwardBusy||forwardPreview)return;
     if(composeOpen){window.dispatchEvent(new Event('flaremail:restore-compose'));return;}
     const generation=workspaceAuthGeneration,origin=currentWorkspaceUrl.href;
     replyBusy=true;
@@ -4136,12 +4148,74 @@
     }, quotedBody));
   }
 
+  function closeForwardDialog(){
+    if(forwardPreview)cancelWebForwardPreview(forwardPreview);
+    forwardPreview=null;forwardBusy=false;forwardOriginUrl='';forwardTask++;
+  }
+  function cancelForwardDialog(){if(!forwardBusy)closeForwardDialog();}
+  async function createForwardDraft(){
+    const preview=forwardPreview;if(!preview||forwardBusy||authExpired||composeOpen)return;
+    const gen=workspaceAuthGeneration,origin=forwardOriginUrl,task=++forwardTask;
+    const editorCurrent=()=>task===forwardTask&&generationCurrent()&&forwardPreview===preview&&!composeOpen&&currentWorkspaceUrl.href===origin;
+    const generationCurrent=()=>authenticated&&!authExpired&&workspaceAuthGeneration===gen;
+    forwardBusy=true;
+    try{
+      const mode=await probeWebSendMode();
+      if(!editorCurrent()){if(task===forwardTask)closeForwardDialog();return;}
+      if(mode.mode!=='real-v2'||mode.schemaVersion!==56||mode.ownerUserId!==preview.choice.ownerUserId)throw new TypedComposeUnavailable();
+      const store=webTypedDraftStore(localStorage);
+      assertDraftMutationProofs(mode.ownerUserId,undefined);
+      const plan=prepareWebForwardCreate(mode,preview);
+      // commitWebTypedDraft owns the owner lock and remembers its exact proof
+      // before POST. Do not nest its lock or treat a local preview as send
+      // permission. A concurrent unknown reply create is a possible draft
+      // with no ID, so check its proof again under the typed commit lock.
+      const current=()=>editorCurrent()&&!webReplyCreateStore(localStorage).list(mode.ownerUserId).length;
+      const result=await commitWebTypedDraft(mode,plan,store,$state.snapshot(mailIdentityOptions.addresses),undefined,current);
+      if(!editorCurrent()){
+        if(task===forwardTask)closeForwardDialog();
+        if(generationCurrent())void refreshRealProofs(mode.ownerUserId);
+        return;
+      }
+      closeForwardDialog();
+      if(result.kind==='saved'){
+        const d=result.draft;
+        openCompose(typedComposeMode(d),typedComposeInput(d));
+        if(composeOpen&&composeDraftId===d.target.id){try{store.dismiss(result.proof);}catch{notify(t('compose.typedStorageUnavailable'),'warning',{persistent:true});}}
+        applyComposeSaved({typed:d,message:d.message,bodyRevision:d.bodyRevision,attachments:d.attachments,attachmentRevision:d.attachmentRevision});
+      }else notify(t('compose.typedSaveUnknown'),'warning',{persistent:true});
+      void refreshRealProofs(mode.ownerUserId);
+    }catch(error){
+      if(generationCurrent()&&task===forwardTask){
+        closeForwardDialog();void refreshRealProofs();
+        notify(t(error instanceof TypedDraftLookupRequired?'compose.typedSaveUnknown':'compose.forwardVerificationFailed'),'warning',{persistent:true});
+      }
+    }finally{if(task===forwardTask){forwardBusy=false;}}
+  }
   async function handleForwardMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
-    const gen=workspaceAuthGeneration,origin=currentWorkspaceUrl.href;
-    try{const mode=await probeWebSendMode();if(gen!==workspaceAuthGeneration||origin!==currentWorkspaceUrl.href||authExpired)return;
-      if(mode.mode==='real-v2'){notify(t('compose.typedForwardDeferred'),'warning');return;}}
-    catch{if(gen===workspaceAuthGeneration&&!authExpired)notify(t('compose.typedModeUnavailable'),'warning');return;}
+    if(authExpired||forwardBusy||forwardPreview||replyBusy||replyChoice||replyRecovery||realReviewPending)return;
+    if(composeOpen){window.dispatchEvent(new Event('flaremail:restore-compose'));return;}
+    const gen=workspaceAuthGeneration,origin=currentWorkspaceUrl.href,task=++forwardTask;
+    const current=()=>task===forwardTask&&authenticated&&!authExpired&&gen===workspaceAuthGeneration&&origin===currentWorkspaceUrl.href&&!composeOpen;
+    forwardBusy=true;
+    try{
+      const mode=await probeWebSendMode();if(!current())return;
+      if(mode.mode==='real-v2'){
+        if(mode.schemaVersion!==56){notify(t('compose.typedForwardDeferred'),'warning');return;}
+        // An unresolved source create must not be mistaken for a new
+        // Forward. Recovery remains the exact original operation GET.
+        assertDraftMutationProofs(mode.ownerUserId,undefined);
+        const selected=await selectWebForwardDraft(mode,$state.snapshot(message),$state.snapshot(mailIdentityOptions.addresses));
+        if(!current())return;
+        const preview=await previewWebForwardDraft(mode,selected);
+        if(!current()){cancelWebForwardPreview(preview);return;}
+        forwardOriginUrl=origin;forwardPreview=preview;return;
+      }
+    }catch(error){
+      if(current()){void refreshRealProofs();notify(t(error instanceof TypedDraftLookupRequired?'compose.typedSaveUnknown':'compose.forwardVerificationFailed'),'warning',{persistent:true});}
+      return;
+    }finally{if(task===forwardTask)forwardBusy=false;}
     if (message.source === 'inbound' && !inboundDetails[message.id]) {
       if (!(await loadInboundDetail(message)) || !inboundDetails[message.id]) {
         notify(t('notify.bodyRequiredForward'), 'error');
@@ -5262,6 +5336,7 @@
     {/if}
 
     <WebReplyDialog choice={replyChoice} preview={replyPreview} recovery={replyRecovery} error={replyError} busy={replyBusy} onChoose={chooseReplyQuote} onBack={backReplyChoice} onCreate={createReplyDraft} onClose={cancelReplyDialog} onLookup={checkReplyCreation}/>
+    <WebForwardDialog preview={forwardPreview} busy={forwardBusy} onCreate={createForwardDraft} onClose={cancelForwardDialog}/>
     <WebRealSendDialog review={realReview} result={realResult} busy={realReviewPending} onConfirm={confirmRealReview} onCancel={cancelRealReview} onCloseResult={closeRealResult} onLookup={checkRealProof}/>
 
 
