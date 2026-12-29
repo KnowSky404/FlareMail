@@ -30,6 +30,9 @@
   import AuthExpiredNotice from '$lib/components/mail/AuthExpiredNotice.svelte';
   import { Banner, Button, Checkbox, DropdownMenu, IconButton, Select, Skeleton, TextField } from '$lib/components/ui';
   import { ClientApiError } from '$lib/client/api';
+  import WebRealSendDialog from '$lib/components/mail/WebRealSendDialog.svelte';
+  import { probeWebSendMode, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult } from '$lib/client/web-real-send';
+  import { prepareWebComposerReview, WebDraftSaveUncertain, WebRealComposeUnsupported } from '$lib/client/web-real-send-compose';
   import {
     AUTH_EXPIRED_EVENT,
     clearClientAuthExpired,
@@ -325,6 +328,15 @@
   let composeAutosaveStatus = $state<ComposeAutosaveStatus>('idle');
   let composeAutosaveMessage = $state(t('compose.autosaveIdle'));
   let composeLastSavedSignature = $state('');
+  let realReview = $state.raw<WebRealReview|null>(null);
+  let realResult = $state.raw<WebSendResult|null>(null);
+  let realProofs = $state.raw<WebLookupProof[]>([]);
+  let realOwner = $state<string|null>(null);
+  let realReviewPending = $state(false);
+  let realSaveUncertain = $state(false);
+  let realStorageUnavailable = $state(false);
+  const realDraftLocked = $derived(!!composeDraftId && realProofs.some(p=>p.draftId===composeDraftId));
+  const realComposerLocked = $derived(realReviewPending || !!realReview || realDraftLocked || realSaveUncertain);
   let draftConflict = $state<DraftConflictInfo | null>(null);
   let draftConflictLocalEditedAt = $state<string | null>(null);
   let inboundDetails = $state<Record<string, InboundMessageDetail>>({});
@@ -1186,6 +1198,8 @@
   const resetComposeState = () => {
     clearComposeAutosaveTimer();
     composeAutosave.reset();
+    if(realReview)cancelWebRealReview(realReview);
+    realReview=null; realSaveUncertain=false;
     composeManualPending = false;
     composeAttachmentsBusy = false;
     composeOpen = false;
@@ -1331,6 +1345,7 @@
       composeAutosaveStatus === 'error' ||
       !input ||
       composeBusy ||
+      realComposerLocked ||
       composeAttachmentsBusy ||
       authExpired ||
       authRecoverySaveRequired ||
@@ -1464,6 +1479,7 @@
     cancelLabelActions();
     trashController.reset();
     authenticated = false;
+    realOwner=null; realProofs=[]; realResult=null; realStorageUnavailable=false;
     deepLinkedMessage = null;
     deepLinkedRefreshError = null;
     deepLinkedFlagRevisions.clear();
@@ -2639,6 +2655,8 @@
   }
 
   async function closeCompose(latestInput?: ComposeInput) {
+    if(realReview||realReviewPending)return;
+    if(realDraftLocked||realSaveUncertain){resetComposeState();return;}
     if (composeManualPending) return;
     clearComposeAutosaveTimer();
     if (latestInput) {
@@ -2729,6 +2747,7 @@
   }
 
   function discardCompose() {
+    if(realComposerLocked)return;
     resetComposeState();
     notify(t('notify.composeDiscarded'), 'warning');
   }
@@ -2809,6 +2828,7 @@
   }
 
   async function saveDraft(input: ComposeInput, action: 'manual' | 'copy' | 'overwrite' = 'manual') {
+    if(realComposerLocked)return;
     const conflict = draftConflict;
     if (!composeOpen || authExpired || composeAttachmentsBusy || composeBusy) return;
     if (action === 'manual' ? conflict : !conflict) return;
@@ -2900,7 +2920,7 @@
   async function performAutosaveDraft() {
     const liveInput = composeLiveInput;
 
-    if (authExpired || authRecoverySaveRequired || composeManualPending || composeAttachmentsBusy || !liveInput || !composeOpen || draftConflict) {
+    if (authExpired || realComposerLocked || authRecoverySaveRequired || composeManualPending || composeAttachmentsBusy || !liveInput || !composeOpen || draftConflict) {
       return;
     }
 
@@ -2976,7 +2996,7 @@
     clearComposeAutosaveTimer();
     const pendingSave = composeSavePromise;
     if (pendingSave) await pendingSave;
-    if (draftConflict || !composeOpen || composeBusy || authExpired) {
+    if (draftConflict || !composeOpen || composeBusy || realComposerLocked || authExpired) {
       throw new LocalizedError(t('compose.draftUnavailable'));
     }
     if (pendingSave && composeLiveInput) input = mergePreparedComposeInput(input, composeLiveInput);
@@ -3008,14 +3028,111 @@
     }
   }
 
+  function readRealProofs(owner:string){
+    // Read through storage, never rely on the rendered list or storage-event
+    // delivery. Applies to every send lane, even a legacy schema rollback.
+    if(realOwner!==owner){realOwner=owner;realProofs=[];}
+    try{realProofs=webLookupStore(localStorage).list(owner);realStorageUnavailable=false;return realProofs;}
+    catch{realStorageUnavailable=true;throw new LocalizedError(t('compose.realStorageUnavailable'));}
+  }
+  async function refreshRealProofs(owner?:string) {
+    const gen=workspaceAuthGeneration;
+    try {
+      const currentOwner=owner??(await probeWebSendMode()).ownerUserId;
+      if(gen!==workspaceAuthGeneration||authExpired||!authenticated)return;
+      readRealProofs(currentOwner);
+    } catch { if(gen===workspaceAuthGeneration&&authenticated&&!authExpired)realStorageUnavailable=true; }
+  }
+
+  $effect(()=>{
+    if(authenticated&&!authExpired){
+      untrack(()=>void refreshRealProofs());
+      const sync=(event:StorageEvent)=>{if(event.key===null||event.key.startsWith('flaremail:real-send:v2:'))void refreshRealProofs();};
+      window.addEventListener('storage',sync);
+      return ()=>window.removeEventListener('storage',sync);
+    }
+    untrack(()=>{if(realReview)cancelWebRealReview(realReview);realReview=null;realOwner=null;realProofs=[];realResult=null;realStorageUnavailable=false;});
+  });
+
+  function cancelRealReview(){
+    if(realReviewPending||!realReview)return;
+    cancelWebRealReview(realReview);realReview=null;
+  }
+  async function confirmRealReview(){
+    const review=realReview;
+    if(!review||realReviewPending||authExpired)return;
+    realReviewPending=true;
+    const gen=workspaceAuthGeneration;
+    try{
+      const mode=await probeWebSendMode();
+      if(mode.mode!=='real-v2'||mode.ownerUserId!==review.preview.ownerUserId||gen!==workspaceAuthGeneration||authExpired||realReview!==review)throw new LocalizedError(t('compose.realVerificationFailed'));
+      const result=await confirmWebRealReview(review,webLookupStore(localStorage));
+      if(gen!==workspaceAuthGeneration||authExpired)return;
+      realReview=null;realResult=result;
+      await refreshRealProofs(mode.ownerUserId);
+      resetComposeState();
+      // Receipt remains authoritative even if a secondary mailbox refresh fails.
+      try{const change={type:'mailbox-refresh',delivery:true} as const;handleWorkspaceSync(change);workspaceSync?.publish(change);notifications.invalidate();}
+      catch{notify(t('compose.realRefreshFailed'),'warning',{persistent:true});}
+    }catch(error){
+      if(gen===workspaceAuthGeneration&&!authExpired){
+        cancelWebRealReview(review);realReview=null;
+        await refreshRealProofs();
+        notify(t('compose.realVerificationFailed'),'warning',{persistent:true});
+      }
+    }finally{realReviewPending=false;}
+  }
+  async function checkRealProof(proof:WebLookupProof){
+    if(realReviewPending||authExpired||realReview)return;
+    realReviewPending=true;
+    const gen=workspaceAuthGeneration;
+    try{
+      const mode=await probeWebSendMode();
+      if(mode.ownerUserId!==proof.ownerUserId||gen!==workspaceAuthGeneration||authExpired)throw new LocalizedError(t('compose.realVerificationFailed'));
+      const result=await lookupWebRealSend(proof);
+      if(gen===workspaceAuthGeneration&&!authExpired){realResult=result;const change={type:'mailbox-refresh',delivery:true} as const;handleWorkspaceSync(change);workspaceSync?.publish(change);}
+    }catch(error){if(gen===workspaceAuthGeneration&&!authExpired)notifyError(error,t('compose.realVerificationFailed'));}
+    finally{realReviewPending=false;}
+  }
+  function closeRealResult(){
+    if(realReviewPending||!realResult)return;
+    const result=realResult;realResult=null;
+    if(result.kind==='terminal'&&result.proof.ownerUserId===realOwner){
+      try{
+        if(composeDraftId===result.proof.draftId)resetComposeState();
+        webLookupStore(localStorage).dismissTerminal(result.proof,result.receipt);void refreshRealProofs(realOwner);
+      }
+      catch{notify(t('compose.realStorageUnavailable'),'warning',{persistent:true});}
+    }
+  }
+
   async function sendMessage(input: ComposeInput) {
-    if (authExpired) return;
+    if (authExpired||realComposerLocked) return;
     clearComposeAutosaveTimer();
     sendAnnouncement = '';
     pending = true;
+    realReviewPending=true;
+    const generation=workspaceAuthGeneration,composeId=composeSubmissionId;
+    const current=()=>authenticated&&!authExpired&&generation===workspaceAuthGeneration&&composeOpen&&composeSubmissionId===composeId;
 
     try {
-      const result = await submitMessage(withCurrentComposePersistence(input), composeSubmissionId);
+      const mode=await probeWebSendMode();
+      if(!current())return;
+      const saving=composeSavePromise;
+      if(saving)await saving;
+      if(!current()||draftConflict||(mode.mode==='real-v2'&&composeAutosaveStatus==='error'))throw new LocalizedError(t('compose.realVerificationFailed'));
+      const candidate=saving&&composeLiveInput?mergePreparedComposeInput(input,composeLiveInput):withCurrentComposePersistence(input);
+      const existing=readRealProofs(mode.ownerUserId).find(p=>p.draftId===candidate.draftId);
+      if(existing){realResult={kind:'lookup-only',proof:existing};return;}
+      if(mode.mode==='real-v2'){
+        const review=await prepareWebComposerReview(mode,composeMode,candidate,mailIdentityOptions.addresses,current,detail=>{
+          syncComposeDraftState(detail.message,t('compose.statusSaved'),detail.bodyRevision,detail.attachments,detail.attachmentRevision);
+        });
+        if(!current()){cancelWebRealReview(review);return;}
+        realReview=review;
+        return;
+      }
+      const result = await submitMessage(candidate, composeSubmissionId);
 
       deliveryDetailCache.invalidate(result.message.id);
       // A sent message may reuse its draft id. Drop the draft body snapshot so
@@ -3041,6 +3158,10 @@
       notifications.invalidate();
       workspaceSync?.publish({ type: 'message-updated', id: result.message.id, delivery: true });
     } catch (error) {
+      if(!current())return;
+      if(error instanceof WebDraftSaveUncertain){realSaveUncertain=true;composeAutosaveStatus='error';composeAutosaveMessage=t('compose.realSaveUnknown');notify(t('compose.realSaveUnknown'),'warning',{persistent:true});return;}
+      if(error instanceof WebRealComposeUnsupported){notify(t('compose.realUnsupported'),'warning',{persistent:true});return;}
+      if(error instanceof ClientApiError&&['WEB_REAL_SEND_REVIEW_REQUIRED','REAL_SEND_UNAVAILABLE','WEB_REAL_SEND_LOOKUP_REQUIRED'].includes(error.code??'')){notify(t('compose.realVerificationFailed'),'warning',{persistent:true});return;}
       if (error instanceof ClientApiError && ['IDEMPOTENCY_CONFLICT', 'OUTBOUND_UNAVAILABLE', 'DELIVERY_NOT_ACCEPTED'].includes(error.code ?? '')) {
         const change = { type: 'mailbox-refresh', delivery: true } as const;
         handleWorkspaceSync(change);
@@ -3050,14 +3171,21 @@
       }
       notifyError(error, t('notify.sendFailed'));
     } finally {
+      realReviewPending=false;
       pending = false;
     }
   }
 
   async function retryMessageDelivery(message: MailMessage) {
+    const gen=workspaceAuthGeneration;
     pending = true;
 
     try {
+      const mode=await probeWebSendMode();
+      if(gen!==workspaceAuthGeneration||authExpired)return;
+      const existing=readRealProofs(mode.ownerUserId).find(p=>p.draftId===message.id);
+      if(existing){realResult={kind:'lookup-only',proof:existing};return;}
+      if(mode.mode!=='legacy')throw new LocalizedError(t('compose.realNoRetry'));
       const result = await retryDelivery(message.id);
 
       deliveryDetailCache.invalidate(result.message.id);
@@ -3245,6 +3373,7 @@
   });
 
   async function loadServerDraft() {
+    if(realComposerLocked)return;
     if (composeBusy || !draftConflict?.id) return;
     const conflict = draftConflict;
     const resolution = ++draftResolution;
@@ -3263,10 +3392,12 @@
   }
 
   async function saveDraftCopy() {
+    if(realComposerLocked)return;
     if (composeLiveInput && draftConflict) await saveDraft(composeLiveInput, 'copy');
   }
 
   async function overwriteServerDraft() {
+    if(realComposerLocked)return;
     if (composeLiveInput && draftConflict?.sentAt) await saveDraft(composeLiveInput, 'overwrite');
   }
 
@@ -4229,7 +4360,16 @@
         />
       </div>
 
-      <div class:mobile-detail-mode={mobileDetailOpen} class="fm-workspace-body">
+      <div class:mobile-detail-mode={mobileDetailOpen} class:real-pending-present={realProofs.length>0||realStorageUnavailable} class="fm-workspace-body">
+        {#if realProofs.length||realStorageUnavailable}
+          <div class="flex max-h-[25dvh] min-w-0 flex-wrap items-center gap-2 overflow-auto border-b border-[var(--fm-border)] bg-[var(--fm-surface)] px-3 py-1.5" role="region" aria-label={t('compose.realPendingTitle')}>
+            {#if realStorageUnavailable}<p class="text-xs text-[var(--fm-warning)]">{t('compose.realStorageUnavailable')}</p>{/if}
+            {#if realProofs.length}<p class="text-xs font-medium">{t('compose.realPendingTitle')}</p>{/if}
+            {#each realProofs as proof (proof.operationId)}
+              <Button variant="outline" size="sm" disabled={realReviewPending||!!realReview||authExpired} onclick={()=>void checkRealProof(proof)}>{t('compose.realCheckStatus')} · {proof.operationId.slice(-8)}</Button>
+            {/each}
+          </div>
+        {/if}
         <div class="fm-workspace-shell">
           <AppSidebar
             activeSection={activeSection}
@@ -4663,7 +4803,7 @@
     {#if composeOpen}
       {#if ComposeModal}
         <ComposeModal
-          autosaveMessage={composeAutosaveMessage}
+          autosaveMessage={realDraftLocked?t('compose.realUnknown'):composeAutosaveMessage}
           autosaveStatus={composeAutosaveStatus}
           draftId={composeDraftId}
           expectedUpdatedAt={composeLiveInput?.expectedUpdatedAt}
@@ -4672,6 +4812,9 @@
           {recipientSuggestions}
           mode={composeMode}
           pending={composeBusy}
+          locked={realComposerLocked}
+          lockedCloseAllowed={realDraftLocked||realSaveUncertain}
+          saveOutcomeUnknown={realSaveUncertain}
           manualSaving={composeManualPending}
           savedAttachments={composeLiveInput?.attachments}
           savedAttachmentRevision={composeLiveInput?.attachmentRevision}
@@ -4694,6 +4837,7 @@
           onPrepareAttachments={prepareComposeAttachments}
           onRecipientEdit={() => composeAutosave.changed()}
           onInputChange={(input) => {
+            if(realComposerLocked)return;
             composeAutosave.changed();
             const nextInput = withCurrentComposePersistence(input);
             const nextSignature = serializeComposeInput(nextInput);
@@ -4734,6 +4878,9 @@
         >{t('compose.loadingEditor')}</div>
       {/if}
     {/if}
+
+    <WebRealSendDialog review={realReview} result={realResult} busy={realReviewPending} onConfirm={confirmRealReview} onCancel={cancelRealReview} onCloseResult={closeRealResult} onLookup={checkRealProof}/>
+
 
     <AboutDialog open={aboutOpen} version={data.projectVersion} restoreFocusElement={aboutRestoreFocusElement} onClose={() => (aboutOpen = false)} />
 
@@ -5188,4 +5335,5 @@
     }
 
   }
+  :global(.fm-workspace-body.real-pending-present) { grid-template-rows: auto minmax(0, 1fr); }
 </style>
