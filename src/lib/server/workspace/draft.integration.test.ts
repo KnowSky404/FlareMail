@@ -1,5 +1,5 @@
 import { confirmSend, preflightSend, lookupSend, sendDigest } from './confirmed-send';
-import { confirmStagedRealSend,preflightStagedRealSend,lookupStagedRealSend,takeStagedRealHandoff } from './real-send';
+import { confirmStagedRealSend,preflightStagedRealSend,lookupStagedRealSend,takeStagedRealHandoff,dispatchStagedRealSend } from './real-send';
 import { hasStagedRealSendStorage } from '$lib/server/db/real-send';
 import { getWorkspaceCapabilities } from '$lib/server/db/capabilities';
 import { assertPersistedDeliveryRetryable } from './delivery';
@@ -2127,6 +2127,204 @@ describe('draft composition v1', () => {
       expect(await takeStagedRealHandoff(result.grant!)).toBe(calls[1]);
       expect(requests).toBe(0);expect(result.receipt.outcome).toBe('unknown');
     }finally{globalThis.fetch=original;}
+  });
+
+  const realProviderID='12345678-1234-4abc-8abc-123456789abc';
+  const jsonResponse=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}});
+  async function dispatchSetup(fileCount=1,large=false) {
+    const f=await realSetup(fileCount>0,large,false,fileCount);
+    const preview=await preflightStagedRealSend(f.env,f.actor,bytes(f.pins),prepareConfirmedResend);
+    const input={...f.pins,previewSha256:preview.previewSha256,confirm:true},raw=bytes(input),sum=hash(raw);
+    const receipt=(actor:typeof a=f.actor)=>f.receipt(sum,actor);
+    const requests:Array<{url:string,key:string|null,digest:string}>=[];
+    const dispatch=(respond:()=>Promise<Response>|Response,options:Partial<Parameters<PreparedConfirmedResend['submitOnce']>[1]>={})=>
+      dispatchStagedRealSend(f.env,f.actor,raw,{apiKey:'synthetic_test_only',fetch:async(url,init)=>{
+        requests.push({url:String(url),key:new Headers(init?.headers).get('idempotency-key'),
+          digest:hash(new TextEncoder().encode(String(init?.body)))});
+        expect(String(url)).toBe('https://api.resend.com/emails');expect(init?.method).toBe('POST');
+        expect(init?.redirect).toBe('error');expect(init?.credentials).toBe('omit');
+        expect(f.database.query('SELECT handoff_at FROM workspace_real_send_intents').get()).toEqual({handoff_at:expect.any(String)});
+        return respond();
+      },...options});
+    const observation=()=>f.database.query('SELECT * FROM workspace_real_send_results').get();
+    const status=()=>f.database.query('SELECT status,attempts,provider_message_id,submitted_at,delivered_at,sent_at,last_error FROM workspace_delivery_statuses').get();
+    const attempt=()=>f.database.query('SELECT status,attempt_number,provider_message_id,completed_at,error FROM workspace_delivery_attempts').get();
+    return {...f,preview,input,raw,receipt,requests,dispatch,observation,status,attempt};
+  }
+  test('staged real orchestration uses actual prepared serializer once and atomically records accepted not delivered',async()=>{
+    const f=await dispatchSetup(10,true);
+    const r=await f.dispatch(()=>jsonResponse({id:realProviderID}));
+    expect(r).toMatchObject({outcome:'accepted',providerMessageId:realProviderID,remoteStatus:200,reason:null,
+      handoffObserved:true,draftConsumed:true,observedAt:expect.any(String),retryAllowed:false});
+    expect(f.requests).toEqual([{url:'https://api.resend.com/emails',key:'flaremail:confirmed:'+f.input.operationId,digest:f.preview.payloadSha256}]);
+    expect(f.observation()).toMatchObject({operation_id:f.input.operationId,draft_id:'same',owner_user_id:a.userId,payload_sha256:f.preview.payloadSha256,
+      outcome:'accepted',provider_message_id:realProviderID,remote_status:200,executor_sha256:expect.any(String),handoff_at:expect.any(String)});
+    expect(f.status()).toEqual({status:'submitted',attempts:1,provider_message_id:realProviderID,submitted_at:r.observedAt,
+      delivered_at:null,sent_at:null,last_error:''});
+    expect(f.attempt()).toEqual({status:'submitted',attempt_number:1,provider_message_id:realProviderID,completed_at:r.observedAt,error:null});
+    expect(await f.receipt()).toEqual(r);
+    expect(await f.dispatch(()=>{throw Error('must not dispatch twice');})).toEqual(r);
+    expect(f.requests).toHaveLength(1);
+    expect(JSON.stringify(r)).not.toMatch(/hidden|Secret|payload|executor|synthetic_test_only|Original/);
+    expect(Math.max(...f.DB.bindings.map(x=>x.count))).toBeLessThanOrEqual(95);
+    await expect(f.receipt({...f.actor,tokenHash:'foreign'})).rejects.toMatchObject({status:404});
+    expect(f.database.query('SELECT count(*) n FROM workspace_outbound_receipts').get()).toEqual({n:0});
+    expect(f.database.query("SELECT count(*) n FROM workspace_attachments WHERE relation_type='message'").get()).toEqual({n:10});
+    f.database.exec('PRAGMA recursive_triggers=OFF');
+    for(const sql of ["DELETE FROM workspace_real_send_results","UPDATE workspace_real_send_results SET outcome='unknown'",
+      "INSERT OR REPLACE INTO workspace_real_send_results SELECT * FROM workspace_real_send_results",
+      "UPDATE workspace_delivery_statuses SET status='delivered'","UPDATE workspace_delivery_attempts SET status='delivered'"]){
+      expect(()=>f.database.exec(sql)).toThrow();
+    }
+    const attempt=f.database.query('SELECT * FROM workspace_delivery_attempts').get() as Record<string,SQLQueryBindings>;
+    expect(()=>replaceFixtureRow(f.database,'workspace_delivery_attempts',attempt,{id:'other-attempt',message_id:'other',provider:'fake'})).toThrow('lookup-only');
+    expect(()=>f.database.exec(`INSERT INTO workspace_outbound_receipts(message_id,user_id,provider,result_kind,last_event_at)
+      VALUES('same','user-1','fake','accepted','now')`)).toThrow('lookup-only');
+    expect(await f.receipt()).toEqual(r);
+  });
+
+  test('staged real orchestration distinguishes rejection, stopped before fetch, malformed and transport unknown',async()=>{
+    for(const [mode,outcome,reason,status,n] of [
+      ['rejected','rejected','invalid_attachment',422,1],
+      ['stopped','stopped','configuration',null,0],
+      ['malformed','unknown','provider_response',200,1],
+      ['transport','unknown','transport',null,1]
+    ] as const){
+      const f=await dispatchSetup(0);
+      const r=await f.dispatch(()=>{
+        if(mode==='transport')throw Error('private raw provider text');
+        return mode==='rejected'?jsonResponse({statusCode:422,name:'invalid_attachment',message:'private provider text'},422):
+          jsonResponse({id:'bogus'});
+      },mode==='stopped'?{apiKey:''}:{});
+      expect(r).toMatchObject({outcome,reason,remoteStatus:status,providerMessageId:null,retryAllowed:false,observedAt:expect.any(String)});
+      expect(f.requests).toHaveLength(n);expect(JSON.stringify(f.observation())).not.toContain('private');
+      expect(f.status()).toMatchObject({status:outcome==='unknown'?'submitting':'failed',attempts:1,provider_message_id:null,submitted_at:null,delivered_at:null});
+      expect(f.attempt()).toMatchObject({status:outcome==='unknown'?'submitting':'failed',attempt_number:1,provider_message_id:null,
+        completed_at:outcome==='unknown'?null:r.observedAt});
+      expect(await f.receipt()).toEqual(r);
+      expect(await f.dispatch(()=>{throw Error('not allowed');})).toEqual(r);expect(f.requests).toHaveLength(n);
+    }
+  });
+
+  test('staged real orchestration persists observation despite session revoke after dispatch, with fresh lookup required',async()=>{
+    const f=await dispatchSetup(0);
+    await expect(f.dispatch(()=>{
+      f.database.exec("UPDATE workspace_sessions SET revoked_at='now'");
+      return jsonResponse({id:realProviderID});
+    })).rejects.toMatchObject({code:'REAL_SEND_UNKNOWN'});
+    expect(f.requests).toHaveLength(1);
+    expect(f.observation()).toMatchObject({outcome:'accepted',provider_message_id:realProviderID});
+    expect(f.status()).toMatchObject({status:'submitted',provider_message_id:realProviderID});
+    await expect(f.receipt()).rejects.toMatchObject({status:404});
+    f.database.exec("UPDATE workspace_sessions SET revoked_at=NULL");
+    expect(await f.receipt()).toMatchObject({outcome:'accepted',providerMessageId:realProviderID});
+    expect(await f.dispatch(()=>{throw Error('no second call');})).toMatchObject({outcome:'accepted'});
+    expect(f.requests).toHaveLength(1);
+  });
+
+  test('staged real orchestration result storage failure or lost ACK never repeats transport or writes',async()=>{
+    for(const loss of ['before','after','projection'] as const){
+      const f=await dispatchSetup(0);
+      let writes=0;
+      if(loss==='projection')f.database.exec(`CREATE TRIGGER synthetic_observation_failure BEFORE UPDATE ON workspace_delivery_attempts
+        WHEN NEW.status='submitted' BEGIN SELECT RAISE(ABORT,'simulated failure'); END`);
+      const orig=f.DB.prepare.bind(f.DB);
+      f.DB.prepare=(sql:string)=>{
+        const s=orig(sql);
+        if(!sql.startsWith('INSERT INTO workspace_real_send_results'))return s;
+        return {bind:(...args:unknown[])=>{const b=s.bind(...args);return {run:async()=>{
+          writes++;if(loss==='before')throw Error('before write');
+          const r=await b.run();if(loss==='after')throw Error('lost observation ACK');return r;
+        }};}} as unknown as D1PreparedStatement;
+      };
+      const r=await f.dispatch(()=>jsonResponse({id:realProviderID}));
+      expect(r).toMatchObject({outcome:loss==='after'?'accepted':'unknown',handoffObserved:true,draftConsumed:true,
+        observedAt:loss==='after'?expect.any(String):null,retryAllowed:false});
+      expect(f.status()).toMatchObject({status:loss==='after'?'submitted':'submitting',attempts:1,
+        provider_message_id:loss==='after'?realProviderID:null});
+      expect(f.attempt()).toMatchObject({status:loss==='after'?'submitted':'submitting',attempt_number:1});
+      if(loss!=='after')expect(f.observation()).toBeNull();
+      expect(await f.dispatch(()=>{throw Error('must not re-dispatch');})).toEqual(r);
+      expect(f.requests).toHaveLength(1);expect(writes).toBe(1);
+    }
+  });
+
+  test('staged real orchestration fails closed on stale confirmation/reservation or stale prior delivery and forged result tuple',async()=>{
+    const f=await dispatchSetup(0);
+    f.database.exec("UPDATE workspace_drafts SET subject='changed'");
+    await expect(f.dispatch(()=>{throw Error('never allowed');})).rejects.toMatchObject({status:409});
+    expect(f.requests).toHaveLength(0);expect(f.observation()).toBeNull();
+    const g=await dispatchSetup(0);
+    // Simulate storage outage after an acknowledged reservation but before consumption.
+    const original=g.DB.prepare.bind(g.DB);
+    g.DB.prepare=(sql:string)=>{
+      const s=original(sql);
+      if(!sql.startsWith('UPDATE workspace_real_send_intents SET claimed_at='))return s;
+      return {bind:()=>{throw Error('claim unavailable');}} as unknown as D1PreparedStatement;
+    };
+    const r=await g.dispatch(()=>{throw Error('must not call provider');});
+    expect(r).toMatchObject({outcome:'unknown',draftConsumed:false,handoffObserved:false,observedAt:null});
+    expect(g.requests).toHaveLength(0);expect(g.observation()).toBeNull();expect(g.count()).toMatchObject({claims:1,drafts:1,sent:0});
+    expect(await g.dispatch(()=>{throw Error('must not reclaim');})).toEqual(r);
+
+    const h=await dispatchSetup(0);
+    const result=await confirmStagedRealSend(h.env,h.actor,h.raw,prepareConfirmedResend);
+    expect(await takeStagedRealHandoff(result.grant!)).toBeTruthy();
+    const tuple=h.database.query('SELECT operation_id,draft_id,owner_user_id,executor_sha256,payload_sha256,handoff_at FROM workspace_real_send_intents').get() as Record<string,SQLQueryBindings>;
+    const candidate={...tuple,observed_at:new Date().toISOString(),outcome:'accepted',reason:null,remote_status:200,provider_message_id:realProviderID};
+    for(const patch of [{operation_id:'foreign'},{draft_id:'foreign'},{owner_user_id:'foreign'},
+      {executor_sha256:'0'.repeat(64)},{payload_sha256:'0'.repeat(64)},{handoff_at:'2020-01-01T00:00:00.000Z'},
+      {provider_message_id:'invalid'},{remote_status:500},{reason:'raw message'},{outcome:'unknown',reason:'transport'}]){
+      expect(()=>replaceFixtureRow(h.database,'workspace_real_send_results',candidate,patch)).toThrow();
+    }
+    expect(h.observation()).toBeNull();
+    expect(h.status()).toMatchObject({status:'submitting',provider_message_id:null});
+    // Simulate a conflicting (already-associated) provider ID in a legacy row.
+    const foreign=h.database.query('SELECT * FROM workspace_delivery_statuses').get() as Record<string,SQLQueryBindings>;
+    replaceFixtureRow(h.database,'workspace_delivery_statuses',foreign,{message_id:'foreign',provider_message_id:realProviderID,idempotency_key:'other'});
+    expect(()=>replaceFixtureRow(h.database,'workspace_real_send_results',candidate)).toThrow('observation conflict');
+    expect(h.observation()).toBeNull();expect(h.requests).toHaveLength(0);
+  });
+
+  test('staged real orchestration refuses conflicting provider association or missing result guard after dispatch',async()=>{
+    for(const danger of ['provider_collision','missing_guard'] as const){
+      const f=await dispatchSetup(0);
+      const r=await f.dispatch(()=>{
+        if(danger==='provider_collision'){
+          const existing=f.database.query('SELECT * FROM workspace_delivery_statuses').get() as Record<string,SQLQueryBindings>;
+          replaceFixtureRow(f.database,'workspace_delivery_statuses',existing,{message_id:'foreign',user_id:'foreign',
+            idempotency_key:'old-key',provider_message_id:realProviderID,status:'submitted'});
+        }else f.database.exec('DROP TRIGGER real_send_result_project');
+        return jsonResponse({id:realProviderID});
+      });
+      expect(r).toMatchObject({outcome:'unknown',handoffObserved:true,observedAt:null,providerMessageId:null,retryAllowed:false});
+      expect(f.observation()).toBeNull();
+      expect(f.database.query("SELECT status,provider_message_id FROM workspace_delivery_statuses WHERE message_id='same'").get())
+        .toEqual({status:'submitting',provider_message_id:null});
+      expect(f.requests).toHaveLength(1);
+      if(danger==='provider_collision')expect(await f.dispatch(()=>{throw Error('no re-dispatch');})).toEqual(r);
+      else await expect(f.dispatch(()=>{throw Error('no re-dispatch');})).rejects.toMatchObject({code:'REAL_SEND_UNAVAILABLE'});
+      expect(f.requests).toHaveLength(1);
+    }
+  });
+
+  test('staged real orchestration competing confirm and handoff ACK loss allow at most one transport call',async()=>{
+    const f=await dispatchSetup(0);
+    const rs=await Promise.all([f.dispatch(()=>jsonResponse({id:realProviderID})),f.dispatch(()=>jsonResponse({id:realProviderID}))]);
+    expect(f.requests).toHaveLength(1);expect(rs.some(r=>r.outcome==='accepted')).toBe(true);
+    expect(await f.receipt()).toMatchObject({outcome:'accepted'});
+    const g=await dispatchSetup(0);
+    const orig=g.DB.prepare.bind(g.DB);
+    g.DB.prepare=(sql:string)=>{
+      const s=orig(sql);
+      if(!sql.startsWith('UPDATE workspace_real_send_intents SET handoff_at='))return s;
+      return {bind:(...args:unknown[])=>{const b=s.bind(...args);return {run:async()=>{await b.run();throw Error('lost handoff ACK');}};}} as unknown as D1PreparedStatement;
+    };
+    const unknown=await g.dispatch(()=>{throw Error('must not call provider');});
+    expect(unknown).toMatchObject({outcome:'unknown',handoffObserved:true,observedAt:null,draftConsumed:true});
+    expect(g.requests).toHaveLength(0);expect(g.observation()).toBeNull();
+    expect(await g.dispatch(()=>{throw Error('no second call');})).toEqual(unknown);
+    expect(g.requests).toHaveLength(0);
   });
 
   test('staged real send digest has independent real namespace, payload and object pins UTF-8 vector',()=>{

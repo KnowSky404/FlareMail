@@ -1,3 +1,4 @@
+import type { ConfirmedResendResult } from '$lib/server/outbound/confirmed-resend';
 import type { serializeMessageForInsert } from '$lib/server/workspace/shared';
 import { type CompositionRow,stagedRealSource } from './composition';
 import { type Actor,auth,stagedRealActor } from './organization';
@@ -11,7 +12,7 @@ export type RealIntent = {
   operationId:string; requestSha256:string; previewSha256:string; payloadSha256:string;
   sourceRevision:string; identityRevision:string; objectPinsSha256:string; executorSha256:string; claimedAt:string;
 };
-export type RealReceipt = Omit<RealIntent,'claimedAt'|'executorSha256'> & {id:string;ownerUserId:string;outcome:'unknown';reservedAt:string;claimedAt:string|null;handoffAt:string|null};
+export type RealReceipt = Omit<RealIntent,'claimedAt'|'executorSha256'> & {id:string;ownerUserId:string;outcome:ConfirmedResendResult['outcome'];reservedAt:string;claimedAt:string|null;handoffAt:string|null;observedAt:string|null;reason:string|null;remoteStatus:number|null;providerMessageId:string|null};
 type Sent=ReturnType<typeof serializeMessageForInsert>;
 
 // Keep this predicate identical at capability check and inside every write
@@ -20,7 +21,7 @@ type Sent=ReturnType<typeof serializeMessageForInsert>;
 const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=53)
   AND (SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
     ('workspace_real_send_intents','workspace_send_clock','workspace_confirmed_sends',
-    'workspace_composition_operations','workspace_draft_generations'))=5
+    'workspace_composition_operations','workspace_draft_generations','workspace_real_send_results'))=6
   AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN
     ('real_send_no_recreate','real_send_no_rename_to_consumed','real_send_no_replace','real_send_no_delete',
     'real_send_one_handoff','real_send_single_attempt','real_send_attempt_identity','real_send_single_attempt_delete',
@@ -30,7 +31,9 @@ const realStorage=`EXISTS(SELECT 1 FROM workspace_schema_metadata WHERE schema_n
     'confirmed_no_recreate','confirmed_addresses_insert','confirmed_addresses_update','confirmed_addresses_delete',
     'confirmed_domains_insert','confirmed_domains_update','confirmed_domains_delete',
     'composition_draft_insert','composition_draft_update','composition_draft_delete',
-    'composition_attachment_insert','composition_attachment_update','composition_attachment_delete'))=32
+    'composition_attachment_insert','composition_attachment_update','composition_attachment_delete',
+    'real_send_result_insert','real_send_result_update','real_send_result_delete','real_send_result_project',
+    'real_send_legacy_receipt_insert','real_send_legacy_receipt_update','real_send_legacy_receipt_delete'))=39
   AND EXISTS(SELECT 1 FROM workspace_send_clock WHERE singleton=1)`;
 export async function hasStagedRealSendStorage(db:D1Database) {
   // This is NOT normal runtime capability support.
@@ -43,10 +46,16 @@ export function hasRealReservationForDraft(db:D1Database,a:Actor,draftId:string)
 
 export function realReceipt(db:D1Database,a:Actor,operationId:string) {
   return db.prepare(`${stagedRealActor}
-    SELECT operation_id AS operationId,draft_id AS id,owner_user_id AS ownerUserId,request_sha256 AS requestSha256,
-      preview_sha256 AS previewSha256,payload_sha256 AS payloadSha256,source_revision AS sourceRevision,
-      identity_revision AS identityRevision,object_pins_sha256 AS objectPinsSha256,outcome,reserved_at AS reservedAt,claimed_at AS claimedAt,handoff_at AS handoffAt
-    FROM workspace_real_send_intents JOIN actor ON owner_user_id=actor.owner WHERE operation_id=?`)
+    SELECT r.operation_id AS operationId,r.draft_id AS id,r.owner_user_id AS ownerUserId,r.request_sha256 AS requestSha256,
+      r.preview_sha256 AS previewSha256,r.payload_sha256 AS payloadSha256,r.source_revision AS sourceRevision,
+      r.identity_revision AS identityRevision,r.object_pins_sha256 AS objectPinsSha256,
+      COALESCE(o.outcome,r.outcome) AS outcome,r.reserved_at AS reservedAt,r.claimed_at AS claimedAt,r.handoff_at AS handoffAt,
+      o.observed_at AS observedAt,o.reason,o.remote_status AS remoteStatus,o.provider_message_id AS providerMessageId
+    FROM workspace_real_send_intents r JOIN actor ON r.owner_user_id=actor.owner
+      LEFT JOIN workspace_real_send_results o ON o.operation_id=r.operation_id AND o.draft_id=r.draft_id
+        AND o.owner_user_id=r.owner_user_id AND o.executor_sha256=r.executor_sha256
+        AND o.payload_sha256=r.payload_sha256 AND o.handoff_at=r.handoff_at
+    WHERE r.operation_id=?`)
     .bind(...auth(a),operationId).first<RealReceipt>();
 }
 
@@ -182,4 +191,23 @@ export function verifyRealHandoff(db:D1Database,a:Actor,r:CompositionRow,pin:str
   const g=sentGuard(a,r,pin,i,s,stage),intent=intentPins(a,r,i);
   return db.prepare(`SELECT 1 FROM workspace_real_send_intents WHERE ${intent.sql} AND claimed_at=reserved_at AND handoff_at=? AND ${g.sql}`)
     .bind(...intent.args,time,...g.args).first();
+}
+
+
+/** Only called by the original live orchestrator after its handoff CAS.
+ * No fresh session check: revocation during a provider call must not erase
+ * the already-authorized result. The immutable intent, original owner,
+ * executor, payload and exact handoff presence gate this one append. The
+ * database trigger validates & projects prior status/attempt atomically. */
+export function recordRealObservation(db:D1Database,a:Actor,r:CompositionRow,i:RealIntent,handoffAt:string,
+  result:ConfirmedResendResult,observedAt:string) {
+  const ledger=intentPins(a,r,i);
+  return db.prepare(`INSERT INTO workspace_real_send_results(operation_id,draft_id,owner_user_id,executor_sha256,
+    payload_sha256,handoff_at,observed_at,outcome,reason,remote_status,provider_message_id)
+    SELECT operation_id,draft_id,owner_user_id,executor_sha256,payload_sha256,handoff_at,?,?,?,?,?
+    FROM workspace_real_send_intents WHERE ${ledger.sql}
+      AND claimed_at=reserved_at AND handoff_at=? AND ${realStorage}
+      AND NOT EXISTS(SELECT 1 FROM workspace_real_send_results WHERE operation_id=workspace_real_send_intents.operation_id)`)
+    .bind(observedAt,result.outcome,'reason'in result?result.reason:null,'remoteStatus'in result?result.remoteStatus:null,
+      result.outcome==='accepted'?result.providerMessageId:null,...ledger.args,handoffAt).run();
 }
