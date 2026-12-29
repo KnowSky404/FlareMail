@@ -374,3 +374,28 @@ editing and new local attachments, but cannot infer lost original-source
 context from lineage or local proof. A fresh, explicitly created forward
 can choose original files. Rendered file-selection/copy controls are the
 next tranche; no live changes, real mail or hosted migration.
+
+## F3C.2 rendered original-file forwarding (source only)
+
+A directly observed Forward create may show eligible, user-visible original
+file summaries in the same live composer. No original file is included
+by default. Each row has a separate read-only verification and explicit
+**Save and copy attachment** confirmation. The latter saves the current
+editor (including explicit recipient fields and body), then passes the
+verified saved snapshot into the F3C.1 copy command. The current editor is
+locked during the operation. The owner, source binding, draft identity,
+workspace URL and authentication generation must remain current. Other
+proof lanes are refreshed before the save and under the copy admission
+lock. The source file is not downloaded to the browser or uploaded again.
+The exact server receipt and current typed readback determine the appended
+file; authorized ordinary draft attachment actions remain unchanged.
+
+An uncertain copied-file outcome retains its exact operation proof and
+locks mutations until receipt lookup establishes the result (GET only).
+No automatic retry, cleanup or fallback follows an unclear result. A new
+editor, navigation, logout, or historical recovery cannot resurrect the
+original-file grant. Reopened current forwards can still edit and send
+known saved files, or add local attachments. Aged transient copy receipts
+may remain unresolved; no new original-source grants are inferred from
+lineage. Modern HTML, Reply All and failed/pending attachment recovery
+remain separately gated. No hosted migration or real provider activity.

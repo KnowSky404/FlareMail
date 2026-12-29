@@ -11,7 +11,7 @@
   import { Button, Dialog, IconButton, TextArea, TextField } from '$lib/components/ui';
   import ComposeWindow from './ComposeWindow.svelte';
   import RecipientChip from './RecipientChip.svelte';
-  import type { ComposeInput, ComposeMode, MailMessage, UserProfile, WorkspaceSnapshot } from '$lib/domain/mail';
+  import type { ComposeInput, ComposeMode, MailMessage, MailAttachmentSummary, UserProfile, WorkspaceSnapshot } from '$lib/domain/mail';
   import { mailSenderSendBlockReason } from '$lib/domain/mail/sender-readiness';
   import { MAIL_HEALTH_MAX_AGE_MS } from '$lib/domain/mail/health';
   import { mergePreparedComposeInput, withComposePersistence } from '$lib/client/compose-controller';
@@ -82,6 +82,12 @@
     manualSaving = false,
     savedAttachments,
     savedAttachmentRevision,
+    originalFiles = [],
+    originalFileChoiceId,
+    originalCopiedIds = [],
+    onReviewOriginalFile,
+    onCopyOriginalFile,
+    onCancelOriginalFile,
     autosaveStatus = 'idle',
     autosaveMessage = '',
     onClose,
@@ -117,6 +123,12 @@
     manualSaving?: boolean;
     savedAttachments?: ComposeInput['attachments'];
     savedAttachmentRevision?: number;
+    originalFiles?: MailAttachmentSummary[];
+    originalFileChoiceId?: string;
+    originalCopiedIds?: string[];
+    onReviewOriginalFile?: (id:string)=>Promise<void>;
+    onCopyOriginalFile?: (input:ComposeInput)=>Promise<void>;
+    onCancelOriginalFile?: ()=>void;
     autosaveStatus?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
     autosaveMessage?: string;
     expectedUpdatedAt?: string | undefined;
@@ -213,7 +225,8 @@
     if (
       (draftId && input.draftId !== draftId) ||
       (expectedUpdatedAt && input.expectedUpdatedAt !== expectedUpdatedAt) ||
-      (bodyRevision !== undefined && input.bodyRevision !== (bodyRevision ?? undefined))
+      (bodyRevision !== undefined && input.bodyRevision !== (bodyRevision ?? undefined)) ||
+      (savedAttachmentRevision !== undefined && input.attachmentRevision !== savedAttachmentRevision)
     ) {
       input = withComposePersistence(input, {
         draftId,
@@ -423,6 +436,17 @@
     }
   }
 
+  async function confirmOriginalCopy(){
+    if(attachmentDisabled||attachmentFailed||persistedAttachmentBlocked||!originalFileChoiceId||!onCopyOriginalFile)return;
+    // Commit pending address chips exactly as the rest of compose does;
+    // invalid text stays in the editor and cannot enter a save/copy.
+    for(const field of ['to','cc','bcc'] as const)commitRecipient(field);
+    if(Object.values(recipientDraft).some(value=>value.trim())){
+      attachmentMutationError=t('compose.originalFileInvalidRecipients');return;
+    }
+    attachmentMutationError='';
+    await onCopyOriginalFile($state.snapshot(inputWithRecipientDrafts));
+  }
   function excludeForwardAttachments() {
     updateInput('forwardAttachmentCandidates', undefined);
   }
@@ -944,6 +968,37 @@
       </div>
       {#if attachmentMutationError}
         <p class="rounded-[var(--radius-md)] border border-[var(--fm-danger)]/35 bg-[var(--fm-danger-soft)] px-3 py-2 text-xs text-[var(--fm-danger)]" role="alert">{attachmentMutationError}</p>
+      {/if}
+      {#if mode === 'forward' && originalFiles.length}
+        <section class="grid gap-2 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2" aria-label={t('compose.originalFiles')}>
+          <h3 class="text-sm font-medium text-[var(--fm-text)]">{t('compose.originalFiles')}</h3>
+          <p class="text-xs text-[var(--fm-text-muted)]">{t('compose.originalFileInfo')}</p>
+          <ul class="grid gap-1">
+            {#each originalFiles as file (file.id)}
+              <li class="grid gap-1 border-t border-[var(--fm-border)] py-2">
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <Paperclip class="size-4 shrink-0 text-[var(--fm-text-muted)]" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 text-xs [overflow-wrap:anywhere]">{file.filename}</span>
+                  <span class="text-xs text-[var(--fm-text-muted)]">{formatAttachmentSize(file.size)}</span>
+                  {#if file.id && originalCopiedIds.includes(file.id)}
+                    <span class="text-xs text-[var(--fm-text-muted)]">{t('compose.originalFileHandled')}</span>
+                  {:else if originalFileChoiceId!==file.id}
+                    <button class="fm-touch-target min-h-8 rounded px-2 text-xs font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button"
+                      aria-label={t('compose.originalFileReviewName',{filename:file.filename})}
+                      disabled={attachmentDisabled||attachmentFailed||persistedAttachmentBlocked||!!originalFileChoiceId} onclick={()=>file.id&&void onReviewOriginalFile?.(file.id)}>{t('compose.originalFileReview')}</button>
+                  {/if}
+                </div>
+                {#if originalFileChoiceId===file.id}
+                  <p class="text-xs text-[var(--fm-text-secondary)]">{t('compose.originalFileConfirm')}</p>
+                  <div class="flex flex-wrap justify-end gap-1">
+                    <button class="fm-touch-target min-h-8 rounded px-2 text-xs text-[var(--fm-text-secondary)] hover:bg-[var(--fm-surface-hover)]" type="button" disabled={attachmentDisabled} onclick={onCancelOriginalFile}>{t('common.cancel')}</button>
+                    <button class="fm-touch-target min-h-8 rounded px-2 text-xs font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled||attachmentFailed||persistedAttachmentBlocked} onclick={()=>void confirmOriginalCopy()}>{t('compose.originalFileSaveCopy')}</button>
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        </section>
       {/if}
       {#if mode === 'forward' && input.forwardAttachmentCandidates?.length}
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2 text-xs">
