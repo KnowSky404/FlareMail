@@ -1,3 +1,4 @@
+import { requireUnreservedDraft } from './draft-reservation';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { RequestEvent } from '@sveltejs/kit';
@@ -147,6 +148,7 @@ export async function changeFile(env: CloudflareEnv,a: Actor,frame: Uint8Array) 
   const prior = await lookup();
   if (prior) return prior;
   try {
+    await requireUnreservedDraft(env.DB,a.userId,t.id);
     const { row,files,revision,recheckObjects } = await loadComposition(env,a,t);
     if (revision!==input.revision || row.updatedAt!==input.expectedUpdatedAt || row.bodyId!==input.bodyRevision
       || row.attachmentRevision!==input.attachmentRevision || row.attachmentRevision===null ||

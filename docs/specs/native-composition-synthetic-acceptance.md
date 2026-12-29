@@ -2,7 +2,10 @@
 
 This is a **local Worker integration gate**, not formal PRE, production,
 provider acceptance, Apple-device verification or authorization to send mail.
-It is specifically the schema 52 `simulation:true` contract. Run the actual
+Default mode is the schema 52 `simulation:true` contract. Optional `--schema53`
+uses the complete formal 53 migration and exercises safe composition, Reply,
+Forward and files, then proves fake and legacy send denial, zero intent, rate
+write, attempt, receipt or provider call. Neither mode enables actual V2. Run the actual
 built Worker against new ephemeral Miniflare D1/R2/KV, not `mail.preview.*`,
 shared PRE, a developer mailbox or real account credentials.
 
@@ -31,6 +34,9 @@ env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
   bun run build
 env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
   node scripts/e2e/native-composition-synthetic.mjs
+# Independent ephemeral runtime for schema53 safe-path/legacy-denial acceptance.
+env -i PATH="$PATH" HOME="$state/home" TMPDIR="$state/tmp" \
+  node scripts/e2e/native-composition-synthetic.mjs --schema53
 ```
 
 The second command binds `127.0.0.1` and gets a random free port. It starts
@@ -57,7 +63,7 @@ bindings). No actual production database or service is connected.
 
 | Stage | Actual local proof | Limit |
 | --- | --- | --- |
-| Storage/runtime | Every numbered migration applied to empty D1, exact schema 52; health, authenticated system readiness, local password login, cookie and sender discovery; unauthenticated and CSRF denials | No shared storage or Cloudflare Access/JWT |
+| Storage/runtime | Every numbered migration through 0052 applied to empty D1, exact schema 52; health, authenticated system readiness, local password login, cookie and sender discovery; unauthenticated and CSRF denials | No shared storage or Cloudflare Access/JWT |
 | Receive | Two raw CRLF MIME events through Miniflare's local email event endpoint and the real Worker `email()` handler; raw MIME, file, SHA, ingest claim persisted | No public SMTP/MX |
 | Compose | Exact create and receipt GET, explicit field PATCH and receipt, stale/malformed/foreign Owner and actual foreign-row denial | Plain typed draft only |
 | Reply/Forward | Single Reply recipient matches visible Reply-To, Reply All deduplicated visible external participants, text-only Forward blank recipients/no threading; historical row deliberately removes only synthetic authority marker, then real strong raw R2/claim proof and verified create | No live legacy-message backfill; no native screen |

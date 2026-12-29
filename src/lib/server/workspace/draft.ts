@@ -1,3 +1,4 @@
+import { requireUnreservedDraft } from './draft-reservation';
 import { parseAddressJson } from '$lib/domain/mail';
 import type { CloudflareEnv } from '$lib/server/cloudflare';
 import { getMailboxMetrics } from '$lib/server/db/mailbox';
@@ -40,6 +41,7 @@ export async function saveWorkspaceDraft(env: CloudflareEnv | undefined, session
   if (session.storage !== 'd1' || !env?.DB) throw new Error('工作区存储未配置，无法保存草稿。');
   validateDraftVersion(input, typed);
   const normalizedInput = sanitizeComposeInput(input);
+  if(normalizedInput.draftId)await requireUnreservedDraft(env.DB,session.userId,normalizedInput.draftId);
   const requestedId = normalizedInput.saveAsCopy ? undefined : normalizedInput.draftId;
   const currentRow = requestedId ? await findOwnedDraft(env.DB, session.userId, requestedId, { activeOnly: true }) : null;
   if (requestedId && !currentRow) throw new DraftNotFoundError();

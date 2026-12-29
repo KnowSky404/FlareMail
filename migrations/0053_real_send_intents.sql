@@ -1,6 +1,6 @@
--- STAGED DESIGN ONLY. Not a normal migration or production deployment input.
--- Run only in an isolated schema-52 fixture until all runtime/schema gates
--- and real-send integration are separately implemented and approved.
+-- Formal append-only schema migration. Source registration is not rollout.
+-- Apply only after all actual readers/writers, Web send compatibility and
+-- independent PRE acceptance are separately verified and approved.
 INSERT INTO workspace_schema_metadata(schema_name,schema_version,updated_at)
   SELECT '__real_schema_guard__',0,'' WHERE NOT EXISTS (
     SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail' AND schema_version=52);

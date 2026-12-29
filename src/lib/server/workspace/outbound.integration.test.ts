@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { FakeOutboundGateway, MAX_OUTBOUND_ATTACHMENT_BYTES, OutboundGatewayError } from '$lib/server/outbound/gateway';
 import { recordAcceptedResponseOnWebhookReceipt } from '$lib/server/db/deliveries';
-import { FLAREMAIL_SCHEMA_VERSION } from '$lib/server/db/schema-version';
 import { retryWorkspaceMessageDelivery, sendWorkspaceMessage } from './outbound';
 import { applyResendDeliveryWebhook, getWorkspaceMessageDeliveryDetail, reconcileDeferredResendEvents } from './delivery';
 import { saveWorkspaceDraft, DraftBodyReloadRequiredError, DraftConflictError } from './draft';
@@ -68,7 +67,7 @@ const setup = () => {
   const database = new Database(':memory:');
   database.exec(readFileSync(new URL('../../../../schema.sql', import.meta.url), 'utf8'));
   database.query(`INSERT INTO workspace_schema_metadata (schema_name, schema_version, updated_at)
-    VALUES ('flaremail', ?, '2026-08-19T00:00:00.000Z')`).run(FLAREMAIL_SCHEMA_VERSION);
+    VALUES ('flaremail', ?, '2026-08-19T00:00:00.000Z')`).run(52);
   database.query(`INSERT INTO workspace_users
     (id, login_email, name, role, email, company, location, timezone, forwarding_enabled, signature, incoming_sequence)
     VALUES ('user-1', 'owner@example.test', 'Owner', 'Owner', 'owner@example.test', '', '', 'UTC', 0, '-- Owner', 0)`).run();
@@ -280,6 +279,47 @@ describe('Telegram reply submission', () => {
 });
 
 describe('outbound workspace persistence', () => {
+  test('schema 53 disables direct/legacy retry before rate limits, storage mutation or provider dispatch',async()=>{
+    const {env,database,session}=setup();
+    const msg={toEmail:'alice@example.net',subject:'Old send',body:'Synthetic'};
+    // Preserve ordinary schema52 direct send and an old receipt.
+    const old=await sendWorkspaceMessage(env,session,msg,{requestId:'old-synthetic',gateway:new FakeOutboundGateway()});
+    database.exec('UPDATE workspace_schema_metadata SET schema_version=53');
+    const snapshot=()=>[...['workspace_drafts','workspace_messages','workspace_delivery_statuses','workspace_delivery_attempts',
+      'workspace_outbound_rate_limits','workspace_outbound_receipts','workspace_real_send_intents','workspace_real_send_results']
+      .map(t=>database.query('SELECT * FROM '+t+' ORDER BY rowid').all())];
+    const before=snapshot();let calls=0;
+    const gateway={async send(){calls++;throw Error('no provider');}};
+    await expect(sendWorkspaceMessage(env,session,msg,{requestId:'new-synthetic',gateway})).rejects.toMatchObject({code:'LEGACY_SEND_UNAVAILABLE'});
+    await expect(retryWorkspaceMessageDelivery(env,session,old.message.id,{gateway})).rejects.toMatchObject({code:'LEGACY_SEND_UNAVAILABLE'});
+    expect(snapshot()).toEqual(before);expect(calls).toBe(0);
+    expect(await getWorkspaceMessageDeliveryDetail(env,session,old.message.id)).toMatchObject({status:'submitted'});
+    database.close();
+  });
+
+  test('legacy send rejects reserved real and confirmed request key namespaces on older compatible schema',async()=>{
+    const {env,database,session}=setup();let calls=0;
+    for(const key of ['real-v1.12345678-1234-4abc-8abc-123456789abc','confirmed-v1.synthetic',
+      'flaremail:confirmed:real-v1.synthetic',' REAL-V1.synthetic ']){
+      await expect(sendWorkspaceMessage(env,session,{toEmail:'friend@example.test',subject:'Reserved key',body:'Body'},
+        {requestId:key,gateway:{async send(){calls++;throw Error('no provider');}}})).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+    }
+    expect(calls).toBe(0);expect(database.query('SELECT count(*) n FROM workspace_outbound_rate_limits').get()).toEqual({n:0});
+    expect(database.query('SELECT count(*) n FROM workspace_messages').get()).toEqual({n:0});
+    database.close();
+  });
+
+  test('legacy claim batch rejects concurrent upgrade to 53 before persisted Sent or attempt',async()=>{
+    const {env,database,session}=setup(),d1=env.DB as unknown as TestD1;
+    d1.beforeBatch=async()=>{d1.beforeBatch=undefined;database.exec('UPDATE workspace_schema_metadata SET schema_version=53');};
+    let calls=0;
+    await expect(sendWorkspaceMessage(env,session,{toEmail:'friend@example.test',subject:'Migration race',body:'Body'},
+      {requestId:'migration-race',gateway:{async send(){calls++;throw Error('no provider');}}})).rejects.toThrow();
+    expect(calls).toBe(0);expect(database.query('SELECT count(*) n FROM workspace_delivery_attempts').get()).toEqual({n:0});
+    expect(database.query('SELECT count(*) n FROM workspace_messages').get()).toEqual({n:0});
+    database.close();
+  });
+
   test('queues early events in the acceptance transaction when inline replay fails', async () => {
     const { env, database, session } = setup();
     const d1 = env.DB as unknown as TestD1;

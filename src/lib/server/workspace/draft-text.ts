@@ -1,3 +1,4 @@
+import { requireUnreservedDraft } from './draft-reservation';
 import { createHash } from 'node:crypto';
 import { MAIL_LIMITS } from '$lib/domain/mail';
 import { utf8ByteLength } from '$lib/domain/utf8';
@@ -38,7 +39,7 @@ function expiry(operation: string) {
 export async function requireTextSchema(db: D1Database) {
   const row = await db.prepare("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name = 'flaremail'")
     .first<{ schema_version: number }>();
-  if (row?.schema_version !== 45 && row?.schema_version !== 46 && row?.schema_version !== 47 && row?.schema_version !== 48 && row?.schema_version !== 49 && row?.schema_version !== 50 && row?.schema_version !== 51 && row?.schema_version !== 52) {
+  if (row?.schema_version !== 45 && row?.schema_version !== 46 && row?.schema_version !== 47 && row?.schema_version !== 48 && row?.schema_version !== 49 && row?.schema_version !== 50 && row?.schema_version !== 51 && row?.schema_version !== 52 && row?.schema_version !== 53) {
     throw new ApiError(503, 'DRAFT_TEXT_UNAVAILABLE', '当前版本暂不支持草稿文本编辑。', undefined, undefined, false);
   }
 }
@@ -123,6 +124,7 @@ export async function patchDraftText(env: CloudflareEnv, owner: string, id: stri
   if (replay) return proof(replay, digest);
 
   try {
+    await requireUnreservedDraft(db,owner,id);
     return await commit(env, owner, id, edit, expires, digest);
   } catch (error) {
     // A duplicate can finish during an R2 read, reservation or final CAS.

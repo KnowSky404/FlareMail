@@ -1,5 +1,6 @@
 import type { CloudflareEnv } from '$lib/server/cloudflare';
-import { getWorkspaceCapabilities, hasWorkspaceCoreTables } from '$lib/server/db/capabilities';
+import { getWorkspaceCapabilities } from '$lib/server/db/capabilities';
+import { isWorkspaceRuntimeSchemaVersion } from '$lib/server/db/schema-version';
 import { assertActiveDraft, deleteDraft, draftGuardFailed, findOwnedDraft } from '$lib/server/db/drafts';
 import { assertDraftAttachmentSet, listAttachmentsForEntity, transferDraftAttachmentsToMessage, type StoredAttachmentRow } from '$lib/server/db/attachments';
 import { deleteBodyObjectRow, insertBodyObject, markBodyObjectDeletePending, findBodyObject } from '$lib/server/db/body';
@@ -253,6 +254,26 @@ export function startAttemptStatements(db: D1Database, session: WorkspaceContext
   ];
 }
 
+// The formal schema53 source does not enable any legacy sender. Existing
+// versions remain compatible; production rollout must separately migrate the
+// Web compose/send UI and drain in-flight old writers before applying 0053.
+async function requireLegacyOutboundSchema(env:CloudflareEnv) {
+  const row=await env.DB.prepare('SELECT schema_version FROM workspace_schema_metadata WHERE schema_name = ?')
+    .bind('flaremail').first<{schema_version:number}>().catch(()=>null);
+  if(!isWorkspaceRuntimeSchemaVersion(row?.schema_version)||row?.schema_version===53){
+    throw new ApiError(503,'LEGACY_SEND_UNAVAILABLE','当前存储版本不支持旧版直接发送或重试。',undefined,undefined,false);
+  }
+}
+
+function legacyBatchFence(db:D1Database) {
+  // A migration between the read gate and D1 execution aborts the entire
+  // legacy claim transaction before a Sent row or attempt is persisted.
+  return db.prepare(`INSERT INTO workspace_schema_metadata(schema_name,schema_version,updated_at)
+    SELECT '__legacy_send_schema_guard__',0,'' WHERE NOT EXISTS(
+      SELECT 1 FROM workspace_schema_metadata WHERE schema_name='flaremail'
+        AND schema_version IN (42,43,44,45,46,47,48,49,50,51,52))`);
+}
+
 async function submitPersistedMessage(
   env: CloudflareEnv,
   session: WorkspaceContext,
@@ -271,6 +292,7 @@ async function submitPersistedMessage(
   try {
     const request = gatewayInput(message, idempotencyKey, body, attachments);
     if (beforeProviderSubmit) await beforeProviderSubmit(message);
+    await requireLegacyOutboundSchema(env);
     providerStarted = true;
     const result = await gateway.send(request);
     acceptedProviderId = result.providerMessageId;
@@ -346,15 +368,16 @@ export async function sendWorkspaceMessage(
   input: ComposeInput,
   options: OutboundSubmissionOptions = {}
 ) {
-  if (session.storage !== 'd1' || !env || !(await hasWorkspaceCoreTables(env))) {
+  if (session.storage !== 'd1' || !env) {
     throw new Error('Workspace storage is unavailable for outbound email.');
   }
+  await requireLegacyOutboundSchema(env);
   const capabilities = await getWorkspaceCapabilities(env);
   if (!capabilities.outboundStatuses) throw new Error('The delivery schema is not migrated.');
   const composeInput = sanitizeComposeInput(input);
   const draftId = composeInput.draftId?.trim() || undefined;
   const messageId = draftId || `sent-live-${crypto.randomUUID()}`;
-  if (options.requestId?.trim().startsWith('confirmed-v1.')) {
+  if (/^(?:confirmed-v1\.|real-v1\.|flaremail:confirmed:)/iu.test(options.requestId?.trim()??'')) {
     throw new ApiError(409,'IDEMPOTENCY_CONFLICT','此操作只能查询确认发送回执。');
   }
   const requestId = safeRequestId(options.requestId);
@@ -381,6 +404,7 @@ export async function sendWorkspaceMessage(
     ? existingDraft.sender_address_id ?? null
     : composeInput.senderAddressId;
   const { address: senderAddress } = await resolveManagedMailSender(env.DB, session.userId, requestedSenderId);
+  await requireLegacyOutboundSchema(env);
   const rateLimit = await consumeOutboundSend(env.DB, session.userId);
   if (!rateLimit.allowed) throw new OutboundRateLimitError(rateLimit.retryAfterSeconds);
   const gateway = options.gateway ?? createOutboundGateway(env);
@@ -479,7 +503,8 @@ export async function sendWorkspaceMessage(
   statements.push(...startAttemptStatements(env.DB, session, message.id, idempotencyKey, provider, attempt));
   const d1StartedAt = Date.now();
   try {
-    await env.DB.batch(statements);
+    await requireLegacyOutboundSchema(env);
+    await env.DB.batch([legacyBatchFence(env.DB),...statements]);
   } catch (error) {
     if (isUniqueConstraintError(error) || draftGuardFailed(error)) {
       const concurrent = await findMessageByIdempotencyKey(env.DB, session.userId, idempotencyKey);
@@ -527,9 +552,10 @@ export async function retryWorkspaceMessageDelivery(
   messageId: string,
   options: Pick<OutboundSubmissionOptions, 'gateway'> = {}
 ) {
-  if (session.storage !== 'd1' || !env || !(await hasWorkspaceCoreTables(env))) {
+  if (session.storage !== 'd1' || !env) {
     throw new Error('Workspace storage is unavailable for outbound retry.');
   }
+  await requireLegacyOutboundSchema(env);
   const row = await findOwnedWorkspaceMessage(env.DB, session.userId, messageId);
   if (!row) return null;
   const message = mapWorkspaceMessageRow(row);
@@ -555,6 +581,7 @@ export async function retryWorkspaceMessageDelivery(
     throw error;
   }
   await assertPersistedSenderAvailable(env, session.userId, message);
+  await requireLegacyOutboundSchema(env);
   const rateLimit = await consumeOutboundSend(env.DB, session.userId);
   if (!rateLimit.allowed) throw new OutboundRateLimitError(rateLimit.retryAfterSeconds);
   const gateway = options.gateway ?? createOutboundGateway(env);
@@ -569,7 +596,8 @@ export async function retryWorkspaceMessageDelivery(
   const attachments = await loadOutboundAttachments(env, session.userId, 'message', messageId);
   const attempt = { number: delivery.attempts + 1, startedAt: nowIso() };
   const d1StartedAt = Date.now();
-  const [claimed] = await env.DB.batch(startAttemptStatements(env.DB, session, message.id, delivery.idempotency_key, provider, attempt));
+  await requireLegacyOutboundSchema(env);
+  const [,claimed] = await env.DB.batch([legacyBatchFence(env.DB),...startAttemptStatements(env.DB, session, message.id, delivery.idempotency_key, provider, attempt)]);
   if (!claimed?.meta?.changes) {
     throw new DeliveryNotRetryableError('status_not_retryable', 'The pending delivery changed before the retry could start.');
   }

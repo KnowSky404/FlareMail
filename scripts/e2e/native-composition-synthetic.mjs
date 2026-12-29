@@ -7,6 +7,9 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { readFile, realpath, readdir } from 'node:fs/promises';
 
+const args=process.argv.slice(2);
+assert(args.length===0 || (args.length===1 && args[0]==='--schema53'),'Only the local synthetic --schema53 option is supported');
+const schema=args.length?53:52;
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const dir = resolve(root, 'worker/.cloudflare/output/v1/workers/default');
 // Use the exact locked Miniflare dependency of the existing Vite adapter, not a new runtime dependency.
@@ -77,14 +80,14 @@ try {
   const first = (sql, ...args) => db.prepare(sql).bind(...args).first();
   const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
   // SQLite's parser splits the repository migration files (including trigger bodies) without reimplementing SQL grammar.
-  const migrationFiles = (await readdir(resolve(root, 'migrations'))).filter(f => /^\d+.*\.sql$/u.test(f)).sort();
+  const migrationFiles = (await readdir(resolve(root, 'migrations'))).filter(f => /^\d+.*\.sql$/u.test(f) && Number(f.slice(0,4))<=schema).sort(); // 52 fake contract or 53 safe composition
   const parser = 'import json,sqlite3,sys\nfor p in sys.argv[1:]:\n s="";a=[]\n for l in open(p,encoding="utf-8"):\n  s+=l\n  if sqlite3.complete_statement(s):\n   a.append(s.strip());s=""\n if s.strip() and any(x.strip() and not x.lstrip().startswith("--") for x in s.splitlines()): raise ValueError("unfinished SQL")\n print(json.dumps(a))';
   const parsed = spawnSync('python3', ['-c', parser, ...migrationFiles.map(f => resolve(root, 'migrations', f))], { encoding: 'utf8', maxBuffer: 8*1024*1024 });
   assert.equal(parsed.status, 0, 'SQLite migration parse failed');
   for (const line of parsed.stdout.trim().split('\n')) {
     const statements = JSON.parse(line); if (statements.length) await db.batch(statements.map(s => db.prepare(s)));
   }
-  assert.equal((await first("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'")).schema_version, 52);
+  assert.equal((await first("SELECT schema_version FROM workspace_schema_metadata WHERE schema_name='flaremail'")).schema_version, schema);
   const pass = randomBytes(24).toString('base64url'), salt = randomBytes(16);
   const hash = `scrypt-v1$65536$8$2$${salt.toString('base64url')}$${scryptSync(pass, salt, 32, { N: 65536, r: 8, p: 2, maxmem: 96*1024*1024 }).toString('base64url')}`;
   await run("INSERT INTO workspace_users(id,name,role,email,forwarding_enabled) VALUES(?,'Synthetic owner','Owner',?,0)", owner, ownerEmail);
@@ -115,7 +118,7 @@ try {
   const sender = senders.senders[0];
   const readiness=await (await http('/api/readiness?scope=system')).json();assert.equal(readiness.ok,true);assert.equal(readiness.version,'development');
   await http(api+'/selection',{method:'POST',body:encode({ownerUserId:owner,target:target('missing')}),headers:{origin:'http://untrusted.test'},status:403});
-  stage('runtime + auth',`schema=52, version=${readiness.version}, ${migrationFiles.length} migrations; actual Worker health/readiness/login/sender; authentication/CSRF denials`);
+  stage('runtime + auth',`schema=${schema}, version=${readiness.version}, ${migrationFiles.length} migrations; actual Worker health/readiness/login/sender; authentication/CSRF denials`);
   const raw = id => Buffer.from([
     `From: Author <${externalEmail}>`, `To: ${ownerEmail}, Reader <reader@external.test>`, 'Cc: Team <team@external.test>',
     `Reply-To: Support <${replyEmail}>`, `Message-ID: <${id}@external.test>`, 'Subject: Native synthetic source',
@@ -208,38 +211,56 @@ try {
   assert.deepEqual(Buffer.from(await copiedBytes.arrayBuffer()),file);
   await data('',{...ids(active),operationId:op(),patch:{to:[{name:'Reader',email:'reader@external.test'}]}},{method:'PATCH'});
   stage('attachment','typed source read; copy, add, rename, export digest+bytes, remove, stale denial; copied original retained');
-  const preflight=async t=>{const s=await selection(t), c={...ids(s),operationId:`confirmed-v1.${randomUUID()}`,bcc:[]};
-    const p=(await data('/send/preflight',c)).preview;assert.equal(p.simulation,true);assert.equal(sendDigest(p,[]),p.previewSha256);
-    return {...c,confirm:true,previewSha256:p.previewSha256};};
-  const accepted=await preflight(forward);
-  const cancelled=await preflight(draft);
-  await data('/send',{...cancelled,confirm:false},{status:400});
-  await http(api+'/send'+query(draft.id),{headers:receiptHeaders(cancelled.operationId,encode(cancelled)),status:404});
-  for(const route of ['/api/send','/api/workspace/messages']) {
-    const legacy=await http(route,{method:'POST',body:encode({toEmail:'reader@external.test',subject:'Synthetic blocked legacy',body:'Must not submit.'}),headers:{'Idempotency-Key':cancelled.operationId},status:409});
-    assert.equal((await legacy.json()).error.code,'IDEMPOTENCY_CONFLICT');
+  if(schema===52){
+    const preflight=async t=>{const s=await selection(t), c={...ids(s),operationId:`confirmed-v1.${randomUUID()}`,bcc:[]};
+      const p=(await data('/send/preflight',c)).preview;assert.equal(p.simulation,true);assert.equal(sendDigest(p,[]),p.previewSha256);
+      return {...c,confirm:true,previewSha256:p.previewSha256};};
+    const accepted=await preflight(forward);
+    const cancelled=await preflight(draft);
+    await data('/send',{...cancelled,confirm:false},{status:400});
+    await http(api+'/send'+query(draft.id),{headers:receiptHeaders(cancelled.operationId,encode(cancelled)),status:404});
+    for(const route of ['/api/send','/api/workspace/messages']) {
+      const legacy=await http(route,{method:'POST',body:encode({toEmail:'reader@external.test',subject:'Synthetic blocked legacy',body:'Must not submit.'}),headers:{'Idempotency-Key':cancelled.operationId},status:409});
+      assert.equal((await legacy.json()).error.code,'IDEMPOTENCY_CONFLICT');
+    }
+    assert(await first('SELECT id FROM workspace_drafts WHERE id=?',draft.id));
+    const result=(await data('/send',accepted)).operation;assert.equal(result.outcome,'accepted');assert.equal(result.simulation,true);assert.equal(result.retryAllowed,false);
+    assert.deepEqual(await lookup('/send'+query(forward.id),accepted.operationId,encode(accepted)),result);
+    const delivery=await first('SELECT status,provider,attempts FROM workspace_delivery_statuses WHERE message_id=?',forward.id);
+    assert.deepEqual(delivery,{status:'submitted',provider:'fake',attempts:1});
+    assert.equal(await first('SELECT id FROM workspace_drafts WHERE id=?',forward.id),null);
+    await http(api+'/send'+query(forward.id),{headers:receiptHeaders(accepted.operationId,encode({...accepted,confirm:false})),status:409});
+    // Synthetic fault after fake handoff: D1 rejects the durable finish transaction, leaving known claim + unknown outcome.
+    const uncertain=await preflight(draft);
+    await run("CREATE TRIGGER synthetic_finish_fault BEFORE UPDATE OF outcome ON workspace_confirmed_sends WHEN NEW.outcome='accepted' BEGIN SELECT RAISE(ABORT,'synthetic post-handoff fault'); END;");
+    try { const unknown=(await data('/send',uncertain)).operation;assert.equal(unknown.outcome,'unknown');assert.equal(unknown.retryAllowed,false);
+      assert.equal(unknown.completedAt,null);assert.deepEqual(await lookup('/send'+query(draft.id),uncertain.operationId,encode(uncertain)),unknown);
+    } finally { await run('DROP TRIGGER synthetic_finish_fault'); }
+    const attempts=await rows('SELECT message_id,attempt_number FROM workspace_delivery_attempts ORDER BY message_id');
+    assert.equal(attempts.length,2);assert(attempts.every(a=>a.attempt_number===1));
+    assert.equal((await first('SELECT count(*) AS n FROM workspace_confirmed_sends')).n,2);
+    stage('confirmed fake send','cancelled preview had no claim; legacy routes reject confirmed keys; one accepted/submitted not delivered; one injected finish failure unknown, no retry; mismatched receipt denied');
+  }else{
+    // Formal migration does not authorize an actual V2 route or provider.
+    const selected=await selection(forward), c={...ids(selected),operationId:`confirmed-v1.${randomUUID()}`,bcc:[]};
+    await data('/send/preflight',c,{status:503});
+    await data('/send',{...c,previewSha256:'0'.repeat(64),confirm:true},{status:503});
+    await http(api+'/send'+query(forward.id),{headers:receiptHeaders(c.operationId,encode(c)),status:503});
+    for(const route of ['/api/send','/api/workspace/messages']){
+      const legacy=await http(route,{method:'POST',body:encode({toEmail:'reader@external.test',subject:'Blocked legacy',body:'Must not submit.'}),
+        headers:{'Idempotency-Key':'synthetic-legacy-on-53'},status:503});
+      assert.equal((await legacy.json()).error.code,'LEGACY_SEND_UNAVAILABLE');
+    }
+    assert(await first('SELECT id FROM workspace_drafts WHERE id=?',forward.id));
+    for(const table of ['workspace_confirmed_sends','workspace_delivery_attempts','workspace_real_send_intents','workspace_real_send_results',
+      'workspace_outbound_rate_limits','workspace_outbound_receipts'])assert.equal((await first('SELECT count(*) AS n FROM '+table)).n,0);
+    stage('schema53 send denial','formal real storage present, safe compose/reply/forward/file operations work; V1 fake and legacy direct denied; no intent, receipt, attempt, rate write or provider call');
   }
-  assert(await first('SELECT id FROM workspace_drafts WHERE id=?',draft.id));
-  const result=(await data('/send',accepted)).operation;assert.equal(result.outcome,'accepted');assert.equal(result.simulation,true);assert.equal(result.retryAllowed,false);
-  assert.deepEqual(await lookup('/send'+query(forward.id),accepted.operationId,encode(accepted)),result);
-  const delivery=await first('SELECT status,provider,attempts FROM workspace_delivery_statuses WHERE message_id=?',forward.id);
-  assert.deepEqual(delivery,{status:'submitted',provider:'fake',attempts:1});
-  assert.equal(await first('SELECT id FROM workspace_drafts WHERE id=?',forward.id),null);
-  await http(api+'/send'+query(forward.id),{headers:receiptHeaders(accepted.operationId,encode({...accepted,confirm:false})),status:409});
-  // Synthetic fault after fake handoff: D1 rejects the durable finish transaction, leaving known claim + unknown outcome.
-  const uncertain=await preflight(draft);
-  await run("CREATE TRIGGER synthetic_finish_fault BEFORE UPDATE OF outcome ON workspace_confirmed_sends WHEN NEW.outcome='accepted' BEGIN SELECT RAISE(ABORT,'synthetic post-handoff fault'); END;");
-  try { const unknown=(await data('/send',uncertain)).operation;assert.equal(unknown.outcome,'unknown');assert.equal(unknown.retryAllowed,false);
-    assert.equal(unknown.completedAt,null);assert.deepEqual(await lookup('/send'+query(draft.id),uncertain.operationId,encode(uncertain)),unknown);
-  } finally { await run('DROP TRIGGER synthetic_finish_fault'); }
-  const attempts=await rows('SELECT message_id,attempt_number FROM workspace_delivery_attempts ORDER BY message_id');
-  assert.equal(attempts.length,2);assert(attempts.every(a=>a.attempt_number===1));
-  assert.equal((await first('SELECT count(*) AS n FROM workspace_confirmed_sends')).n,2);
   assert.deepEqual(await rows('SELECT * FROM email_messages ORDER BY id'),before);
   assert.deepEqual(await rows("SELECT * FROM workspace_attachments WHERE relation_type='inbound' ORDER BY id"),beforeFiles);
   assert.deepEqual(await rows('SELECT * FROM workspace_inbound_ingest_claims ORDER BY dedupe_key'),beforeClaims);
   for (const o of beforeObjects) {assert.equal((await bucket.head(o.key)).version,o.version);assert.equal(sha(Buffer.from(await (await bucket.get(o.key)).arrayBuffer())),o.sha);}
   assert.equal(egress,0); assert.equal((await first('SELECT count(*) AS n FROM workspace_outbound_receipts WHERE provider<>\'fake\'')).n,0);
-  stage('confirmed fake send','cancelled preview had no claim; legacy routes reject confirmed keys; one accepted/submitted not delivered; one injected finish failure unknown, no retry; mismatched receipt denied; original D1/R2 versions/digests unchanged');
-  console.log(`PASS native-composition synthetic HTTP; ${requests} HTTP requests; egress=${egress}; schema=52; Miniflare=${mpath.split('/').find(p=>p.startsWith('miniflare@')) ?? 'locked'}`);
+  stage('isolation','original D1/R2 versions/digests unchanged; no egress');
+  console.log(`PASS native-composition synthetic HTTP; ${requests} HTTP requests; egress=${egress}; schema=${schema}; Miniflare=${mpath.split('/').find(p=>p.startsWith('miniflare@')) ?? 'locked'}`);
 } finally { await stop(); }
