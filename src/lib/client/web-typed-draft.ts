@@ -225,6 +225,15 @@ async function browserAdmission<T>(name:string,run:()=>Promise<T>):Promise<T>{
   if(!globalThis.navigator?.locks)invalid();
   return navigator.locks.request(name,{mode:'exclusive',ifAvailable:true},lock=>lock?run():invalid());
 }
+/** Reuse the same owner-wide admission for legacy rollback writes and
+ * real confirmation so a competing typed save cannot race their proof read.
+ * A historical browser without Web Locks cannot execute modern typed writes;
+ * legacy-only callers may retain that older behavior. */
+export async function withWebDraftMutationLock<T>(ownerUserId:string,requireLock:boolean,run:()=>Promise<T>):Promise<T>{
+  if(!id(ownerUserId))invalid();
+  if(!globalThis.navigator?.locks){if(requireLock)invalid();return run();}
+  return browserAdmission('flaremail:typed-draft-write:'+encodeURIComponent(ownerUserId),run);
+}
 export async function commitWebTypedDraft(mode:WebSendMode,plan:Plan,store:Pick<ReturnType<typeof webTypedDraftStore>,'remember'>,addresses:readonly DirectoryAddress[],api:API=requestWebTypedDraft,current:()=>boolean=()=>true,admit:Admission=browserAdmission):Promise<WebTypedDraftResult>{
   const entry=plans.get(plan);if(!entry)invalid();plans.delete(plan);
   mode=requireWebModernDraftMode(mode);addresses=structuredClone(addresses);
