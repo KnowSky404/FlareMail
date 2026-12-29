@@ -1797,7 +1797,8 @@ describe('draft composition v1', () => {
   // This is deliberately outside the normal migration tree. The only
   // consumers of the staged kernel in this tranche are synthetic fixtures.
   async function realSetup(withFile=true,withBody=false) {
-    const state=fileSetup(),{database,DB,session,env}=state;
+    const state=fileSetup(),{database,DB,session}=state;
+    const env=state.env as CloudflareEnv;
     database.exec(`UPDATE workspace_schema_metadata SET schema_version=52;
       DELETE FROM workspace_messages;
       UPDATE mail_domains SET resend_status='verified',resend_sending_status='enabled',
@@ -1829,13 +1830,13 @@ describe('draft composition v1', () => {
     const preflight=(patch={})=>preflightStagedRealSend(env,actor,bytes({...pins,...patch}),prepare);
     const preview=await preflight(),input={...pins,previewSha256:preview.previewSha256,confirm:true};
     const confirm=(patch={},who=actor)=>confirmStagedRealSend(env,who,bytes({...input,...patch}),prepare);
-    const receipt=(sum=hash(bytes(input)),who:typeof a=actor,operation=operationId,draftId=target.id)=>
+    const receipt=(sum=hash(bytes(input)),who:typeof a=actor,operation=operationId,draftId:string=target.id)=>
       lookupStagedRealSend(env,who,new URLSearchParams({entityKind:'draft',folder:'drafts',id:draftId}),
         new Headers({'x-composition-operation-id':operation,'x-composition-request-sha256':sum}));
     const count=()=>database.query(`SELECT (SELECT count(*) FROM workspace_real_send_intents) claims,
       (SELECT count(*) FROM workspace_messages) sent,(SELECT count(*) FROM workspace_drafts) drafts,
       (SELECT count(*) FROM workspace_delivery_attempts) attempts`).get();
-    return {...state,actor,pins,input,preview,prepare,preflight,confirm,receipt,count,
+    return {...state,env,actor,pins,input,preview,prepare,preflight,confirm,receipt,count,
       calls:()=>({preparations,providerCalls}),poison:()=>{poison=true;}};
   }
 
@@ -1889,7 +1890,7 @@ describe('draft composition v1', () => {
       calls.push(prepared);return prepared;
     };
     const original=globalThis.fetch;let requests=0;
-    globalThis.fetch=(async()=>{requests++;throw Error('No network in staged send tests');}) as typeof fetch;
+    globalThis.fetch=(async()=>{requests++;throw Error('No network in staged send tests');}) as unknown as typeof fetch;
     try{
       const preview=await preflightStagedRealSend(f.env,f.actor,bytes(f.pins),prep);
       const result=await confirmStagedRealSend(f.env,f.actor,bytes({...f.pins,previewSha256:preview.previewSha256,confirm:true}),prep);
