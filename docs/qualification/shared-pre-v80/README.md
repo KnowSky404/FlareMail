@@ -22,7 +22,7 @@
 
 候选的 [源码补丁](bridge.patch) 使用零上下文格式并严格验证完整 parent/tree，只能应用于上述旧基线，只改变四个文件（readiness 次级分支、结构探测/生成常量、共享 PRE 健康 lease）。45–56 的次级探测读取一次一致的 schema 元数据快照，核对 marker 与本地完整迁移的结构签名（旧核心对象、列声明、44–56 实际新建对象/索引/触发器，包括被替代的旧触发器及必要 clock 行）。SQL 规范化只移除注释和格式空白、统一非引用 ASCII 单词大小写，保留引号、字面值、操作符及其余 token；不对真实邮件或用户数据作查询。不接受仅伪造 marker 或缺失、替换触发器的 schema。实际 D1 限制过长 compound SELECT；改用一条 JSON 聚合 + `json_each`／`pragma_table_info` 查询，避免普通 SQLite 测试通过而 Workerd 拒绝。
 
-该结构签名故意 fail-closed；真实 D1 若存在历史对象或不同的 schema 元数据表达，应先独立核查差异，不得关闭探测器或直接改 marker。`legacyObjects` 的历史对象身份和涉及列的形状由标准迁移核对；本地 Workerd 证据不等同实际托管 D1 已验收。主工作区以及旧 PRE HTTP 入口仍严格按其已验证 schema 支持范围工作。
+该结构签名故意 fail-closed，但仅为**已验证迁移链上的窄兼容门禁，不是完整数据库结构完整性证明**：`legacyObjects` 核对旧对象身份与涉及的列形状，不比对每个旧 trigger/index/table 的完整 SQL，也不逐项核对旧 DEFAULT、FK、CHECK 等约束。真正上线前必须执行下面的完整基线元数据预检；真实 D1 若存在历史对象、未资格化的约束差异或不同的 schema 元数据表达，应先独立核查差异，不得关闭探测器或直接改 marker。本地 Workerd 证据不等同实际托管 D1 已验收。主工作区以及旧 PRE HTTP 入口仍严格按其已验证 schema 支持范围工作。
 
 - 候选 Commit（本地构建/验收，未发布）：`d5a8bfa2fa78a5e9a58cc5a279699dc24c406b0c`
 - 候选 Tree：`8bcca176d4bb7de08b645472bc035c452ca83a14`
@@ -87,7 +87,7 @@ bun test src scripts
 
 ## 4. 未来复用现有 PRE 的分段放行计划（全部远端阶段尚未批准、未执行）
 
-1. **只读新鲜预检：** 复核生产完整部署/流量、预览稳定入口和所有部署专属、版本预览 URL、每个入口的 D1/R2/KV/归属库绑定，主 DB 及 PRE 实际 schema marker 和迁移元数据、旧核心对象/列形状、空间与配额、定时/回调/供应商权限及恢复点。绝不能把当前 43 的真实数据当成合成夹具。利用 `generate-contract.py <受审阅迁移目录> --baseline-json` 输出 43/44 的合成预期元数据记录，按候选探测器相同的 sqlite_master/列形状及 SQL token 规则比较实际 PRE 元数据；不读取任何邮件内容。确认具体授权、范围、成本和回滚目标；读取失败、漂移或未知即停止。没有新环境创建请求。当前 main 对同一健康 lease 问题的独立源码修复须通过评审且已合并。
+1. **只读新鲜预检：** 复核生产完整部署/流量、预览稳定入口和所有部署专属、版本预览 URL、每个入口的 D1/R2/KV/归属库绑定，主 DB 及 PRE 实际 schema marker 和迁移元数据、旧核心对象/列形状、空间与配额、定时/回调/供应商权限及恢复点。绝不能把当前 43 的真实数据当成合成夹具。利用 `generate-contract.py <受审阅迁移目录> --baseline-json` 输出 43/44 的窄兼容门禁预期记录；此外独立重放**同一已校验字节**的 0001–0043 SQL 到全新本地数据库，取得完整基线目录（sqlite_master 中所有应用 tables/views/indexes/triggers 的 SQL 定义与身份、PRAGMA table_xinfo 的列/default/nullability/PK 等、PRAGMA foreign_key_list、index_list/index_xinfo、table SQL 中的 CHECK/UNIQUE/外键/其他约束）。仅经授权读取实际 PRE 的同类 schema 元数据及迁移身份/marker，比较完整目录及所有约束（用本包 SQL token 规范化规则识别格式差异；托管引擎的内部对象单独列明并审阅，不默默忽略应用对象）。不得读取邮件、草稿、附件或 R2 正文。若任何旧 SQL 定义、列默认值、外键、CHECK、唯一性、触发器或索引存在未资格化漂移，或完整校验不可完成，记为 HOLD；不允许只凭窄 digest 或 marker 通过。每一迁移阶段对完整重放到该阶段的本地目录与实际目录执行同类独立检查。确认具体授权、范围、成本和回滚目标；读取失败、漂移或未知即停止。没有新环境创建请求。当前 main 对同一健康 lease 问题的独立源码修复须通过评审且已合并。
 2. **候选 PRE 先验收，仍在 43：** 经单独批准，按现有 [共享 PRE 发布门禁](../../PREVIEW.md#共享归属的只读-pre-验收) 把**精确旧生产兼容候选**部署到现有 `mail`。这是暂时回退 HTTP 功能版本用于兼容桥资格，必须先确认 42–44 的既有功能及用户接受；不得将旧部署专属 URL 当成已认证候选。只读归属、自动回复/通知/TG 关闭、provider 缺省、不写真实邮件，使用已获授权合成或只读场景验证。记录完整 Commit、Tree、构建、实际部署、认证 readiness、绑定与 Owner 验收证据；失败时保留原可用 PRE，不继续。
 3. **生产桥：** 经单独批准，使前一步已验收的**同一源树**按现有 `assertProductionReleaseSource`、`assertSharedInboundProduction` 及[生产清单](../../PRODUCTION_CHECKLIST.md)进入生产。这里是特定历史基线的短期修复候选，不是当前 main 的全量产品发布；若现行发布流程要求 main/稳定标签/CI 而不允许该历史候选，须明确 Owner 审核发布策略，不能伪造验收 receipt、绕过 release guard 或强制分发。重新核对生产指针、100% 流量与原绑定/变量/secrets 名称、原 provider/TG/自动动作状态；生产主 DB 不迁移、不启用 RealV2。核实已认证 readiness、生产正常收信/既有健康与验证范围。未获真实投递授权，不发测试邮件或外部消息，只通过批准的只读与本地证据、自然业务观察；上线失败时根据已审查恢复计划处理，不做数据恢复。
 4. **最新 PRE 兼容客户端仍在 43：** 经单独批准，把已通过本地与独立评审的最新 main 候选部署到现有稳定 `mail`，其归属只读且原 D1/R2/KV/登记库绑定严格复用。`APP_ENV=preview`、`OUTBOUND_PROVIDER` 缺省（不能保留旧 `resend` 造成 schema≥53 `CONFIG_INVALID`，不能拿 fake/demo 绕过）、`REAL_V2_ENABLED=false`、`REAL_V2_WEBHOOK_ENABLED=false`、自动回复/入站通知/TG 均关闭、无新增真实 provider 凭据/路由管理权限。保持长期和旧 URL 入口的控制面清单；不能仅移动稳定域名就宣称旧 HTTP writer 已退场。
