@@ -1,0 +1,6 @@
+tree 8bcca176d4bb7de08b645472bc035c452ca83a14
+parent c655e89ef8be342c4e8fa49be99f45209bbc7076
+author knowsky404 <git@knowsky404.com> 1798594376 +0800
+committer knowsky404 <git@knowsky404.com> 1798594742 +0800
+
+fix(inbound): qualify shared PRE schemas only on legacy production readiness
