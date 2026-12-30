@@ -1,0 +1,6 @@
+tree 71b992e3106fefb17caecae0aade5a2b41a331a7
+parent d5a8bfa2fa78a5e9a58cc5a279699dc24c406b0c
+author knowsky404 <git@knowsky404.com> 1798598933 +0800
+committer knowsky404 <git@knowsky404.com> 1798598933 +0800
+
+fix(security): pin patched parse5 and Vite dependencies
