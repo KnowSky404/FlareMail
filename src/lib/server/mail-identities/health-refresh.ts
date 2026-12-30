@@ -242,19 +242,22 @@ async function claimDomain(
 ) {
   const expiresAt = isoAt(Date.parse(startedAt) + providerLeaseMs);
   const stem = provider;
-  const result = await db.prepare(
+  // The D1 write count also includes schema 51's send-clock trigger. Only
+  // the directly updated row proves that this invocation acquired the lease.
+  const claimed = await db.prepare(
     `UPDATE mail_domains SET ${stem}_check_token = ?, ${stem}_check_expires_at = ?, updated_at = ?
      WHERE id = ? AND owner_user_id = ?
        ${provider === 'cloudflare' ? 'AND enabled = ? AND unknown_recipient_policy = ?' : ''}
        AND ${foreground
          ? `(${stem}_checked_at IS NULL OR ${stem}_checked_at <= ?) AND (${stem}_error_at IS NULL OR ${stem}_error_at <= ?)`
          : nextProviderCheckDue(provider, observesPreviewCatchAll)}
-       AND (${stem}_check_token IS NULL OR ${stem}_check_expires_at IS NULL OR ${stem}_check_expires_at <= ?)`
+       AND (${stem}_check_token IS NULL OR ${stem}_check_expires_at IS NULL OR ${stem}_check_expires_at <= ?)
+     RETURNING id`
   ).bind(token, expiresAt, startedAt, domain.id, domain.owner_user_id,
     ...(provider === 'cloudflare' ? [domain.enabled, domain.unknown_recipient_policy] : []),
     ...(foreground ? [isoAt(Date.parse(startedAt) - 5 * 60 * 1000), isoAt(Date.parse(startedAt) - 5 * 60 * 1000)] : [startedAt]),
-    startedAt).run();
-  return Number(result.meta?.changes ?? 0) === 1;
+    startedAt).first<{ id: string }>();
+  return claimed?.id === domain.id;
 }
 
 async function saveCloudflareResult(

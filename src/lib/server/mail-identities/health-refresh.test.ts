@@ -21,8 +21,11 @@ class SqliteStatement {
   async first<T>() { return this.db.query(this.sql).get(...this.values) as T | null; }
   async all<T>() { return { results: this.db.query(this.sql).all(...this.values) as T[] }; }
   async run() {
-    const result = this.db.query(this.sql).run(...this.values);
-    return { success: true, meta: { changes: result.changes } };
+    // D1's meta.changes counts direct writes and their trigger side effects.
+    const changes = () => (this.db.query('SELECT total_changes() AS n').get() as { n: number }).n;
+    const before = changes();
+    this.db.query(this.sql).run(...this.values);
+    return { success: true, meta: { changes: changes() - before } };
   }
 }
 
@@ -98,6 +101,24 @@ function successDependencies(nowMs = defaultNow): MailHealthRefreshDependencies 
 }
 
 describe('scheduled mail domain health refresh', () => {
+  test('claims both provider leases even when D1 counts the send-clock trigger', async () => {
+    const fixture = createFixture();
+    try {
+      const generation = () => (fixture.sqlite.query('SELECT generation FROM workspace_send_clock WHERE singleton=1').get() as { generation: number }).generation;
+      const before = generation();
+      const diagnostic = await fixture.db.prepare('UPDATE mail_domains SET updated_at = ? WHERE id = ?')
+        .bind(new Date(defaultNow).toISOString(), domainId).run();
+      expect(diagnostic.meta.changes).toBe(2);
+      expect(generation()).toBe(before + 1);
+      const summary = await refreshMailDomainHealth(fixture.env, successDependencies());
+      expect(summary.cloudflare).toMatchObject({ checked: 1, skippedBusy: 0 });
+      expect(summary.resend).toMatchObject({ checked: 1, skippedBusy: 0 });
+      expect(fixture.readDomain()).toMatchObject({ cloudflare_check_token: null, resend_check_token: null,
+        cloudflare_checked_at: new Date(defaultNow).toISOString(), resend_checked_at: new Date(defaultNow).toISOString() });
+      expect(generation()).toBe(before + 5); // direct probe + two leases + two finalizations
+    } finally { fixture.sqlite.close(); }
+  });
+
   test('production refreshes only enabled PRE-owned catch-all domains with read operations', async () => {
     const prod = createFixture();
     const pre = createFixture({ collect: true });
