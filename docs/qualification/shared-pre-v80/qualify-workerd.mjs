@@ -180,7 +180,7 @@ try {
  const rowCount=(db,table)=>count(db,table);
  const histData=mime('reserved@preview.test','historical-pre');accepted(await deliver('reserved@preview.test',histData));historical=await checkStored(pre,preBucket,'reserved@preview.test','historical-pre',histData);
  await run(pre,"INSERT INTO blocked_senders(owner_user_id,email,created_at) VALUES(?, 'sender@outside.test',?)",previewOwner,ts());
- let reservation=null, draftProtected=null;
+ let reservation=null, draftProtected=null, fileProtected=null, bodyProtected=null, generationProtected=null;
  for(let v=43;v<=56;v++){
    if(v>43)await apply(pre,v);
    assert.equal(await marker(pre),v);assert.equal(await marker(prod),43);
@@ -190,6 +190,9 @@ try {
        VALUES(?,'historical-draft',?,?,?,?,?,?,?,?,'unknown',?)`,id,previewOwner,d,d,d,d,d,d,d,ts());
       reservation=await first(pre,'SELECT * FROM workspace_real_send_intents WHERE operation_id=?',id);
       draftProtected=await first(pre,"SELECT * FROM workspace_drafts WHERE id='historical-draft'");
+      fileProtected=await first(pre,"SELECT * FROM workspace_attachments WHERE id='historic-file'");
+      bodyProtected=await first(pre,"SELECT * FROM mail_body_objects WHERE id='historic-body'");
+      generationProtected=await first(pre,"SELECT * FROM workspace_draft_generations WHERE draft_id='historical-draft'");
    }
    await refreshPre(v);
    const selection=v>=47?Number((await first(pre,'SELECT selection FROM workspace_organization_clock WHERE singleton=1')).selection):null;
@@ -212,7 +215,11 @@ try {
    assert.deepEqual(Buffer.from(await (await preBucket.get('synthetic/draft-body')).arrayBuffer()),draftBody);
    assert.equal((await first(pre,"SELECT subject FROM workspace_drafts WHERE id='historical-draft'")).subject,'historical draft');
    if(v>=53){assert.deepEqual(await first(pre,'SELECT * FROM workspace_real_send_intents WHERE operation_id=?',reservation.operation_id),reservation);
-     assert.deepEqual(await first(pre,"SELECT * FROM workspace_drafts WHERE id='historical-draft'"),draftProtected);assert.equal(await count(pre,'workspace_real_send_results'),0);}
+     assert.deepEqual(await first(pre,"SELECT * FROM workspace_drafts WHERE id='historical-draft'"),draftProtected);
+     assert.deepEqual(await first(pre,"SELECT * FROM workspace_attachments WHERE id='historic-file'"),fileProtected);
+     assert.deepEqual(await first(pre,"SELECT * FROM mail_body_objects WHERE id='historic-body'"),bodyProtected);
+     assert.deepEqual(await first(pre,"SELECT * FROM workspace_draft_generations WHERE draft_id='historical-draft'"),generationProtected);
+     assert.equal(await count(pre,'workspace_real_send_results'),0);}
    assert.equal(unexpected,0);assert.equal(providerPosts,0);
    console.log(`STAGE ${v} PASS readiness + actual SMTP managed/collect/dedupe/subaddress + scheduled catchall + preserved historical draft and reservation when present`);
  }

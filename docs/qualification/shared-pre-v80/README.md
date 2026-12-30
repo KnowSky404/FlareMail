@@ -42,7 +42,7 @@
 | 52 | PASS | PASS | PASS | filing-clock 对新增邮件增加，重复不增加 |
 | 53、54、55、56 | PASS（逐一） | PASS（逐一） | PASS（逐一） | 新 unreserved 入站与已保留 draft/body/file、不可变 intent ledger 相互隔离 |
 
-完整 14 阶段实际本地 Worker + Workerd D1/R2：28 次合成 Cloudflare GET fixture 回调，0 provider POST、0 意外 egress；生产主 schema 保持 43。额外覆盖主 DB 虚假 56／PRE 伪造 56／未来 57、删除及同名替换 trigger、丢失 clock 行，均正确 503，并且恢复后 200；实测并发重复投递仅落一条，实际 D1 插入失败导致 R2 回滚和 claim 释放，重试成功，生产无 fallback/额外写入。原始 296 KB MIME、正文 R2、附件 SHA-256、历史原件均精确核对。Bun 的第二套确定性 barrier 测试使旧邮件 claim/R2 等待跨 0044–0056 迁移后再完成 D1；旧 PRE health lease 在合成 GET 等待期间跨相同迁移，正确 finalize，均不触及生产存储或真实 provider。该 in-flight 证据使用 Bun SQLite 与隔离 R2/mock 依赖，不能冒充跨线上 Cloudflare 并发实测。
+完整 14 阶段实际本地 Worker + Workerd D1/R2：28 次合成 Cloudflare GET fixture 回调，0 provider POST、0 意外 egress；生产主 schema 保持 43。额外覆盖主 DB 虚假 56／PRE 伪造 56／未来 57、删除及同名替换 trigger、丢失 clock 行，均正确 503，并且恢复后 200；实测并发重复投递仅落一条，实际 D1 插入失败导致 R2 回滚和 claim 释放，重试成功，生产无 fallback/额外写入。原始 296 KB MIME、正文 R2、附件 SHA-256、历史原件均精确核对；schema 53–56 每阶段逐字段断言已保留的 draft、attachment、body、draft generation、send intent D1 记录不变且没有新增 send result，历史 R2 内容逐字节不变。Bun 的第二套确定性 barrier 测试使旧邮件 claim/R2 等待跨 0044–0056 迁移后再完成 D1；旧 PRE health lease 在合成 GET 等待期间跨相同迁移，正确 finalize，均不触及生产存储或真实 provider。该 in-flight 证据使用 Bun SQLite 与隔离 R2/mock 依赖，不能冒充跨线上 Cloudflare 并发实测。
 
 以下仅重建本地候选并验证，不调用 deploy、`--remote`、真实 Cloudflare API 或真实邮件。须在已包含两个完整源码对象的 Git 仓库执行，候选工作树为新建且专用；不要切换用户现有工作树。cf 使用旧基线 CI 钉住的本地安装版本；以下不安装全局包。`bun install --frozen-lockfile` 的包读取只用于本地构建。
 
