@@ -1,0 +1,390 @@
+diff --git a/src/lib/server/inbound/pre-shared-schema-contract.ts b/src/lib/server/inbound/pre-shared-schema-contract.ts
+new file mode 100644
+index 0000000..e8db819
+--- /dev/null
++++ b/src/lib/server/inbound/pre-shared-schema-contract.ts
+@@ -0,0 +1,277 @@
++// Generated from the exact ordered 0001–0056 migrations; rebuild with the qualification generator.
++export const legacyObjects = [
++  "blocked_senders",
++  "blocked_senders_owner_delete",
++  "email_messages",
++  "email_messages_search_ad",
++  "email_messages_search_ai",
++  "email_messages_search_au",
++  "idx_email_messages_dedupe_key",
++  "idx_mail_addresses_default_sender",
++  "idx_workspace_drafts_idempotency_key",
++  "idx_workspace_messages_dedupe_key",
++  "idx_workspace_messages_idempotency_key",
++  "idx_workspace_telegram_bindings_target",
++  "mail_addresses",
++  "mail_ai_analyses",
++  "mail_ai_inbound_delete",
++  "mail_ai_jobs",
++  "mail_ai_jobs_inbound_delete",
++  "mail_ai_jobs_owner_delete",
++  "mail_ai_owner_delete",
++  "mail_ai_rate_limits",
++  "mail_ai_workspace_delete",
++  "mail_body_objects",
++  "mail_domains",
++  "mail_labels",
++  "mail_labels_owner_delete",
++  "mail_message_labels",
++  "mail_message_labels_draft_delete",
++  "mail_message_labels_inbound_delete",
++  "mail_message_labels_workspace_delete",
++  "mcp_activity",
++  "mcp_consent_nonces",
++  "mcp_credentials",
++  "mcp_grants",
++  "mcp_policies",
++  "workspace_attachments",
++  "workspace_auth_credentials",
++  "workspace_delivery_attempts",
++  "workspace_delivery_attention",
++  "workspace_delivery_attention_clock",
++  "workspace_delivery_attention_source",
++  "workspace_delivery_attention_visibility_version",
++  "workspace_delivery_statuses",
++  "workspace_drafts",
++  "workspace_drafts_search_ad",
++  "workspace_drafts_search_ai",
++  "workspace_drafts_search_au",
++  "workspace_email_states",
++  "workspace_inbound_ingest_claims",
++  "workspace_login_rate_limits",
++  "workspace_messages",
++  "workspace_messages_search_ad",
++  "workspace_messages_search_ai",
++  "workspace_messages_search_au",
++  "workspace_outbound_events",
++  "workspace_outbound_rate_limits",
++  "workspace_outbound_receipts",
++  "workspace_outbound_statuses",
++  "workspace_owner",
++  "workspace_r2_cleanup_queue",
++  "workspace_schema_metadata",
++  "workspace_search_documents",
++  "workspace_search_documents_ad",
++  "workspace_search_documents_ai",
++  "workspace_search_documents_au",
++  "workspace_search_fts",
++  "workspace_search_fts_config",
++  "workspace_search_fts_data",
++  "workspace_search_fts_docsize",
++  "workspace_search_fts_idx",
++  "workspace_sessions",
++  "workspace_settings",
++  "workspace_telegram_bind_challenges",
++  "workspace_telegram_bindings",
++  "workspace_telegram_deliveries",
++  "workspace_telegram_delivery_limits",
++  "workspace_telegram_rate_limits",
++  "workspace_telegram_updates",
++  "workspace_users",
++  "workspace_users_telegram_delete_cleanup"
++] as const;
++export const stagedObjects = [
++  "composition_attachment_delete",
++  "composition_attachment_insert",
++  "composition_attachment_update",
++  "composition_draft_delete",
++  "composition_draft_insert",
++  "composition_draft_update",
++  "confirmed_addresses_delete",
++  "confirmed_addresses_insert",
++  "confirmed_addresses_update",
++  "confirmed_domains_delete",
++  "confirmed_domains_insert",
++  "confirmed_domains_update",
++  "confirmed_no_recreate",
++  "draft_lineage_delete",
++  "draft_lineage_draft_identity",
++  "draft_lineage_insert",
++  "draft_lineage_no_receipt_replay",
++  "draft_lineage_no_recreate",
++  "draft_lineage_receipt_update",
++  "draft_lineage_update",
++  "filing_inbound_delete",
++  "filing_inbound_insert",
++  "filing_inbound_update",
++  "filing_message_delete",
++  "filing_message_insert",
++  "filing_message_update",
++  "idx_composition_owner",
++  "idx_draft_create_owner",
++  "idx_draft_file_owner",
++  "idx_draft_text_operations_expiry",
++  "idx_draft_text_operations_owner",
++  "idx_organization_expiry",
++  "idx_organization_owner",
++  "idx_trash_restore_expiry",
++  "idx_trash_restore_owner",
++  "idx_workspace_telegram_deliveries_interactive_target",
++  "idx_workspace_telegram_interactions_delivery",
++  "idx_workspace_telegram_interactions_email",
++  "idx_workspace_telegram_interactions_executing",
++  "idx_workspace_telegram_interactions_expiry",
++  "idx_workspace_telegram_interactions_owner",
++  "idx_workspace_telegram_interactions_reply_target",
++  "organization_draft_update",
++  "organization_inbound_update",
++  "organization_label_delete",
++  "organization_label_insert",
++  "organization_label_update",
++  "organization_link_delete",
++  "organization_link_insert",
++  "organization_link_update",
++  "organization_message_update",
++  "organization_state_delete",
++  "organization_state_insert",
++  "organization_state_update",
++  "real_delivery_evidence_delete",
++  "real_delivery_evidence_insert",
++  "real_delivery_evidence_insert_v55",
++  "real_delivery_evidence_insert_v56",
++  "real_delivery_evidence_update",
++  "real_send_attempt_identity",
++  "real_send_legacy_receipt_delete",
++  "real_send_legacy_receipt_insert",
++  "real_send_legacy_receipt_update",
++  "real_send_no_delete",
++  "real_send_no_recreate",
++  "real_send_no_rename_to_consumed",
++  "real_send_no_replace",
++  "real_send_one_handoff",
++  "real_send_reserved_body_delete",
++  "real_send_reserved_body_insert",
++  "real_send_reserved_body_update",
++  "real_send_reserved_draft_delete",
++  "real_send_reserved_draft_update",
++  "real_send_reserved_file_delete",
++  "real_send_reserved_file_insert",
++  "real_send_reserved_file_update",
++  "real_send_result_delete",
++  "real_send_result_insert",
++  "real_send_result_project",
++  "real_send_result_update",
++  "real_send_single_attempt",
++  "real_send_single_attempt_delete",
++  "real_send_single_status",
++  "real_send_single_status_delete",
++  "real_send_single_status_insert",
++  "workspace_composition_operations",
++  "workspace_confirmed_sends",
++  "workspace_draft_create_operations",
++  "workspace_draft_file_operations",
++  "workspace_draft_generations",
++  "workspace_draft_lineage",
++  "workspace_draft_text_operations",
++  "workspace_drafts_trash_insert",
++  "workspace_drafts_trash_update",
++  "workspace_email_states_trash_insert",
++  "workspace_email_states_trash_update",
++  "workspace_filing_clock",
++  "workspace_messages_trash_insert",
++  "workspace_messages_trash_update",
++  "workspace_organization_clock",
++  "workspace_organization_operations",
++  "workspace_real_send_delivery_evidence",
++  "workspace_real_send_intents",
++  "workspace_real_send_results",
++  "workspace_send_clock",
++  "workspace_telegram_cancel_revoked_interactions",
++  "workspace_telegram_interaction_authorization",
++  "workspace_telegram_interactions",
++  "workspace_telegram_webhooks",
++  "workspace_trash_restore_operations"
++] as const;
++export const inboundColumns = [
++  "blocked_senders",
++  "email_messages",
++  "mail_addresses",
++  "mail_body_objects",
++  "mail_domains",
++  "workspace_attachments",
++  "workspace_drafts",
++  "workspace_email_states",
++  "workspace_inbound_ingest_claims",
++  "workspace_messages",
++  "workspace_owner",
++  "workspace_schema_metadata",
++  "workspace_search_documents",
++  "workspace_search_fts",
++  "workspace_telegram_bindings",
++  "workspace_telegram_deliveries",
++  "workspace_users"
++] as const;
++export const trackedTriggerTables = [
++  "blocked_senders",
++  "email_messages",
++  "mail_addresses",
++  "mail_body_objects",
++  "mail_domains",
++  "workspace_attachments",
++  "workspace_composition_operations",
++  "workspace_confirmed_sends",
++  "workspace_draft_create_operations",
++  "workspace_draft_file_operations",
++  "workspace_draft_generations",
++  "workspace_draft_lineage",
++  "workspace_draft_text_operations",
++  "workspace_drafts",
++  "workspace_email_states",
++  "workspace_filing_clock",
++  "workspace_inbound_ingest_claims",
++  "workspace_messages",
++  "workspace_organization_clock",
++  "workspace_organization_operations",
++  "workspace_owner",
++  "workspace_real_send_delivery_evidence",
++  "workspace_real_send_intents",
++  "workspace_real_send_results",
++  "workspace_schema_metadata",
++  "workspace_search_documents",
++  "workspace_search_fts",
++  "workspace_send_clock",
++  "workspace_telegram_bindings",
++  "workspace_telegram_deliveries",
++  "workspace_telegram_interactions",
++  "workspace_telegram_webhooks",
++  "workspace_trash_restore_operations",
++  "workspace_users"
++] as const;
++export const clockTables = [
++  [
++    47,
++    "workspace_organization_clock"
++  ],
++  [
++    51,
++    "workspace_send_clock"
++  ],
++  [
++    52,
++    "workspace_filing_clock"
++  ]
++] as const;
++export const qualifiedSchemaDigests: Readonly<Record<number, string>> = {
++  "45": "4ec4df7fd70bbfa10968f2c6f92a60945c724b66d219a9724807771bd8e16584",
++  "46": "ab3cd0cefabaf33609c883d4d2236af4efb0d00f898c521120b6a8980de30e27",
++  "47": "2dfe97b26a1ee3776b805161757c07dcdc90cedd61a2a36c70a5eaf72d50c42d",
++  "48": "04d5720cd592a4352db024f99ba76f406de16744d04e0c65fa527b3bb9cb9c02",
++  "49": "cf06292e64caafe4f8fdc36745fe1a87aff1a3486e3d0e1f5b169de82cd2eef6",
++  "50": "134be7115d47647bac703c79e0c67e8f9fad489795b1546dc4a5ce81e8e3aa97",
++  "51": "972ebb8f079944b02c37af4261b00ce12fd1edc43518c9d5b7086e19db70e90c",
++  "52": "544ec7f3c0a313d2674ffb693fa9a0c1628374855972e878ebdedd059e0e3061",
++  "53": "e9fb41dc0184356dbe687bb3cbea7cc0eff651712001ad79837253951e392adc",
++  "54": "177d1d2907eb4f6d656417bdbb8e21390c1cb5eb8f4b20b94ae692e9a02de087",
++  "55": "693fd40e041696103f55ca1272625b0cc3d6a7112ae949dc474584c7cc033f0b",
++  "56": "8968989a47a6cb08794272d7e7c31cef924e8ba6635f37ef1e2c21557161535e"
++};
+diff --git a/src/lib/server/inbound/pre-shared-schema.ts b/src/lib/server/inbound/pre-shared-schema.ts
+new file mode 100644
+index 0000000..baadd29
+--- /dev/null
++++ b/src/lib/server/inbound/pre-shared-schema.ts
+@@ -0,0 +1,63 @@
++import {
++  clockTables, inboundColumns, legacyObjects, qualifiedSchemaDigests, stagedObjects, trackedTriggerTables
++} from './pre-shared-schema-contract';
++
++// The old production Worker is not a reader/writer for the new workspace
++// features. This probe is ONLY for its secondary shared PRE inbound binding.
++// Every allowed marker corresponds to the complete ordered migration schema,
++// not to a global widening of the old runtime/Telegram/send compatibility gate.
++const literals = (values: readonly string[]) => values.map((value) => `'${value.replaceAll("'", "''")}'`).join(',');
++const staged = literals(stagedObjects);
++const names = literals([...legacyObjects, ...stagedObjects]);
++const objectRows = `SELECT json_group_array(json_array('object:' || type, name, tbl_name,
++    CASE WHEN name IN (${staged}) THEN sql ELSE '' END))
++  FROM sqlite_master WHERE name IN (${names})
++    OR (type='trigger' AND tbl_name IN (${literals(trackedTriggerTables)}))`;
++// Actual D1 limits compound SELECT terms. A single correlated table-valued
++// PRAGMA over our static table list avoids a long UNION and keeps one snapshot.
++const columnRows = `SELECT json_group_array(json_array('column', p.name, t.value,
++    upper(p.type) || '|' || p."notnull" || '|' || p.pk))
++  FROM json_each(${literals([JSON.stringify(inboundColumns)])}) AS t
++  CROSS JOIN pragma_table_info(t.value) AS p`;
++
++// SQL stored by SQLite can normalize formatting. Preserve quoted tokens and
++// every operator/literal, normalize unquoted ASCII case, and discard comments.
++// Keep this tokenization identical to the migration-contract generator.
++const sqlTokens = /--[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_][A-Za-z_0-9$]*|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|>=|<=|<>|!=|==|\|\||->>|->|\S/gu;
++function normalizeSql(sql: string) {
++  return (sql.match(sqlTokens) ?? []).filter((token) => !token.startsWith('--') && !token.startsWith('/*'))
++    .map((token) => /^[A-Za-z_][A-Za-z_0-9$]*$/u.test(token) ? token.toLowerCase() : token).join(' ');
++}
++const stagedNames = new Set<string>(stagedObjects);
++
++export async function hasQualifiedSharedPreviewSchema(db: D1Database, version: number | undefined) {
++  if (version === undefined || !Number.isInteger(version) || !Object.hasOwn(qualifiedSchemaDigests, version)) return false;
++  // The marker, structural contract and singleton clocks must be observed by
++  // one SQL statement, to fail closed if a migration raced the first marker read.
++  const requiredClocks = clockTables.filter(([introduced]) => version >= introduced).map(([, table]) => table);
++  const clocks = requiredClocks.map((table) => `EXISTS(SELECT 1 FROM ${table} WHERE singleton=1)`).join(',');
++  const sql = `SELECT CAST(schema_version AS TEXT) AS marker,
++    (${objectRows}) AS objects, (${columnRows}) AS columns, json_array(${clocks}) AS clocks
++    FROM workspace_schema_metadata WHERE schema_name='flaremail'`;
++  try {
++    const row = await db.prepare(sql).first<{ marker: string; objects: string; columns: string; clocks: string }>();
++    if (!row || row.marker !== String(version)) return false;
++    const clockValues: unknown = JSON.parse(row.clocks);
++    if (!Array.isArray(clockValues) || clockValues.length !== requiredClocks.length || clockValues.some((value) => value !== 1)) return false;
++    const records: [string, string, string, string][] = [
++      ['marker','flaremail','workspace_schema_metadata',row.marker],
++      ...JSON.parse(row.objects), ...JSON.parse(row.columns),
++      ...requiredClocks.map((table): [string, string, string, string] => ['clock',table,table,'1'])
++    ];
++    // New definitions are compared by conservative SQL tokens; the legacy
++    // objects keep only their identity and required column shapes. No mail,
++    // recipient, provider or user data is selected or exposed.
++    const canonical = records.map(([kind, name, tableName, definition]) =>
++      JSON.stringify([kind, name, tableName, kind.startsWith('object:') && stagedNames.has(name) ? normalizeSql(definition) : definition])).sort().join('\n');
++    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)));
++    const digest = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
++    return digest === qualifiedSchemaDigests[version];
++  } catch {
++    return false;
++  }
++}
+diff --git a/src/lib/server/mail-identities/health-refresh.ts b/src/lib/server/mail-identities/health-refresh.ts
+index b7a127e..6866146 100644
+--- a/src/lib/server/mail-identities/health-refresh.ts
++++ b/src/lib/server/mail-identities/health-refresh.ts
+@@ -245 +245 @@ async function claimDomain(
+-  const result = await db.prepare(
++  const statement = db.prepare(
+@@ -252 +252,2 @@ async function claimDomain(
+-       AND (${stem}_check_token IS NULL OR ${stem}_check_expires_at IS NULL OR ${stem}_check_expires_at <= ?)`
++       AND (${stem}_check_token IS NULL OR ${stem}_check_expires_at IS NULL OR ${stem}_check_expires_at <= ?)
++       ${observesPreviewCatchAll ? 'RETURNING id' : ''}`
+@@ -256 +257,7 @@ async function claimDomain(
+-    startedAt).run();
++    startedAt);
++  // Schema 51 adds a send-clock trigger to each domain UPDATE. On actual D1,
++  // meta.changes includes that trigger write, not just the matched lease row.
++  // Keep the old primary workspace behavior and use exact row identity only
++  // for the qualified shared PRE catch-all observer.
++  if (observesPreviewCatchAll) return (await statement.first<{ id: string }>())?.id === domain.id;
++  const result = await statement.run();
+diff --git a/src/routes/api/readiness/+server.ts b/src/routes/api/readiness/+server.ts
+index 049f660..b74b068 100644
+--- a/src/routes/api/readiness/+server.ts
++++ b/src/routes/api/readiness/+server.ts
+@@ -11,0 +12 @@ import { readPreInboundBindings } from '$lib/server/inbound/pre-inbound';
++import { hasQualifiedSharedPreviewSchema } from '$lib/server/inbound/pre-shared-schema';
+@@ -53 +54 @@ const REQUIRED_TABLES = [
+-async function hasSupportedWorkspaceSchema(db: D1Database) {
++async function hasSupportedWorkspaceSchema(db: D1Database, sharedPreviewInbound = false) {
+@@ -59 +60,4 @@ async function hasSupportedWorkspaceSchema(db: D1Database) {
+-  if ((tables.results?.length ?? 0) !== REQUIRED_TABLES.length || !isWorkspaceRuntimeSchemaVersion(version?.schema_version)) return false;
++  if ((tables.results?.length ?? 0) !== REQUIRED_TABLES.length) return false;
++  if (!isWorkspaceRuntimeSchemaVersion(version?.schema_version)) {
++    return sharedPreviewInbound && await hasQualifiedSharedPreviewSchema(db, version?.schema_version);
++  }
+@@ -192 +196 @@ export const GET: RequestHandler = withApiHandler(async (event) => {
+-        if (delivery?.enabled && (!env.PRE_INBOUND_DB || !await hasSupportedWorkspaceSchema(env.PRE_INBOUND_DB))) {
++        if (delivery?.enabled && (!env.PRE_INBOUND_DB || !await hasSupportedWorkspaceSchema(env.PRE_INBOUND_DB, true))) {

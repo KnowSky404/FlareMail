@@ -47,6 +47,8 @@ PRE 的默认变量已按 [变量清理清单](PRODUCTION_CHECKLIST.md#next-rele
 
 单 Worker 收信方案启用后，PRE 的 D1 迁移与 D1/R2 换绑须同时检查生产 `email()`、目标 PRE 版本和所有可访问该存储的入口，包括稳定 PRE URL、部署专属 URL 和版本预览 URL。线上迁移要求所有相关版本兼容前后 schema；不兼容时先发布兼容版本，或按授权暂停并排空受影响的请求。换绑也需暂停、排空并核对两侧绑定和已有数据。逐个重新核验实际绑定与 schema 后才恢复本次维护涉及的入口。此要求适用于下文各项 PRE 迁移。参见 [单 Worker 的 PRE 真实收信 SPEC](specs/single-worker-pre-inbound.md)。
 
+现有 `mail` PRE 从 schema 43 走向 56 的历史生产 v80 兼容桥仅源码与本地资格证据见 [专用资格包](qualification/shared-pre-v80/README.md)；该包不改变本指南的发布或迁移授权门禁，也不是远端验收已完成。
+
 生产建立保留地址后，普通 PRE 发布须在上传前检查生产部署完整版本清单，只接受一个占 100% 流量的活动版本，并比较候选地址及 D1/R2 与其 PRE 入站配置。发布后再核对实际生效值。经授权的暂停换绑窗口按 SPEC 执行。
 
 只读 PRE 模板省略 Resend 和其他可选 secrets。验收应用与已保存状态时使用 Owner 会话访问默认 `/api/readiness`。启用 Resend 的独立供应商验收需要 PRE 自己的 `RESEND_API_KEY` 和 `RESEND_WEBHOOK_SECRET`，然后用 `/api/readiness?scope=system` 核对 R2 与供应商配置。原生 Preview 使用 Previews Base 和对应部署的 secrets。在 JSON 中只声明名称，实际值需经对应的 Secret 管理入口配置。发布前后核对 Base 和生效绑定。
