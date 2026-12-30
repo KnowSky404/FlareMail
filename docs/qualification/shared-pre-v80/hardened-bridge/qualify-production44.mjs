@@ -258,7 +258,7 @@ try {
  await waitFor(async()=>{const row=await first(prod,"SELECT status FROM workspace_delivery_statuses WHERE provider_message_id='re_synthetic_2'");return row?.status==='delivered';},'signed delivery');
  assert.equal(await count(pre,'workspace_messages'),0);assert.equal(await count(pre,'workspace_telegram_deliveries'),0);
  assert.equal(submissions.length,2);assert.equal(unexpected,0);assert.equal(providerPosts,0);
- console.log('PRIMARY44 TG QUICK REPLY + duplicate confirmation + direct SEND + duplicate request + signed delivery PASS; stub provider submissions=2; telegram calls='+tgCalls.length+'; PRE untouched; unexpected=0');
+ console.log('PRIMARY44 TG QUICK REPLY + duplicate confirmation + direct SEND + duplicate request + signed delivery PASS; stub provider submissions=2; telegram calls='+tgCalls.length+'; no PRE sent or Telegram-delivery rows; unexpected=0');
  const prodRows=await count(prod,'email_messages'),prodKeys=(await prodBucket.list()).objects.map(x=>x.key).sort();
  const rowCount=(db,table)=>count(db,table);
  const histData=mime('reserved@preview.test','historical-pre');accepted(await deliver('reserved@preview.test',histData));historical=await checkStored(pre,preBucket,'reserved@preview.test','historical-pre',histData);

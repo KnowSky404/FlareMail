@@ -18,7 +18,7 @@
 - Tree：`71b992e3106fefb17caecae0aade5a2b41a331a7`
 - [hardening.patch](hardening.patch) SHA-256：`bc170a53167b3c2c574d1f3061e914b5fe981064765901e49cf5b9597ae757d4`
 - [candidate.commit](candidate.commit) SHA-256：`e92747bae2891e2010a8e4130fcaa38619da40e40366e0a93d4d17430e962fad`
-- [qualify-production44.mjs](qualify-production44.mjs) SHA-256：`757e7373f95e0907f20fa5842e4c1ff377d39a54bca0ebc524a1a80b4755e461`
+- [qualify-production44.mjs](qualify-production44.mjs) SHA-256：`7ffd3f564703e3026e8807f1499b9120df750e367f1cbe18116c88071799b8f4`
 
 新候选的源码与原 PRE #9 不同，旧 `acceptedPreviewCommit` 对新 `releaseCommit` 会由原 `assertProductionReleaseSource` 严格拒绝。精确新树相同的本地 source guard 检查通过；不改 guard。原与新 bridge 最高可达稳定标签均为 `v1.3.1`，About 版本不变；本次不是新产品版本标签或 GitHub Release。
 
@@ -37,7 +37,7 @@
 [新资格探针](qualify-production44.mjs) 按真实生产形态使用互相隔离、全新本地 Workerd D1/R2/KV，生产 fixture 主 schema 44，PRE 从 43 经全部 14 个阶段至 56；使用真正构建生成的 Worker 模块、路由、HTTP webhook、`email()` 和 `scheduled()` 入口。配置匹配生产实际的 Resend、Telegram（从合成 Bot Token 派生 webhook secret，无显式覆盖）、Cloudflare 路由 manage、自动回复/入站通知开关缺省 false、生产与 PRE 归属绑定，全部身份、密钥和邮件仅合成。通过严格本地 outboundService 拦截所有相关网络请求，任何非白名单路径为失败；没有真实 provider 调用。
 
 - 主 schema44 的普通及 catch-all 邮件落库、MIME/R2/附件与归属无回归；主生产定时健康实际读取合成 Cloudflare（3 GET）与 Resend（1 GET），租约释放和发信域验证合格。
-- 主生产实际 Telegram scheduled 通知→ForceReply→确认，经重复/并发确认只产生一次合成 Resend 请求；坏 webhook secret 拒绝；实际认证 HTTP 手动发信及重复幂等键只产生另一条合成 Resend 请求；签名错误 webhook 拒绝、签名正确重复事件一致落为 delivered。两个 provider POST 都在本地合成拦截，**并非真实送达证据**。主生产 send/TG 用例未在共享 PRE 产生 outbound message 或 Telegram delivery 记录（探针该处的 “PRE untouched” 仅指这两类记录）。共享 PRE 的旧生产定时健康检查**本来就会写入**其租约及健康元数据，实际入站也按归属写入 PRE 的合成 D1/R2；这些预期写入和历史业务记录、已保留对象及发送 ledger 的隔离均在后面的 14 阶段逐一核对。
+- 主生产实际 Telegram scheduled 通知→ForceReply→确认，经重复/并发确认只产生一次合成 Resend 请求；坏 webhook secret 拒绝；实际认证 HTTP 手动发信及重复幂等键只产生另一条合成 Resend 请求；签名错误 webhook 拒绝、签名正确重复事件一致落为 delivered。两个 provider POST 都在本地合成拦截，**并非真实送达证据**。主生产 send/TG 用例未在共享 PRE 产生 outbound message 或 Telegram delivery 记录（探针明确记录 “no PRE sent or Telegram-delivery rows”）。共享 PRE 的旧生产定时健康检查**本来就会写入**其租约及健康元数据，实际入站也按归属写入 PRE 的合成 D1/R2；这些预期写入和历史业务记录、已保留对象及发送 ledger 的隔离均在后面的 14 阶段逐一核对。
 - PRE 43–56 每阶段均 PASS：旧生产桥 readiness、SMTP 归属、去重、subaddress 拒绝、R2 失败补偿/重试/竞态、健康 lease、历史及 reservation D1/R2/发送 ledger 不变。30 次合成次级健康 GET（含生产前置探针的调度），无意外 egress/未拦截 provider POST。实际本地构建 JS 模块摘要 `d0c91013bc816ea7d56db35b086d05c1a7a2c98081eb96d3eeaaa906a0d82701`；从此资格包最终文件路径重建并再次通过实际完整探针，摘要 `64ac0a91024a35c1dffdfed53c0f49e03092dc0fb5a8ec3393dfa5cfe5cbb9a6`。重新构建可能改变元数据，正式发布记录实际上传产物摘要并比对云侧模块，不假冒本地构建为实际线上产物。
 
 ## 3. 精确来源重建（仅本地）
