@@ -205,6 +205,43 @@ test('cancels during attachment preparation without resuming a ghost upload', as
   await assertNoConsoleErrors(consoleErrors);
 });
 
+test('restores the current draft above a focused reader without replacing its contents', async ({ page, consoleErrors }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'Only the floating editor can be minimized to read another message.');
+  await login(page);
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const editor = page.getByRole('dialog', { name: '新邮件', exact: true });
+  const recipient = editor.locator('#compose-to');
+  const subject = 'E2E Compose Safety restore from reading';
+  await recipient.fill('original@flaremail.test');
+  await recipient.press('Enter');
+  await editor.locator('#compose-subject').fill(subject);
+  await editor.locator('#compose-body').fill('Keep this message.');
+  const minimize = editor.getByRole('button', { name: '最小化写信窗口' });
+  const reader = page.getByRole('dialog', { name: 'E2E Inbox Welcome', exact: true });
+  const verifyRestored = async () => {
+    await expect(reader).toBeHidden();
+    await expect(recipient).toBeFocused();
+    await expect(editor.locator('.recipient-chip')).toHaveCount(1);
+    await expect(editor.getByRole('button', { name: '移除收件人 original@flaremail.test', exact: true })).toBeVisible();
+    await expect(editor.locator('#compose-subject')).toHaveValue(subject);
+    await expect(editor.locator('#compose-body')).toHaveValue('Keep this message.');
+    await expect(page.getByRole('status').filter({ hasText: '已回到原来的草稿' })).toBeVisible();
+  };
+
+  await minimize.click();
+  await page.getByRole('listitem').getByRole('button', { name: /E2E Inbox Welcome/u }).first().click();
+  for (const action of ['回复', '转发']) {
+    await page.getByRole('region', { name: '邮件详情' }).getByRole('button', { name: '展开专注阅读' }).click();
+    await reader.getByRole('button', { name: action, exact: true }).click();
+    await verifyRestored();
+    await minimize.click();
+  }
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿箱/u }).click();
+  await page.getByRole('listitem').filter({ hasText: 'E2E Existing Concurrent' }).locator('.mail-list-item-button').click();
+  await verifyRestored();
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test('keeps a minimized draft recoverable when the window narrows', async ({ page, consoleErrors }) => {
   await page.setViewportSize({ width: 960, height: 720 });
   await login(page);

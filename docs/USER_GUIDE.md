@@ -131,6 +131,8 @@ If another tab changes a draft, load the saved version, save your text as a sepa
 
 Recent-contact suggestions come from mail already loaded in the current session. On desktop, you can move, resize, minimize or maximize the editor. If the window narrows while the editor is minimized, choose **Restore compose window** on the bottom bar to continue editing full screen. The HTML source option starts collapsed.
 
+If a draft is already open, choosing **Reply**, **Forward**, or another draft brings the original editor back with its recipients and text intact. Save or close that draft, then choose the action again.
+
 Choose **Add Cc** or **Add Bcc** to type directly in that field. On narrow screens, **Cc/Bcc** opens both fields and focuses Cc. Press Tab to move to Bcc.
 
 Choose **HTML compose options** in the toolbar to focus the optional HTML source. Collapsing the section keeps your HTML. Use Shift+Tab from the source field to reach the section heading, then Space to collapse it and return focus to the toolbar button.
