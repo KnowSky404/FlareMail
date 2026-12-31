@@ -3550,6 +3550,52 @@ test('reports only counts for the current Inbox view across desktop and mobile',
   await assertNoConsoleErrors(consoleErrors);
 });
 
+test('scrolls narrow settings tabs without changing the section or losing the profile draft', async ({ page, consoleErrors }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await login(page);
+  await selectSettings(page);
+  const tabs = page.getByRole('tablist', { name: '设置分区' });
+  const profile = tabs.getByRole('tab', { name: '个人资料' });
+  const notifications = tabs.getByRole('tab', { name: '通知', exact: true });
+  const visibleSections = () => tabs.evaluate(strip => {
+    const bounds = strip.getBoundingClientRect();
+    return [...strip.children].filter(tab => {
+      const box = tab.getBoundingClientRect();
+      return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
+    }).map(tab => tab.id);
+  });
+  const previous = page.getByRole('button', { name: '显示前面的设置分区' });
+  const next = page.getByRole('button', { name: '显示后面的设置分区' });
+  const name = page.getByLabel('显示姓名');
+  await name.fill('Unsaved profile');
+  await expect(previous).toBeDisabled();
+  await expect(next).toBeEnabled();
+  const initial = await visibleSections();
+  expect(initial).toContain('settings-tab-profile');
+  await next.click();
+  await expect.poll(async () => (await visibleSections()).some(id => !initial.includes(id))).toBe(true);
+  await expect(previous).toBeEnabled();
+  await expect(profile).toHaveAttribute('aria-selected', 'true');
+  await expect(name).toHaveValue('Unsaved profile');
+  await assertNoHorizontalOverflow(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(previous).toBeHidden();
+  await expect(next).toBeHidden();
+  await expect(profile).toBeInViewport({ ratio: 0.99 });
+  await expect(tabs.getByRole('tab', { name: '诊断' })).toBeInViewport({ ratio: 0.99 });
+  await profile.press('ArrowRight');
+  await expect(notifications).toBeFocused();
+  await expect(profile).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await expect(notifications).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Home');
+  await expect(profile).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(name).toHaveValue('Unsaved profile');
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test.describe('reader verification', () => {
   const workspace = 'e2e-inbox-message';
   const inbound = 'email:e2e-html-inbox-message';

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { systemHealthLabel } from '$lib/client/delivery-attention-labels';
   import type { SystemHealth } from '$lib/domain/runtime-state';
-  import { tick, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { ChevronLeft, ChevronRight } from '@lucide/svelte';
   import { nextRadioIndex } from '$lib/components/ui/radio-navigation';
   import Button from '$lib/components/ui/Button.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
@@ -97,6 +98,10 @@
   let integrationsVisited = $state(false);
   let identityOpen = $state(true);
   let tabList: HTMLDivElement;
+  let tabBar: HTMLDivElement;
+  let overflow = $state(false);
+  let atStart = $state(true);
+  let atEnd = $state(false);
   let focusedTab = $state<SettingsTab>('profile');
   let feedback = $state<Partial<Record<EditableSettingsTab, { message: string; error: boolean }>>>({});
   $effect(() => {
@@ -112,6 +117,32 @@
     });
   });
   const tabLabels = $derived<Record<SettingsTab, string>>({ profile: t('settings.profile'), notifications: t('settings.notifications'), diagnostics: t('settings.diagnostics'), telegram: t('telegram.title'), blocked: t('blocked.title'), ai: t('aiSettings.title'), integrations: t('mcp.title') });
+
+  function updateEdges() {
+    atStart = tabList.scrollLeft <= 1;
+    atEnd = tabList.scrollLeft + tabList.clientWidth >= tabList.scrollWidth - 1;
+  }
+
+  // Measure against the entire strip so the paging arrows never keep
+  // themselves mounted. Include font and language changes in the measurement.
+  onMount(() => {
+    const observer = new ResizeObserver(async () => {
+      overflow = tabList.scrollWidth > tabBar.clientWidth + 1;
+      await tick();
+      if (!tabList?.isConnected) return;
+      revealTab(tabList.contains(document.activeElement) ? focusedTab : tab);
+      updateEdges();
+    });
+    observer.observe(tabBar);
+    for (const button of tabList.children) observer.observe(button);
+    return () => observer.disconnect();
+  });
+
+  function scrollTabs(direction: -1 | 1) {
+    if (direction < 0 ? atStart : atEnd) return;
+    tabList.scrollLeft += direction * Math.max(44, tabList.clientWidth - 48);
+    updateEdges();
+  }
 
   function moveTab(event: KeyboardEvent, index: number) {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') return;
@@ -182,15 +213,31 @@
     <h1>{t('settings.title')}</h1>
   </header>
 
-  <div bind:this={tabList} class="settings-section-nav" role="tablist" aria-label={t('settings.sectionNavigation')} aria-orientation="horizontal">
-    {#each settingsTabs as value, index (value)}
-      <button type="button" id={`settings-tab-${value}`} role="tab" aria-selected={tab === value}
-        aria-controls={tab === value ? `settings-panel-${value}` : undefined} tabindex={focusedTab === value ? 0 : -1}
-        onfocus={() => focusedTab = value} onkeydown={(event) => moveTab(event, index)}
-        onclick={() => { if (tab !== value) onTabChange?.(value); }}>
-        {tabLabels[value]}
+  <div class="tab-bar" bind:this={tabBar}>
+    {#if overflow}
+      <button type="button" class="scroll-tabs" aria-label={t('settings.showPreviousSections')}
+        aria-controls="settings-tabs" aria-disabled={atStart} onclick={() => scrollTabs(-1)}>
+        <ChevronLeft size={18} aria-hidden="true" />
       </button>
-    {/each}
+    {/if}
+    <div id="settings-tabs" bind:this={tabList} onscroll={updateEdges} class="settings-section-nav"
+      class:more-before={overflow && !atStart} class:more-after={overflow && !atEnd}
+      role="tablist" aria-label={t('settings.sectionNavigation')} aria-orientation="horizontal">
+      {#each settingsTabs as value, index (value)}
+        <button type="button" id={`settings-tab-${value}`} role="tab" aria-selected={tab === value}
+          aria-controls={tab === value ? `settings-panel-${value}` : undefined} tabindex={focusedTab === value ? 0 : -1}
+          onfocus={() => focusedTab = value} onkeydown={(event) => moveTab(event, index)}
+          onclick={() => { if (tab !== value) onTabChange?.(value); }}>
+          {tabLabels[value]}
+        </button>
+      {/each}
+    </div>
+    {#if overflow}
+      <button type="button" class="scroll-tabs" aria-label={t('settings.showNextSections')}
+        aria-controls="settings-tabs" aria-disabled={atEnd} onclick={() => scrollTabs(1)}>
+        <ChevronRight size={18} aria-hidden="true" />
+      </button>
+    {/if}
   </div>
 
   {#if tab === 'profile' || tab === 'notifications'}
@@ -343,13 +390,40 @@
   .settings-layout { width: 100%; max-width: 60rem; margin-inline: auto; }
   .settings-header { margin-bottom: var(--space-3); }
   h1 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -0.025em; }
+  .tab-bar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-bottom: var(--space-6);
+    border-bottom: 1px solid var(--fm-border);
+  }
+  .scroll-tabs {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-md);
+    color: var(--fm-text-secondary);
+  }
+  .scroll-tabs[aria-disabled='true'] { opacity: 0.38; cursor: default; }
+  .scroll-tabs:focus-visible { opacity: 1; }
+  .scroll-tabs:hover:not([aria-disabled='true']) { background: var(--fm-surface-hover); }
   .settings-section-nav {
     display: flex;
+    min-width: 0;
+    flex: 1;
     gap: var(--space-1);
-    margin-bottom: var(--space-5);
     overflow-x: auto;
-    border-bottom: 1px solid var(--fm-border);
-    scrollbar-width: thin;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+  }
+  @media (forced-colors: none) and (prefers-contrast: no-preference) {
+    .settings-section-nav:not(:focus-within) {
+      mask-image: linear-gradient(to right, var(--left-edge, black), black 12px, black calc(100% - 12px), var(--right-edge, black));
+    }
+    .more-before { --left-edge: transparent; }
+    .more-after { --right-edge: transparent; }
   }
   .settings-section-nav button {
     flex: 0 0 auto;
@@ -359,13 +433,14 @@
     padding: 0 var(--space-3);
     border-bottom: 2px solid transparent;
     color: var(--fm-text-secondary);
-    font-size: 13px;
-    font-weight: 600;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    font-size: 0.875rem;
+    font-weight: 550;
     white-space: nowrap;
   }
   .settings-section-nav button:hover { background: var(--fm-surface-hover); color: var(--fm-text); }
   .settings-section-nav button:focus-visible { outline: 2px solid var(--fm-primary); outline-offset: -2px; }
-  .settings-section-nav button[aria-selected='true'] { border-bottom-color: var(--fm-primary); color: var(--fm-primary); }
+  .settings-section-nav button[aria-selected='true'] { border-bottom-color: var(--fm-primary); color: var(--fm-primary); font-weight: 650; }
   .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
   .profile-fields { display: grid; gap: var(--space-4); }
   .section-note { margin: var(--space-2) 0 0; color: var(--fm-text-muted); font-size: 13px; }
@@ -389,7 +464,13 @@
   }
   .save-feedback { margin: 0 0 var(--space-3); color: var(--fm-success); font-size: 13px; overflow-wrap: anywhere; }
   .save-feedback.error { color: var(--fm-danger); }
+  .settings-layout :global(.fm-control:not([aria-invalid='true']):not(:focus, :hover)) {
+    background: color-mix(in srgb, var(--fm-canvas) 55%, var(--fm-surface));
+  }
+  .profile-fields :global(label) { font-size: 0.8125rem; font-weight: 550; }
   @media (max-width: 720px) {
+    .tab-bar { margin: 0 -8px var(--space-4); }
+    .settings-section-nav button { padding-inline: 8px; }
     .field-grid { grid-template-columns: 1fr; }
   }
 </style>
