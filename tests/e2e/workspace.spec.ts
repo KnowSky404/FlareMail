@@ -416,6 +416,7 @@ test('creates a label from a message and applies it in the same flow', async ({ 
   await editor.getByRole('button', { name: '保存' }).click();
   await expect(editor).toBeHidden();
   await expect(page.getByRole('region', { name: '邮件详情' }).getByText('E2E One Step')).toBeVisible();
+  await expect(page.locator('.applied-labels').getByText('E2E One Step', { exact: true })).toBeInViewport();
   if (page.viewportSize()!.width < 901) {
     await page.getByRole('button', { name: '返回邮件列表' }).click();
     await page.getByRole('button', { name: '打开导航' }).click();
@@ -1640,6 +1641,9 @@ test('keeps reading space when a message has many labels', async ({ page, consol
     await item.getByRole('button', { name: /E2E HTML Safety/u }).first().click();
     const detail = page.getByRole('region', { name: '邮件详情' });
     await expect(detail.getByRole('button', { name: '纯文本' })).toBeInViewport();
+    const summary = detail.locator('.applied-labels');
+    await expect(summary.locator('bdi')).toHaveCount(2);
+    await expect(summary).toContainText('+34');
     await detail.getByRole('button', { name: '邮件信息', exact: true }).click();
     await expect(detail.locator('.message-header-labels').getByText(/^E2E Header Stress /u)).toHaveCount(36);
     const moreLabels = detail.locator('summary').filter({ hasText: /另外 \d+ 个标签/u });

@@ -70,6 +70,7 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 - To delete one item permanently, open it in Trash and check the subject in the confirmation. Choose **Cancel** or press Escape to go back. If a refresh shows that the item has been restored or replaced, the confirmation closes. **Empty Trash** applies to the whole folder.
 - Open a deleted message or draft in Trash to read its own text. Restore sent mail before checking its delivery timeline. If the body fails to load, refresh the list and reopen the item. A load error does not mean the text is empty.
 - Create, rename, or delete labels from the sidebar. Labels and Starred provide views across folders. Bulk label changes apply to selected messages on the current page.
+- In the reader, choose **Manage labels** to add or remove a label. Up to two of your labels appear below the subject. The number after them counts the remaining labels. Open **Message info** for the full list.
 - After a bulk label change, the count shows how many messages the server processed. Some may already have had the requested label state. If the count is incomplete or the result is unknown, choose **Refresh list** and check the labels before trying again. Refreshing does not resend the change. Closing and reopening the dialog keeps the warning. A successful manual refresh or clearing the entire selection lets you start again.
 - Bulk actions normally affect selected loaded messages. Thread-wide operations require an explicit scope choice. Selections containing drafts have fewer available actions.
 

@@ -30,7 +30,7 @@
   } from '$lib/domain/mail';
   import type { ReaderReceipt } from '$lib/client/reader-receipt';
   import { isClientAuthExpired } from '$lib/client/auth-session';
-  import { translateCount } from '$lib/i18n';
+  import { formatNumber, translateCount } from '$lib/i18n';
   import { Avatar, ConfirmDialog, DropdownMenu, IconButton, StatusBadge } from '$lib/components/ui';
   import { useLocale } from '$lib/i18n/runtime.svelte';
 
@@ -204,6 +204,7 @@
       : message?.folder === 'sent' ? t('shell.sent')
         : message?.archivedAt ? t('shell.archive') : t('shell.inbox')));
   const longSubject = $derived((message?.subject ?? '').length > 88);
+  const appliedLabels = $derived(message?.userLabels ?? []);
 </script>
 
 {#if message}
@@ -311,6 +312,20 @@
           </span>
         {/if}
       </div>
+      {#if appliedLabels.length}
+        <!-- Keep the result of a label change visible. Message information
+             still exposes the full set, including system labels. -->
+        <div class="applied-labels mt-1.5 flex min-w-0 items-center gap-1.5 text-xs text-[var(--fm-text-secondary)]">
+          <Tag class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="sr-only">{t('mail.label')}</span>
+          {#each appliedLabels.slice(0, 2) as label (label.id)}
+            <bdi class="truncate rounded bg-[var(--fm-surface-subtle)] px-1.5 py-0.5 font-medium" title={label.name}>{label.name}</bdi>
+          {/each}
+          {#if appliedLabels.length > 2}
+            <span class="shrink-0 tabular-nums">+{formatNumber(appliedLabels.length - 2, i18n.locale)}</span>
+          {/if}
+        </div>
+      {/if}
     </div>
 
     <div class="message-sender">
