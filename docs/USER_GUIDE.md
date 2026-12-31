@@ -123,6 +123,8 @@ For new mail, FlareMail prefers a ready sender matching the selected exact addre
 
 Check the save status at the bottom of the editor. If it asks you to save manually, choose **Save draft** after editing. In autosave mode you can continue typing during a save. The editor stays open and saves later changes to the same draft. After saving a copy, further edits go to that copy.
 
+If you see **Save unconfirmed**, use **Check save result** to look up the original save. Keep the editor open and avoid saving or sending again while the result is unknown.
+
 Choose the paperclip or click the drop area to pick a file. You can also focus the drop area and press Enter or Space, drop files there, or paste an image. Cancelling the file picker adds nothing. When the editor says it saves the draft before adding a file, check the draft and attachment status before trying an uncertain upload again.
 
 If another tab changes a draft, load the saved version, save your text as a separate copy, or explicitly confirm an overwrite. A copy does not carry attachments. Recheck the files before sending. Restore a trashed draft and reopen it before editing. If a save or upload might have completed, keep the editor open and check Drafts in another tab before trying again.

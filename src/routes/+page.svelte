@@ -2812,12 +2812,19 @@
       const change={type:'mailbox-refresh',id:result.message.id} as const;handleWorkspaceSync(change);workspaceSync?.publish(change);
     }catch{notify(t('compose.realRefreshFailed'),'warning',{persistent:true});}
   }
+  function announcePendingDraftSave(proof: WebTypedDraftProof) {
+    // The matching editor already announces the outcome next to the lookup
+    // action. A duplicate persistent warning can cover that action on phones
+    // and outlive a successful lookup. Other operations still need a notice.
+    if (!realDraftLocked && typedEditorPending?.operationId === proof.operationId) return;
+    notify(t('compose.typedSaveUnknown'), 'warning', { persistent: true });
+  }
   function typedSaveFailure(error:unknown){
     if(error instanceof TypedDraftLookupRequired){
       if(error.createdHere&&typedEditorProof?.editorId===composeSubmissionId&&typedEditorProof?.operationId===error.proof.operationId)realSaveUncertain=true;
       composeAutosaveStatus='error';composeAutosaveMessage=t('compose.typedSaveUnknown');
       try{readTypedDraftProofs(error.proof.ownerUserId);}catch{}
-      notify(composeAutosaveMessage,'warning',{persistent:true});return true;
+      announcePendingDraftSave(error.proof);return true;
     }
     if(error instanceof TypedComposeUnavailable||error instanceof ClientApiError&&error.code==='WEB_TYPED_DRAFT_REQUIRED'){
       composeAutosaveStatus='error';composeAutosaveMessage=t('compose.typedUnsupported');notify(composeAutosaveMessage,'warning',{persistent:true});return true;
@@ -3351,7 +3358,7 @@
       if(!pinned)throw new LocalizedError(t('compose.typedSaveUnknown'));
       const result=await lookupWebTypedDraft(mode,pinned,$state.snapshot(mailIdentityOptions.addresses),undefined,current);
       if(!current())return;
-      if(result.kind==='lookup-only'){notify(t('compose.typedSaveUnknown'),'warning',{persistent:true});return;}
+      if(result.kind==='lookup-only'){announcePendingDraftSave(proof);return;}
       if(result.kind==='committed-inactive'){typedInactive=result;return;}
       store.dismiss(result.proof);readTypedDraftProofs(mode.ownerUserId);
       const d=result.draft;
@@ -3381,7 +3388,7 @@
       }
       applyComposeSaved({typed:d,message:d.message,bodyRevision:d.bodyRevision,attachments:d.attachments,attachmentRevision:d.attachmentRevision});
       notify(t('compose.typedRecovered'),'success');
-    }catch{if(current())notify(t('compose.typedSaveUnknown'),'warning',{persistent:true});}
+    }catch{if(current())announcePendingDraftSave(proof);}
     finally{typedDraftLookupBusy=false;}
   }
   function dismissTypedInactive(){
