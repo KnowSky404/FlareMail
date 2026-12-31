@@ -150,6 +150,35 @@ test.describe('mail resource management', () => {
     await assertNoConsoleErrors(consoleErrors);
   });
 
+  test('keeps one resource heading and reachable filters on phones and tablets', async ({ page, consoleErrors }) => {
+    await login(page);
+    for (const view of ['domains', 'addresses'] as const) {
+      await gotoManagement(page, '/?folder=settings&view=' + view);
+      const table = managementTable(page, view);
+      await expect(table).toBeVisible();
+      const heading = managementHeading(page, view);
+      const tools = page.locator('.resource-header, .resource-toolbar');
+      for (const width of [320, 390, 768]) {
+        await page.setViewportSize({ width, height: 780 });
+        await expect(heading).toBeInViewport();
+        await expect(page.locator('.mobile-bar')).not.toContainText(/域名|邮箱地址|Domains|Email addresses/u);
+        await expect(table.getByRole('columnheader').first()).toHaveAccessibleName(/.+/u);
+        const missed = await tools.locator('input, select, button:visible').evaluateAll(controls => controls.filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.width < 44 || r.height < 44 || !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }).map(el => el.id || el.getAttribute('aria-label')));
+        expect(missed).toEqual([]);
+        await assertNoHorizontalOverflow(page);
+      }
+      const menu = moreButton(tools);
+      await menu.press('Enter');
+      await expect(tools.getByRole('menu')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeFocused();
+    }
+    await assertNoConsoleErrors(consoleErrors);
+  });
+
   test('keeps domain context as a real address filter and does not open a modal from the URL', async ({ page }) => {
     await login(page);
     await gotoManagement(page, '/?folder=settings&view=domains');

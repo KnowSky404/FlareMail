@@ -702,14 +702,23 @@
 <section bind:this={listElement} class="resource-manager" aria-labelledby="resource-manager-title" data-mail-resource-manager>
   <header class="resource-header">
     <h1 id="resource-manager-title">{title}<span class="resource-count">{loadedOnce ? totalResources : '…'}</span></h1>
-    {#if view === 'domains'}
-      <div class="header-actions">
+    <div class="header-actions">
+      {#if view === 'domains'}
         <Button id="refresh-all-domains" variant="secondary" loading={pendingAction === 'check-all'} disabled={!loadedOnce || busy || loading || !domains.length} onclick={() => void refreshAllDomains()}>{#if pendingAction !== 'check-all'}<RefreshCw size={16} aria-hidden="true" />{/if}{t('settings.refreshAll')}</Button>
         <Button id="add-mail-domain" disabled={routingReadOnly || !loadedOnce || busy} onclick={openAddDomain}><Plus size={16} aria-hidden="true" />{t('settings.addMailDomain')}</Button>
-      </div>
-    {:else}
-      <Button id="add-mail-address" disabled={routingReadOnly || !loadedOnce || busy || availableDomains.length === 0} onclick={(event) => openCreateAddress(domainFilter, event)}><Plus size={16} aria-hidden="true" />{t('settings.addMailAddress')}</Button>
-    {/if}
+      {:else}
+        <IconButton id="refresh-mail-resources" ariaLabel={t('settings.refreshList')} loading={loading && loadedOnce} disabled={busy || loading} onclick={() => void load()}><RefreshCw size={17} aria-hidden="true" /></IconButton>
+        <Button id="add-mail-address" disabled={routingReadOnly || !loadedOnce || busy || availableDomains.length === 0} onclick={(event) => openCreateAddress(domainFilter, event)}><Plus size={16} aria-hidden="true" />{t('settings.addMailAddress')}</Button>
+      {/if}
+      <DropdownMenu id="mail-resources-menu" triggerAriaLabel={t('settings.moreActions')} align="end" showChevron={false}>
+        {#snippet trigger()}<MoreHorizontal size={18} aria-hidden="true" />{/snippet}
+        {#if view === 'domains'}<button role="menuitem" type="button" disabled={busy || loading} onclick={() => void load()}>{t('settings.refreshList')}</button>{/if}
+        <button role="menuitem" type="button" disabled={routingReadOnly || busy || !loadedOnce} onclick={(event) => { captureTrigger(event); syncNotice = ''; syncError = ''; syncOpen = true; }}>{t('settings.syncCloudflare')}</button>
+        {#if view === 'addresses'}<button role="menuitem" type="button" disabled={routingReadOnly || busy || !loadedOnce} onclick={openAddDomain}>{t('settings.addMailDomain')}</button>{/if}
+        <button role="menuitem" type="button" onclick={() => { sortDescending = !sortDescending; pageNumber = 1; }}>{t(sortDescending ? 'settings.sortAscending' : 'settings.sortDescending')}</button>
+        <button role="menuitem" type="button" onclick={clearFilters}>{t('settings.clearFilters')}</button>
+      </DropdownMenu>
+    </div>
   </header>
   <div class="resource-toolbar">
     <div class="resource-search">
@@ -735,17 +744,6 @@
         </select>
       {/if}
     </label>
-    <div class="toolbar-actions">
-      {#if view === 'addresses'}<IconButton id="refresh-mail-resources" ariaLabel={t('settings.refreshList')} loading={loading && loadedOnce} disabled={busy || loading} onclick={() => void load()}><RefreshCw size={17} aria-hidden="true" /></IconButton>{/if}
-      <DropdownMenu id="mail-resources-menu" triggerAriaLabel={t('settings.moreActions')} align="end" showChevron={false}>
-        {#snippet trigger()}<MoreHorizontal size={18} aria-hidden="true" />{/snippet}
-        {#if view === 'domains'}<button role="menuitem" type="button" disabled={busy || loading} onclick={() => void load()}>{t('settings.refreshList')}</button>{/if}
-        <button role="menuitem" type="button" disabled={routingReadOnly || busy || !loadedOnce} onclick={(event) => { captureTrigger(event); syncNotice = ''; syncError = ''; syncOpen = true; }}>{t('settings.syncCloudflare')}</button>
-        {#if view === 'addresses'}<button role="menuitem" type="button" disabled={routingReadOnly || busy || !loadedOnce} onclick={openAddDomain}>{t('settings.addMailDomain')}</button>{/if}
-        <button role="menuitem" type="button" onclick={() => { sortDescending = !sortDescending; pageNumber = 1; }}>{t(sortDescending ? 'settings.sortAscending' : 'settings.sortDescending')}</button>
-        <button role="menuitem" type="button" onclick={clearFilters}>{t('settings.clearFilters')}</button>
-      </DropdownMenu>
-    </div>
   </div>
   {#if view === 'domains'}
     <div class="refresh-status"><span role="status">{pendingAction === 'check-all' ? t('settings.refreshAllProgress', { completed: batchCompleted, total: batchTotal }) : t('settings.autoRefreshHelp')}</span>{@render infoHelp(t('settings.refreshAll'), t('settings.refreshAllHelp'))}</div>
@@ -801,8 +799,12 @@
               {@const route = domain ? checkFor(domain, address.id) : undefined}
               {@const receive = receivingState(address, domain)}
               {@const send = sendingState(address)}
+              {@const domainOffset = Math.max(0, address.email.lastIndexOf('@'))}
               <tr data-address-id={address.id} data-resource-row data-resource-kind="address">
-                <td class="identity-cell"><button type="button" class="identity-link" onclick={(event) => { if (domain) openDiagnostics(domain, address, event); }}>{address.email}</button>
+                <td class="identity-cell">
+                  <button type="button" class="identity-link" onclick={(event) => { if (domain) openDiagnostics(domain, address, event); }}>
+                    {address.email.slice(0, domainOffset)}<wbr />{address.email.slice(domainOffset)}
+                  </button>
                   {#if address.display_name && address.display_name !== address.email}<span class="display-name">{address.display_name}</span>{/if}
                   {#if address.is_default_sender}<span class="default-badge">{t('settings.defaultSender')}</span>{/if}
                   <div class="mobile-summary">{address.lifecycle_status === 'deleted' ? t('settings.routeDeleted') : address.lifecycle_status === 'active' ? t('settings.enabled') : t('settings.disabled')}</div>
@@ -1017,7 +1019,7 @@
 <style>
   .resource-manager { max-width: 80rem; margin-inline: auto; min-width: 0; color: var(--fm-text); font-size: 14px; }
   .resource-header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 18px; }
-  .header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .refresh-status { display: flex; align-items: center; gap: 4px; color: var(--fm-text-muted); font-size: 12px; margin-block: 8px; }
   .needs-attention { box-shadow: inset 3px 0 var(--fm-warning); }
   .setting-label, .setting-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1029,23 +1031,38 @@
   .catch-all-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; border-radius: var(--radius-md); background: var(--fm-surface-subtle); }
   .catch-all-summary > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
   .catch-all-summary small { color: var(--fm-text-muted); }
-  h1 { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 650; line-height: 1.3; }
-  .resource-count { color: var(--fm-text-muted); font-size: 14px; font-weight: 500; }
+  h1 { display: flex; align-items: baseline; gap: 10px; font-size: 1.3125rem; font-weight: 650; line-height: 1.3; }
+  .resource-count { color: var(--fm-text-muted); font-size: 0.8125rem; font-weight: 500; font-variant-numeric: tabular-nums; }
   .resource-toolbar { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
   .resource-search { flex: 1; min-width: 12rem; }
   .toolbar-field { display: grid; gap: 5px; min-width: 8rem; max-width: 16rem; font-size: 13px; color: var(--fm-text-secondary); }
-  .toolbar-actions, .row-actions { display: flex; align-items: center; gap: 4px; }
-  select { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--fm-border); border-radius: var(--radius-md); background: var(--fm-surface); color: var(--fm-text); }
-  .table-wrap { border: 1px solid var(--fm-border); border-radius: var(--radius-md); }
-  table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  .row-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+  select { width: 100%; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--fm-control-edge); border-radius: var(--radius-md); background: var(--fm-surface); color: var(--fm-text); text-overflow: ellipsis; }
+  .table-wrap { border: 1px solid var(--fm-border); border-radius: var(--radius-lg); }
+  table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
   th { text-align: left; font-weight: 600; font-size: 13px; color: var(--fm-text-secondary); background: var(--fm-surface-subtle); }
   th, td { padding: 12px; border-bottom: 1px solid var(--fm-border); vertical-align: middle; overflow-wrap: anywhere; }
-  th:first-child { width: 34%; }
+  th:first-child { width: 34%; border-start-start-radius: var(--radius-lg); }
+  th:last-child { border-start-end-radius: var(--radius-lg); }
   th.secondary-column { width: 15%; }
   th.capability-column { width: 11%; }
   th.actions-column { width: 108px; }
   tbody tr:last-child td { border-bottom: 0; }
-  tbody tr:hover { background: var(--fm-surface-hover); }
+  .row-actions :global(.fm-menu-trigger), .header-actions :global(.fm-menu-trigger) {
+    min-width: var(--control-default);
+    min-height: var(--control-default);
+    color: var(--fm-text-secondary);
+    border-radius: var(--radius-md);
+  }
+  @media (hover: hover) {
+    tbody tr:hover td { background: var(--fm-surface-hover); }
+    tbody tr:last-child td:first-child { border-end-start-radius: var(--radius-lg); }
+    tbody tr:last-child td:last-child { border-end-end-radius: var(--radius-lg); }
+    .row-actions :global(.fm-menu-trigger:hover), .header-actions :global(.fm-menu-trigger:hover) {
+      color: var(--fm-primary);
+      background: var(--fm-surface-selected);
+    }
+  }
   .identity-link { text-align: left; font-weight: 600; overflow-wrap: anywhere; }
   .identity-link:hover, .text-action:hover { text-decoration: underline; }
   .text-action { color: var(--fm-primary); padding: 4px; min-height: 32px; }
@@ -1091,6 +1108,12 @@
   .delete-preview label span { display: grid; gap: 4px; }
   .delete-preview label small, .preview-note { color: var(--fm-text-muted); }
   .preview-warning { color: var(--fm-danger); }
+  @media (max-width: 900px), (any-pointer: coarse) {
+    .resource-manager { --control-default: 44px; }
+    select { min-height: 44px; }
+    th.actions-column { width: 116px; }
+    .resource-manager :global([role="menuitem"]) { min-height: 44px; }
+  }
   @media (max-width: 760px) {
     .secondary-column { display: none; }
     th:first-child { width: auto; }
@@ -1098,18 +1121,28 @@
     .mobile-summary { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--fm-text-muted); font-size: 13px; }
     .toolbar-field { flex: 1; min-width: 7rem; max-width: 100%; }
   }
+  @media (max-width: 360px) {
+    .header-actions > :global(button:not([aria-busy="true"]) svg) { display: none; }
+  }
   @media (max-width: 540px) {
-    .header-actions { width: 100%; }
-    .header-actions :global(button) { flex: 1; }
+    .resource-header { gap: 8px; margin-bottom: 12px; }
+    .header-actions { width: 100%; gap: 6px; }
+    .header-actions > :global(button) { flex: 1; min-width: 44px; padding-inline: 8px; }
+    td.actions-column { vertical-align: top; }
     .info-help { min-width: 44px; min-height: 44px; }
     .capability-column { display: none; }
     .mobile-capabilities { display: flex; gap: 8px; flex-wrap: wrap; color: var(--fm-text-secondary); font-size: 13px; margin-top: 5px; }
-    .resource-search { flex-basis: 100%; }
+    .resource-toolbar { gap: 8px; }
+    .resource-search { flex-basis: 100%; min-width: 0; }
+    .toolbar-field { min-width: 0; overflow-wrap: anywhere; }
+    .toolbar-field select { padding-inline: 6px; }
     th, td { padding: 10px 8px; }
+    /* Only the identity and its actions remain. Keep the header cells for
+       table navigation and column widths without repeating the page title. */
+    th { padding-block: 0; border: 0; line-height: 0; clip-path: inset(50%); }
     th.actions-column { width: 104px; }
     .row-actions { gap: 0; }
     .resource-header :global(button), .submit-button, .text-action, .identity-link, .detail-link { min-height: 44px; }
-    .resource-manager :global([role="menuitem"]) { min-height: 44px; }
     .delete-preview dl > div { grid-template-columns: 1fr; }
   }
 </style>
