@@ -225,7 +225,9 @@
     position: relative;
     z-index: 40;
     display: grid;
-    grid-template-columns: 192px minmax(240px, 760px) minmax(172px, 1fr);
+    /* The search track can shrink at high page zoom, even where there is
+       no search field. Keep the account menu inside the viewport. */
+    grid-template-columns: 192px minmax(0, 760px) minmax(172px, 1fr);
     align-items: center;
     height: var(--fm-desktop-topbar-height);
     gap: var(--space-4);
@@ -328,7 +330,7 @@
 
   @media (width < 1200px) {
     .topbar {
-      grid-template-columns: 168px minmax(200px, 1fr) minmax(164px, auto);
+      grid-template-columns: 168px minmax(0, 1fr) minmax(164px, auto);
       gap: var(--space-3);
     }
   }

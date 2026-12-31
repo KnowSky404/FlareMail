@@ -1449,6 +1449,8 @@ test.describe('mail resource management', () => {
     }
     await page.evaluate(() => { document.documentElement.style.zoom = '2'; });
     await assertNoHorizontalOverflow(page);
+    await expect(page.locator('.topbar .actions')).toBeInViewport({ ratio: 0.99 });
+    await expect(managementTable(page, 'addresses').locator('tbody .mobile-capabilities').first()).toBeVisible();
     await expect(page.locator('#add-mail-address')).toBeEnabled();
     await page.locator('#add-mail-address').click();
     const zoomDialog = page.locator('#add-mail-address-dialog');
