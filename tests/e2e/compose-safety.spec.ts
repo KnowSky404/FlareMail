@@ -301,6 +301,56 @@ test('focuses the requested copy recipient when its disclosure disappears', asyn
   await assertNoConsoleErrors(consoleErrors);
 });
 
+test('shows the active save mode and restores one explicit draft without sending', async ({ page, consoleErrors, baseURL }) => {
+  expect(new URL(baseURL!).hostname).toBe('127.0.0.1');
+  await login(page);
+  const response = await page.request.get('/api/workspace/send-mode');
+  expect(response.ok()).toBe(true);
+  const { data: { mode } } = await response.json();
+  expect(['legacy', 'real-v2']).toContain(mode);
+  const subject = 'E2E Compose Safety manual ' + Date.now();
+  const body = '第一行。\n\nA second paragraph.';
+  const writes: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET' && !path.endsWith('/attention/summary')) writes.push(path);
+  });
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const compose = page.getByRole('dialog', { name: '新邮件' });
+  const status = compose.locator('.compose-footer-meta');
+  if (mode === 'real-v2') await expect(status).toContainText('草稿需手动保存');
+  const to = compose.locator('#compose-to');
+  await to.fill('manual@flaremail.test');
+  await to.press('Enter');
+  await compose.locator('#compose-subject').fill(subject);
+  await compose.locator('#compose-body').fill(body);
+  const save = compose.getByRole('button', { name: '保存草稿', exact: true });
+  if (mode === 'real-v2') {
+    await expect(status).toContainText('请手动保存草稿');
+    expect(writes).toEqual([]);
+  } else {
+    await expect(status).toContainText('已自动保存于');
+  }
+  await expect(status).toBeInViewport();
+  await expect(save).toBeInViewport({ ratio: 0.99 });
+  await save.click();
+  await expect(compose).toBeHidden({ timeout: 15000 });
+  await page.goto('/?folder=drafts');
+  const draft = page.getByRole('listitem').filter({ hasText: subject });
+  await expect(draft).toHaveCount(1);
+  await draft.locator('.mail-list-item-button').click();
+  const editor = page.getByRole('dialog', { name: '编辑草稿' });
+  await expect(editor.locator('#compose-subject')).toHaveValue(subject);
+  await expect(editor.locator('#compose-body')).toHaveValue(body);
+  await expect(editor.locator('.recipient-chip')).toContainText('manual@flaremail.test');
+  if (mode === 'real-v2') {
+    await expect(editor.locator('.compose-footer-meta')).toContainText('修改后请手动保存');
+    expect(writes.filter(path => path === '/api/workspace/composition/v1/create')).toHaveLength(1);
+  }
+  expect(writes.filter(path => /\/send(?:\/|$)/u.test(path))).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test('opens the file picker from the drop area without saving or sending on cancel', async ({ page, consoleErrors }) => {
   await login(page);
   await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
@@ -352,9 +402,9 @@ test('reaches HTML source from the toolbar and keeps focus on collapse', async (
   await page.keyboard.press('Space');
   await expect(source).toBeHidden();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  const remainingControl = (await summary.isVisible()) ? summary : toggle;
-  await expect(remainingControl).toBeFocused();
-  await expect(remainingControl).toBeInViewport();
+  await expect(summary).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeInViewport();
   expect(writes).toEqual([]);
   await assertNoConsoleErrors(consoleErrors);
 });

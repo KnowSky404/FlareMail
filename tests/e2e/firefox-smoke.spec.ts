@@ -399,7 +399,7 @@ test('uploads and downloads a near-limit attachment without mobile layout overfl
   await expect(attachmentStatus).toHaveAttribute('role', 'status');
   await expect(attachmentStatus).toHaveText('已添加 1 个附件');
   await expect(footerAttachButton).toHaveAttribute('aria-describedby', /compose-mobile-attachment-count/u);
-  await expect(compose.locator('.compose-footer-actions .compose-attachment-count')).toBeHidden();
+  await expect(compose.locator('.compose-attachment-count')).toHaveCount(1);
   await expect(compose.getByRole('list', { name: '待发送附件' })).toContainText('7 MB');
   expect((await new AxeBuilder({ page }).include('.compose-dialog').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()).violations).toEqual([]);
   await assertNoHorizontalOverflow(page);
@@ -407,7 +407,8 @@ test('uploads and downloads a near-limit attachment without mobile layout overfl
   if (await dismissToast.isVisible()) await dismissToast.click();
   await page.screenshot({ path: join(tmpdir(), `flaremail-large-attachment-${testInfo.project.name}-mobile.png`), fullPage: false });
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-  await expect(visibleAttachmentCount).toHaveCSS('color', 'rgb(17, 24, 39)');
+  await expect(visibleAttachmentCount).toHaveCSS('color', 'rgb(18, 28, 44)');
+  await expect(visibleAttachmentCount).toHaveCSS('background-color', 'rgb(136, 188, 255)');
   await assertNoHorizontalOverflow(page);
   await page.screenshot({ path: join(tmpdir(), `flaremail-large-attachment-${testInfo.project.name}-mobile-dark.png`), fullPage: false });
 
