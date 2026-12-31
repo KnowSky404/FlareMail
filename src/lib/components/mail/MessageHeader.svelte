@@ -495,8 +495,15 @@
     .new-window { display: none; }
   }
 
-  @media (max-width: 639px) {
+  /* Independent readers have a second row for returning to the workspace.
+     Reclaim spacing on phones without reducing the controls or body type. */
+  @media (max-width: 640px) {
+    .message-detail-header:has(.standalone-label) .message-subject { padding-top: 8px; }
+    .message-detail-header:has(.standalone-label) .message-sender { padding-block: 4px 8px; }
     .message-subject h1 { font-size: 1.25rem; line-height: 1.4; }
+  }
+
+  @media (max-width: 639px) {
     .back-folder { max-width: min(10rem, 100cqi - 272px); }
     .header-spacer { display: none; }
     .message-header-tools { margin-inline-start: auto; }
