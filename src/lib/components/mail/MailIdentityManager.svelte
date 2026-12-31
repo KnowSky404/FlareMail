@@ -1092,6 +1092,16 @@
   .resource-manager :global([role="menuitem"]:hover:not(:disabled)) { background: var(--fm-surface-hover); }
   .resource-manager :global([role="menuitem"]:disabled) { opacity: .5; }
   .identity-form { display: grid; gap: 12px; font-size: 14px; }
+  /* Keep the form actions in view on short screens. With less than 20em
+     of height, allow the entire dialog to scroll, including long errors. */
+  @media (min-height: 20em) and (max-height: 480px) {
+    :global(.fm-modal-panel > div):has(> .identity-form) {
+      flex: 1 1 auto;
+      min-height: 7rem;
+      overflow-y: auto;
+      scroll-padding-block: 8px;
+    }
+  }
   .identity-form p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
   .identity-form label { color: var(--fm-text-secondary); }
   .optional-fields { margin-top: 12px; }
@@ -1116,7 +1126,7 @@
   .preview-warning { color: var(--fm-danger); }
   @media (max-width: 900px), (any-pointer: coarse) {
     .resource-manager { --control-default: 44px; }
-    select { min-height: 44px; }
+    select, .submit-button { min-height: 44px; }
     th.actions-column { width: 116px; }
     .resource-manager :global([role="menuitem"]) { min-height: 44px; }
   }
@@ -1148,7 +1158,7 @@
     th { padding-block: 0; border: 0; line-height: 0; clip-path: inset(50%); }
     th.actions-column { width: 104px; }
     .row-actions { gap: 0; }
-    .resource-header :global(button), .submit-button, .text-action, .identity-link, .detail-link { min-height: 44px; }
+    .resource-header :global(button), .text-action, .identity-link, .detail-link { min-height: 44px; }
     .delete-preview dl > div { grid-template-columns: 1fr; }
   }
 </style>
