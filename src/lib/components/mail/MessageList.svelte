@@ -91,19 +91,19 @@
     return getComputedStyle(element).overflowY === 'visible' ? element.parentElement ?? element : element;
   }
 
-  let failureNotice = $state<HTMLDivElement>();
+  let listNotice = $state<HTMLDivElement>();
   function keepFocusClear(target: Element | null) {
-    if (!failureNotice || !listElement?.contains(target) || !target?.matches(':focus-visible') ||
-        target === listElement || failureNotice.contains(target)) return;
+    if (!listNotice || !listElement?.contains(target) || !target?.matches(':focus-visible') ||
+        target === listElement || listNotice.contains(target)) return;
     const bounds = target.getBoundingClientRect();
-    const notice = failureNotice.getBoundingClientRect();
+    const notice = listNotice.getBoundingClientRect();
     if (bounds.bottom > notice.top && bounds.top < notice.bottom) {
       scrollport(listElement).scrollTop += bounds.bottom - notice.top + 8;
     }
   }
 
   $effect(() => {
-    if (failureNotice) keepFocusClear(document.activeElement);
+    if (listNotice) keepFocusClear(document.activeElement);
   });
 
   // Firefox can leave a partly visible row clipped on reverse Tab.
@@ -255,12 +255,12 @@
       onPrevious={onPreviousPage} onNext={onLoadMore} />
   {/if}
   {#if !showSkeleton && refreshing}
-    <div class="list-notice text-[var(--fm-text-secondary)]" role="status">
+    <div class="list-notice text-[var(--fm-text-secondary)]" role="status" bind:this={listNotice}>
       <RefreshCw class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       {t('mail.refreshingList')}
     </div>
   {:else if !showSkeleton && error === 'load' && visibleItems.length && dismissedErrorScope !== viewKey}
-    <div class="list-notice list-failure" bind:this={failureNotice}>
+    <div class="list-notice list-failure" bind:this={listNotice}>
       <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
       <span role="alert">{t('mail.cachedListError')}</span>
       <Button size="sm" class="shrink-0" variant="secondary" onclick={() => runListAction(onRefresh)}>{t('mail.retry')}</Button>

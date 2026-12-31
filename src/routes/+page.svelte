@@ -6137,9 +6137,9 @@
     }
   }
 
-  /* Reserve the notice's actual height instead of covering the focused
-     attachment or guessing the height of a wrapped reply bar. */
-  .fm-app-shell[data-density]:has(.mail-detail-panel :global(.message-reply-actions)):has(> :global(.toast-region:not(.above-actions, [inert]) .toast)) {
+  /* Reserve the actual notification height so a wrapped message never
+     covers the reader actions or the list's update and retry controls. */
+  .fm-app-shell[data-density]:has(.mail-detail-panel :global(.message-reply-actions), .mail-list-panel :global(.list-notice)):has(> :global(.toast-region:not(.above-actions, [inert]) .toast)) {
     display: flex;
     flex-direction: column;
     height: 100dvh;
