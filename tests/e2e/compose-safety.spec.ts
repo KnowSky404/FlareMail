@@ -351,6 +351,57 @@ test('shows the active save mode and restores one explicit draft without sending
   await assertNoConsoleErrors(consoleErrors);
 });
 
+test('keeps lookup reachable on a small phone when a saved draft loses its receipt', async ({ page, consoleErrors, baseURL }) => {
+  expect(new URL(baseURL!).hostname).toBe('127.0.0.1');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await login(page);
+  const mode = await page.request.get('/api/workspace/send-mode');
+  expect(mode.ok()).toBe(true);
+  test.skip((await mode.json()).data.mode === 'legacy', 'Legacy drafts do not use operation lookup.');
+
+  const subject = 'E2E Compose Safety lookup ' + Date.now();
+  const writes: string[] = [];
+  let committed = false;
+  page.on('request', request => {
+    if (request.method() !== 'GET') writes.push(new URL(request.url()).pathname);
+  });
+  await page.route('**/api/workspace/composition/v1/create', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    // Commit once to the isolated worker but deliver an unusable receipt.
+    if (!committed) committed = (await route.fetch({ maxRetries: 0 })).ok();
+    await route.fulfill({ json: {} });
+  });
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const editor = page.locator('#compose-dialog');
+  await expect(editor.locator('.compose-footer-meta')).toContainText('草稿需手动保存');
+  await editor.locator('#compose-to').fill('lookup@flaremail.test');
+  await editor.locator('#compose-to').press('Enter');
+  await editor.locator('#compose-subject').fill(subject);
+  await editor.locator('#compose-body').fill('Keep this text');
+  const save = editor.getByRole('button', { name: '保存草稿', exact: true });
+  await save.click();
+  const check = editor.getByRole('button', { name: '查询保存结果', exact: true });
+  await expect(check).toBeInViewport({ ratio: 0.99 });
+  expect(committed).toBe(true);
+  await expect(editor.locator('.mobile-status')).toHaveText('保存待核对');
+  await expect(editor.locator('.compose-footer-meta')).toContainText('草稿保存待核对');
+  await expect(page.locator('.toast-region')).not.toContainText('草稿保存待核对');
+  expect(await check.evaluate(button => {
+    const b = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+  })).toBe(true);
+  await expect(save).toBeDisabled();
+  await expect(editor.locator('.compose-send')).toBeDisabled();
+  await page.keyboard.press('Control+Enter');
+  await check.click();
+  await expect(check).toHaveCount(0, { timeout: 15000 });
+  await expect(editor.locator('#compose-subject')).toHaveValue(subject);
+  await expect(editor.locator('#compose-body')).toHaveValue('Keep this text');
+  expect(writes.filter(path => path === '/api/workspace/composition/v1/create')).toHaveLength(1);
+  expect(writes.filter(path => /\/(?:send|confirm)(?:\/|$)/u.test(path))).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test('opens the file picker from the drop area without saving or sending on cancel', async ({ page, consoleErrors }) => {
   await login(page);
   await page.getByRole('button', { name: '写邮件', exact: true }).first().click();

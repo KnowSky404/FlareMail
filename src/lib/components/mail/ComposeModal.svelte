@@ -308,23 +308,23 @@
   const attachmentFailed = $derived(attachmentTasks.some((task) => task.state === 'failed'));
   const persistedAttachmentBlocked = $derived((input.attachments ?? []).some((attachment) => attachment.state && attachment.state !== 'ready'));
   const sendDisabled = $derived(authExpired || pending || locked || sending || showCloseConfirm || Boolean(draftConflict) || forwardAttachmentImporting || attachmentBusy || attachmentFailed || persistedAttachmentBlocked || !validation.ok || !selectedSender || selectedSenderBlockReason !== null);
-  const unsavedRecipient = $derived(hasPendingRecipient && autosaveStatus === 'saved');
-  const autosaveTone = $derived(
-    autosaveStatus === 'error'
-      ? 'text-[var(--fm-danger)]'
-      : autosaveStatus === 'saved' && !unsavedRecipient
-        ? 'text-[var(--fm-success)]'
-        : autosaveStatus === 'saving'
-          ? 'text-[var(--fm-warning)]'
-          : 'text-[var(--fm-text-muted)]'
-  );
-  const mobileAutosaveStatus = $derived(
-    unsavedRecipient ? t('compose.statusUnsaved')
-      : autosaveStatus === 'saved' ? t('compose.statusSaved')
-      : autosaveStatus === 'saving' ? t('compose.statusSaving')
-        : autosaveStatus === 'error' ? t('compose.statusError')
-          : autosaveStatus === 'dirty' ? t('compose.statusUnsaved') : ''
-  );
+  const unsavedRecipient = $derived(!saveOutcomeUnknown && hasPendingRecipient && autosaveStatus === 'saved');
+  const checkingSave = $derived(Boolean(onCheckSave && checkSavePending));
+  const autosaveTone = $derived.by(() => {
+    if (saveOutcomeUnknown || autosaveStatus === 'saving') return 'text-[var(--fm-warning)]';
+    if (autosaveStatus === 'error') return 'text-[var(--fm-danger)]';
+    if (autosaveStatus === 'saved' && !unsavedRecipient) return 'text-[var(--fm-success)]';
+    return 'text-[var(--fm-text-muted)]';
+  });
+  const mobileAutosaveStatus = $derived.by(() => {
+    if (checkingSave) return t('compose.checkingSave');
+    if (saveOutcomeUnknown) return t('compose.statusUnconfirmed');
+    if (unsavedRecipient || autosaveStatus === 'dirty') return t('compose.statusUnsaved');
+    if (autosaveStatus === 'saved') return t('compose.statusSaved');
+    if (autosaveStatus === 'saving') return t('compose.statusSaving');
+    if (autosaveStatus === 'error') return t('compose.statusError');
+    return '';
+  });
 
   $effect(() => {
     const now = senderFreshnessNow;
@@ -1125,7 +1125,7 @@
           </div>
           <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked||verifiedSingleReply} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
         </div>
-        <span class={`min-w-0 text-xs [overflow-wrap:anywhere] ${autosaveTone}`} role="status" aria-live="polite">{unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
+        <span class={`min-w-0 text-xs [overflow-wrap:anywhere] ${autosaveTone}`} role="status" aria-live="polite">{checkingSave ? t('compose.checkingSave') : unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
         <span class="compose-shortcut text-xs text-[var(--fm-text-muted)]"><kbd class="rounded border border-[var(--fm-border)] px-1 py-0.5 font-mono">⌘/Ctrl + Enter</kbd> {t('compose.send')}</span>
       </div>
       <div class="compose-footer-actions flex shrink-0 items-center justify-end gap-2 pb-[env(safe-area-inset-bottom)] min-[641px]:pb-0">

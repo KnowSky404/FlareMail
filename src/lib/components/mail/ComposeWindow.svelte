@@ -237,7 +237,7 @@
     <div class="header-heading min-w-0 flex-1">
       <h2 id={`${id}-title`} class="truncate text-sm font-semibold text-[var(--fm-text)]">{title}</h2>
       {#if description && !minimized}<p id={`${id}-description`} class="truncate text-xs text-[var(--fm-text-muted)]">{description}</p>{/if}
-      {#if mobileStatus}<p class={`mobile-status truncate text-xs ${mobileStatusTone}`} aria-hidden="true">{mobileStatus}</p>{/if}
+      {#if mobileStatus}<p class={`mobile-status truncate text-xs ${mobileStatusTone}`} role={minimized ? 'status' : undefined} aria-hidden={!minimized}>{mobileStatus}</p>{/if}
     </div>
     <div class="desktop-controls flex shrink-0 items-center gap-1">
       {#if minimized}
@@ -304,6 +304,7 @@
   }
   .compose-window.minimized { overflow: visible; }
   .minimized .compose-window-header { border-bottom: 0; border-radius: inherit; }
+  .minimized .mobile-status { display: block; }
   @media (width < 641px) {
     /* A minimized editor stays a non-modal strip until explicitly restored. */
     .compose-window:not(.minimized) { inset: 0 !important; width: 100vw !important; height: 100dvh !important; border: 0; border-radius: 0; }
