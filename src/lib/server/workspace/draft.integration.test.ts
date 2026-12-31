@@ -2279,7 +2279,11 @@ describe('draft composition v1', () => {
   test('staged real send preserves exact payload, consumes draft once, transfers verified files and only hands off live grant once',async()=>{
     const f=await realSetup();
     expect(f.preview).toMatchObject({version:2,simulation:false,text:'Original\n\n-- Ada',bccCount:1,
-      payloadSha256:expect.any(String),objectPinsSha256:expect.any(String),replyTo:[addr('team@example.test','Team')]});
+      replyTo:[addr('team@example.test','Team')]});
+    // Bun 1.4.4 replaces fields matched by expect.any() in toMatchObject.
+    // Keep the original digests intact for the exact handoff comparison below.
+    expect(f.preview.payloadSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(f.preview.objectPinsSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.stringify(f.preview)).not.toMatch(/hidden|Secret|outbound\//);
     expect(f.count()).toEqual({claims:0,sent:0,drafts:1,attempts:0});
     await expect(f.receipt()).rejects.toMatchObject({code:'REAL_SEND_UNCONFIRMED'});
