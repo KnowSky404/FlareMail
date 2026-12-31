@@ -269,7 +269,7 @@
               {#each threadMessages as threadMessage (threadMessage.id)}
                 <li>
                   <button class="fm-touch-target flex min-h-14 w-full items-center gap-3 rounded-[var(--radius-md)] border border-transparent px-3 py-2 text-left hover:bg-[var(--fm-surface-hover)]" class:bg-[var(--fm-surface-selected)]={threadMessage.id === message.id} type="button" onclick={() => onSelectThreadMessage?.(threadMessage)} aria-current={threadMessage.id === message.id ? 'true' : undefined}>
-                    <Avatar name={threadMessage.fromName || threadMessage.fromEmail || '?'} size="sm" tone="neutral" />
+                    <Avatar name={threadMessage.fromName || threadMessage.fromEmail || '?'} size="sm" tone="sender" />
                     <span class="min-w-0 flex-1"><span class="block truncate text-xs font-medium text-[var(--fm-text)]">{threadMessage.preview || threadMessage.subject || t('mail.noSubject')}</span><span class="mt-0.5 block text-[11px] text-[var(--fm-text-muted)]">{folderLabel(threadMessage.folder)}</span></span>
                     <time class="shrink-0 text-[11px] text-[var(--fm-text-muted)]" datetime={threadMessage.sentAt}>{new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric' }).format(new Date(threadMessage.sentAt))}</time>
                   </button>
@@ -282,14 +282,16 @@
       </article>
       {#if !readerBlocked && !trashMode && !message.quarantinedAt && message.folder !== 'drafts' && (onReply || onReplyAll || onForward)}
         <nav bind:offsetHeight={replyHeight} class="message-reply-actions" aria-label={t('mail.actions')}>
-          {#if onReply}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReply?.(message)}><Reply class="size-4" aria-hidden="true" />{t('mail.reply')}</Button>{/if}
-          {#if onReplyAll}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReplyAll?.(message)}><ReplyAll class="size-4" aria-hidden="true" />{t('mail.replyAll')}</Button>{/if}
-          {#if onForward}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onForward?.(message)}><Forward class="size-4" aria-hidden="true" />{t('mail.forward')}</Button>{/if}
-          {#if onToggleRead}
-            <IconButton ariaLabel={message.read ? t('mail.markUnread') : t('mail.markRead')} size="sm" containerClass="sm:!hidden" onclick={() => message && onToggleRead?.(message)} disabled={pending}>
-              <Mail class="size-4" aria-hidden="true" />
-            </IconButton>
-          {/if}
+          <div class="reply-dock">
+            {#if onReply}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReply?.(message)}><Reply class="size-4" aria-hidden="true" />{t('mail.reply')}</Button>{/if}
+            {#if onReplyAll}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onReplyAll?.(message)}><ReplyAll class="size-4" aria-hidden="true" />{t('mail.replyAll')}</Button>{/if}
+            {#if onForward}<Button variant="outline" class="reply-command" disabled={pending} onclick={() => message && onForward?.(message)}><Forward class="size-4" aria-hidden="true" />{t('mail.forward')}</Button>{/if}
+            {#if onToggleRead}
+              <IconButton ariaLabel={message.read ? t('mail.markUnread') : t('mail.markRead')} size="sm" containerClass="sm:!hidden" onclick={() => message && onToggleRead?.(message)} disabled={pending}>
+                <Mail class="size-4" aria-hidden="true" />
+              </IconButton>
+            {/if}
+          </div>
         </nav>
       {/if}
     </div>
@@ -306,7 +308,9 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  .fm-detail-shell > :global(*) { --reader-gutter: 32px; }
+  /* On a large screen align the sender, message and reply controls on the
+     same reading column. Keep the toolbar reachable at the panel edges. */
+  .fm-detail-shell > :global(*) { --reader-gutter: max(32px, (100cqi - 48rem) / 2); }
   @container reader (max-width: 767px) {
     .fm-detail-shell > :global(*) { --reader-gutter: 24px; }
   }
@@ -317,13 +321,17 @@
   .message-content { padding: 12px var(--reader-gutter) 24px; }
   .message-content:has(> :global(.ai-panel.compact:first-child)) { padding-top: 4px; }
 
-  .message-reply-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 0 var(--reader-gutter) 24px;
+  .message-reply-actions { padding: 0 var(--reader-gutter) 24px; }
+  .reply-dock { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .reply-dock :global(.reply-command) {
+    padding-inline: 16px;
+    border-color: var(--fm-control-edge);
   }
-  .message-reply-actions :global(.reply-command) { padding-inline: 16px; }
+  .reply-dock :global(.reply-command:hover:not(:disabled)) {
+    color: var(--fm-primary);
+    background: var(--fm-primary-soft);
+    border-color: var(--fm-primary);
+  }
   @container reader (max-width: 639px) {
     .fm-detail-scroll:not([hidden]) { display: flex; flex-direction: column; }
     /* The bar includes the safe area and may wrap at larger font sizes. */
@@ -335,24 +343,53 @@
       position: sticky;
       bottom: 0;
       margin-top: auto;
-      gap: 4px;
-      padding: 8px var(--reader-gutter) calc(8px + env(safe-area-inset-bottom));
-      background: var(--fm-surface);
-      border-top: 1px solid var(--fm-border);
+      padding: 8px 12px calc(12px + env(safe-area-inset-bottom));
+      pointer-events: none;
     }
-    .message-reply-actions :global(.reply-command) {
+    .reply-dock {
+      align-items: center;
+      gap: 2px;
+      max-width: 28rem;
+      margin-inline: auto;
+      padding: 4px 6px;
+      border: 1px solid var(--fm-border);
+      border-radius: 24px;
+      background: var(--fm-surface);
+      box-shadow: var(--fm-shadow-menu);
+      pointer-events: auto;
+    }
+    .reply-dock :global(button) { border-radius: 20px; }
+    .reply-dock :global(.reply-command) {
+      position: relative;
       min-height: 44px;
       flex: 1 1 auto;
-      gap: 4px;
+      gap: 6px;
       padding-inline: 4px;
       background: transparent;
       color: var(--fm-primary);
       border: none;
+      font-weight: 600;
     }
-    .message-reply-actions :global(.reply-command:hover:not(:disabled)) { background: var(--fm-primary-soft); }
+    .reply-dock :global(.reply-command:not(:last-child))::after {
+      position: absolute;
+      right: -1px;
+      width: 1px;
+      height: 20px;
+      background: var(--fm-border);
+      content: '';
+    }
+    @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+      @supports (backdrop-filter: blur(16px)) {
+        .reply-dock {
+          background: color-mix(in srgb, var(--fm-surface) 92%, transparent);
+          backdrop-filter: blur(16px);
+        }
+      }
+    }
   }
   @container reader (max-width: 359px) {
-    .message-reply-actions :global(.reply-command) { flex-direction: column; gap: 0; font-size: 0.8125rem; }
+    .message-reply-actions { padding-inline: 8px; }
+    .reply-dock :global(.reply-command) { flex-direction: column; gap: 0; font-size: 0.8125rem; }
   }
   .fm-reader-body :global(.message-html-frame) {
     min-height: clamp(22rem, 72dvh, 64rem);

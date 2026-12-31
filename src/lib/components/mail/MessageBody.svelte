@@ -41,9 +41,10 @@
 <style>
   .message-html-frame { display: block; height: clamp(22rem, 72dvh, 64rem); }
   .message-plain-body {
-    max-width: min(72ch, 38em);
+    max-width: min(72ch, 42em);
     font-size: 1rem;
-    line-height: 1.625;
+    line-height: 1.7;
+    text-wrap: pretty;
     overflow-wrap: anywhere;
   }
 </style>
