@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createPageScroll } from '$lib/client/page-scroll';
   import Pagination from '$lib/components/ui/Pagination.svelte';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { AlertTriangle, Info, MoreHorizontal, Pencil, Plus, RefreshCw } from '@lucide/svelte';
   import Tooltip from '$lib/components/ui/Tooltip.svelte';
   import { formatDate } from '$lib/i18n';
@@ -328,8 +328,14 @@
     if (dirty) { discardAction = action; discardOpen = true; }
     else action();
   }
-  function discardChanges() {
-    const action = discardAction; discardOpen = false; discardAction = null; action?.();
+  async function discardChanges() {
+    const action = discardAction;
+    discardOpen = false;
+    discardAction = null;
+    // Release the confirmation first. Otherwise the editor can close while
+    // its original trigger is still inert behind the nested dialog.
+    await tick();
+    action?.();
   }
   function filterDomain(domainId: string) { domainFilter = domainId; pageNumber = 1; onSelectedDomainChange?.(domainId); }
   function clearFilters() { domainSearch = ''; addressSearch = ''; domainStatus = 'all'; addressStatus = 'current'; filterDomain(''); }
