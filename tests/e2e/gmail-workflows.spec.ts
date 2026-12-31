@@ -51,6 +51,16 @@ async function mutateLocal(page: Page, path: string, method: string, body?: unkn
   return result.payload;
 }
 
+// Active drafts need an editable sender and a fully specified recipient.
+async function seedSupportDraft(page: Page, subject: string, body: string) {
+  const created = await mutateLocal(page, '/api/workspace/drafts', 'POST', {
+    to: [{ email: 'draft-recipient@flaremail.test', name: 'Draft Fixture' }],
+    senderAddressId: supportAddressId,
+    subject, body
+  }) as { data: { message: Message } };
+  return created.data.message;
+}
+
 async function setCategory(page: Page, ids: string[], category: Exclude<Category, 'all'> | null) {
   await mutateLocal(page, '/api/workspace/mailbox/categories', 'PATCH', {
     ids,
@@ -439,13 +449,7 @@ test('opens the split reader at a fractional desktop viewport', async ({ page, c
 test('opens a draft directly with its saved sender and supports row trash with undo', async ({ page, consoleErrors }, testInfo) => {
   await login(page);
   const subject = `E2E Direct Draft ${testInfo.project.name} ${Date.now()}`;
-  const created = await mutateLocal(page, '/api/workspace/drafts', 'POST', {
-    to: [{ email: 'draft-recipient@flaremail.test', name: 'Draft Fixture' }],
-    senderAddressId: supportAddressId,
-    subject,
-    body: 'Saved support identity survives direct draft editing.'
-  }) as { data: { message: Message } };
-  const draftId = created.data.message.id;
+  const { id: draftId } = await seedSupportDraft(page, subject, 'Saved support identity survives direct draft editing.');
   try {
     await openFolder(page, '草稿箱');
     const draft = row(page, subject);
@@ -1438,52 +1442,59 @@ test('opens a category deep link beyond the first page without selecting a visib
 
 test('opens only the newest draft and ignores a delayed draft after leaving its folder', async ({ page, consoleErrors }) => {
   await login(page);
-  await openFolder(page, '草稿箱');
-  const draftPath = '/api/workspace/drafts/e2e-draft-1';
-  const delayedDraft = row(page, 'E2E Existing Concurrent');
-  const newerDraft = row(page, 'E2E Conflict Load');
-
-  async function delayDraftLoad() {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    await page.route(`**${draftPath}`, async (route) => {
-      await gate;
-      // Latest-request cancellation is expected when another draft or folder wins.
-      await route.continue().catch(() => {});
-    });
-    const requested = page.waitForRequest((request) => new URL(request.url()).pathname === draftPath);
-    await delayedDraft.getByRole('button', { name: /E2E Existing Concurrent/u }).first().click();
-    await requested;
-    return release;
-  }
-
-  let release = await delayDraftLoad();
+  const created: Message[] = [];
+  const seed = async (title: string) => {
+    const draft = await seedSupportDraft(page, title + ' ' + crypto.randomUUID(), title);
+    created.push(draft);
+    return draft;
+  };
   try {
-    await newerDraft.getByRole('button', { name: /E2E Conflict Load/u }).first().click();
+    const first = await seed('E2E Delayed Draft');
+    const second = await seed('E2E Latest Draft');
     const editor = page.getByRole('dialog', { name: '编辑草稿' });
-    await expect(editor.getByRole('textbox', { name: '主题', exact: true })).toHaveValue('E2E Conflict Load');
-    release();
-    await page.waitForLoadState('networkidle');
-    await expect(editor.getByRole('textbox', { name: '主题', exact: true })).toHaveValue('E2E Conflict Load');
-    await editor.getByRole('button', { name: '关闭', exact: true }).click();
-    await expect(editor).toBeHidden();
+    const subject = editor.getByRole('textbox', { name: '主题', exact: true });
+    const intercept = (url: URL) => url.pathname === '/api/workspace/drafts/' + first.id;
+    await openFolder(page, '草稿箱');
+    for (const action of ['open newer', 'leave folder']) {
+      const gate = Promise.withResolvers<void>();
+      let intercepted = 0;
+      await page.route(intercept, async (route) => {
+        intercepted += 1;
+        await gate.promise;
+        // Leaving a draft can cancel its pending read.
+        await route.continue().catch(() => {});
+      });
+      try {
+        await row(page, first.subject).locator('.mail-list-item-button').click();
+        await expect.poll(() => intercepted).toBe(1);
+        if (action === 'open newer') {
+          await row(page, second.subject).locator('.mail-list-item-button').click();
+          await expect(subject).toHaveValue(second.subject);
+        } else {
+          await openFolder(page, '收件箱');
+        }
+        gate.resolve();
+        await page.waitForLoadState('networkidle');
+        if (action === 'open newer') {
+          await expect(subject).toHaveValue(second.subject);
+          await expect(editor.getByLabel('发件地址')).toHaveValue(supportAddressId);
+          await editor.getByRole('button', { name: '关闭', exact: true }).click();
+          await expect(editor).toBeHidden();
+        } else {
+          await expect(row(page, 'E2E Inbox Welcome')).toBeVisible();
+          await expect(editor).toBeHidden();
+          await expect(page).toHaveURL(/folder=inbox/u);
+          await expect(page).not.toHaveURL(/message=/u);
+        }
+      } finally {
+        gate.resolve();
+        await page.unroute(intercept);
+      }
+    }
   } finally {
-    release();
-    await page.unroute(`**${draftPath}`);
-  }
-
-  release = await delayDraftLoad();
-  try {
-    await openFolder(page, '收件箱');
-    release();
-    await page.waitForLoadState('networkidle');
-    await expect(row(page, 'E2E Inbox Welcome')).toBeVisible();
-    await expect(page.getByRole('dialog', { name: '编辑草稿' })).toBeHidden();
-    await expect(page).toHaveURL(/folder=inbox/u);
-    await expect(page).not.toHaveURL(/message=/u);
-  } finally {
-    release();
-    await page.unroute(`**${draftPath}`);
+    for (const draft of created) {
+      await mutateLocal(page, '/api/workspace/messages/' + encodeURIComponent(draft.id), 'DELETE');
+    }
   }
   await assertNoConsoleErrors(consoleErrors);
 });
@@ -1610,11 +1621,7 @@ test('shows only navigation counts needing attention across identity changes', a
 test('keeps scoped attention counts after undoing a draft trash action', async ({ page, consoleErrors }, testInfo) => {
   await login(page);
   const subject = `E2E Scoped Undo ${crypto.randomUUID()}`;
-  const created = await mutateLocal(page, '/api/workspace/drafts', 'POST', {
-    to: [{ email: 'draft-recipient@flaremail.test', name: 'Draft Fixture' }], senderAddressId: supportAddressId,
-    subject, body: 'Only this synthetic draft is restored.'
-  }) as { data: { message: Message } };
-  const id = created.data.message.id;
+  const { id } = await seedSupportDraft(page, subject, 'Only this synthetic draft is restored.');
   const scope = `address:${supportAddressId}`;
   try {
     await page.goto(`/?folder=drafts&identity=${encodeURIComponent(scope)}`);
