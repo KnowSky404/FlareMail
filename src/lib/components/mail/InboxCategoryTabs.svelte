@@ -68,7 +68,7 @@
     <label class="flex min-h-12 flex-wrap items-center gap-x-3 px-4 py-0.5 text-sm text-[var(--fm-text-secondary)]">
       <span>{t('mail.categories')}</span>
       <select class="min-h-11 min-w-0 flex-auto rounded-md bg-[var(--fm-surface)] px-2 font-semibold text-[var(--fm-primary)]"
-        aria-controls="inbox-category-panel" title={t('mail.category.hint')} value={category}
+        aria-label={t('mail.categories')} aria-controls="inbox-category-panel" title={t('mail.category.hint')} value={category}
         onchange={(event) => onChange(event.currentTarget.value as InboxCategoryFilter)}>
         {#each categories as item (item.id)}
           <option value={item.id}>{t(`mail.category.${item.id}`)}</option>
@@ -80,23 +80,29 @@
 
 <style>
   .categories { container-type: inline-size; }
-  /* Keep the label and value within a single native target on narrow lists. */
+  label { justify-content: flex-end; min-height: 44px; }
+  select { flex: 0 1 auto; cursor: pointer; }
+  /* Leave room for long translated option names in the native picker. */
   @container (width < 360px) {
-    label { position: relative; padding: 0 4px 0 0; }
-    label > span {
-      position: absolute;
-      inset: 4px auto auto 5px;
-      pointer-events: none;
-      font-size: 0.75rem;
-      line-height: 1.3334;
-    }
-    select { min-height: max(48px, 3rem); padding: 1rem 0 0 4px; }
+    label { padding: 0 8px 0 0; gap: 4px; flex-wrap: nowrap; }
+    label > span { font-size: 0.75rem; color: var(--fm-text-muted); white-space: nowrap; }
+    select { padding-inline: 4px; }
+  }
+  @container (width < 330px) {
+    label:lang(en) > span { display: none; }
+  }
+  @container (width < 210px) {
+    label { padding-inline: 0 4px; }
+    select { padding-inline: 0; }
+  }
+  @container (width < 175px) {
+    label > span { display: none; }
   }
 
-  button { position: relative; display: inline-flex; flex: auto; min-height: 48px; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; color: var(--fm-text-secondary); font: 500 13px/1.4 var(--font-sans); cursor: pointer; white-space: nowrap; }
+  button { position: relative; display: inline-flex; flex: auto; min-height: 44px; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; color: var(--fm-text-secondary); font: 500 14px/1.4 var(--font-sans); cursor: pointer; white-space: nowrap; }
   button:hover, select:hover { background: var(--fm-surface-hover); }
   button:active, select:active { background: var(--fm-surface-selected); }
   button[aria-selected='true'] { color: var(--fm-primary); font-weight: 650; }
-  button[aria-selected='true']::after { position: absolute; bottom: 0; right: 12px; left: 12px; height: 3px; border-radius: 3px 3px 0 0; background: currentColor; content: ''; }
+  button[aria-selected='true']::after { position: absolute; bottom: 0; right: 12px; left: 12px; height: 2px; border-radius: 3px 3px 0 0; background: currentColor; content: ''; }
   button:focus-visible, select:focus-visible { outline-offset: -3px; }
 </style>

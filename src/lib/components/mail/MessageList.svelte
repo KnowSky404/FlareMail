@@ -1,8 +1,8 @@
 <script lang="ts">
   import Pagination from '$lib/components/ui/Pagination.svelte';
   import { tick, untrack } from 'svelte';
-  import { AlertCircle, RefreshCw } from '@lucide/svelte';
-  import { Button, Skeleton } from '$lib/components/ui';
+  import { AlertCircle, RefreshCw, X } from '@lucide/svelte';
+  import { Button, IconButton, Skeleton } from '$lib/components/ui';
   import type { InboxCategoryFilter, MailboxSection, MailMessage, MailThread } from '$lib/domain/mail';
   import { useLocale } from '$lib/i18n/runtime.svelte';
   import EmptyMailbox from './EmptyMailbox.svelte';
@@ -147,6 +147,10 @@
     : activeSection === 'trash' ? t('mail.trashHint')
     : t('mail.newMailHint'));
   const showSkeleton = $derived(loading || (refreshing && !visibleItems.length));
+  let dismissedErrorScope = $state<string | null>(null);
+  $effect(() => {
+    if (!error || refreshing || loading) dismissedErrorScope = null;
+  });
 
   // An explicit retry or reset removes its own button. Keep the Tab sequence
   // in the list without moving focus on background updates.
@@ -170,11 +174,14 @@
       <RefreshCw class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       {t('mail.refreshingList')}
     </div>
-  {:else if !showSkeleton && error === 'load' && visibleItems.length}
-    <div class="list-notice text-[var(--fm-danger)]">
+  {:else if !showSkeleton && error === 'load' && visibleItems.length && dismissedErrorScope !== viewKey}
+    <div class="list-notice list-failure">
       <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
       <span role="alert">{t('mail.cachedListError')}</span>
       <Button size="sm" class="ml-auto shrink-0" variant="secondary" onclick={() => runListAction(onRefresh)}>{t('mail.retry')}</Button>
+      <IconButton size="sm" ariaLabel={t('common.closeNotification')} onclick={() => runListAction(() => { dismissedErrorScope = viewKey; })}>
+        <X size={16} aria-hidden="true" />
+      </IconButton>
     </div>
   {/if}
   {#if showSkeleton}
@@ -182,7 +189,7 @@
       <span class="sr-only">{t('mail.loadingList')}</span>
       {#each Array(fullWidth ? 15 : 8) as _, index (index)}
         <div class="skeleton-row" aria-hidden="true">
-          {#if !fullWidth}<Skeleton width="2rem" height="2rem" class="shrink-0 rounded-full" />{/if}
+          <Skeleton width="2rem" height="2rem" class="shrink-0 rounded-full" />
           <div class="skeleton-copy">
             <Skeleton width={index % 2 ? '48%' : '35%'} height="0.75rem" />
             <Skeleton width={index % 3 ? '68%' : '52%'} height="0.75rem" />
@@ -244,7 +251,7 @@
 <style>
   /* The placeholder and the actual row share the density contract. */
   .fm-list-scroll { --row-height: clamp(80px, 9vh, 88px); }
-  .fm-list-scroll.wide { --row-height: 48px; }
+  .fm-list-scroll.wide { --row-height: 56px; }
   @media (min-width: 901px) and (not (any-pointer: coarse)) {
     :global([data-density='compact']) .fm-list-scroll { --row-height: 68px; }
     :global([data-density='compact']) .fm-list-scroll.wide { --row-height: 40px; }
@@ -253,21 +260,42 @@
     .fm-list-scroll:not(.wide) { --row-height: 84px; }
   }
   .fm-list-scroll:focus-visible { outline-offset: -3px; }
-  .list-notice, .skeleton-row {
+  /* Keep scroll geometry and focus stable, even on a cached, deeply
+     scrolled list. The top notice clears the filters and bottom undo. */
+  .list-notice {
+    position: fixed;
+    z-index: 42;
+    top: calc(8px + env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: max-content;
+    max-width: min(29rem, 100vw - 16px);
+    padding: 10px 16px;
+    border: 1px solid var(--fm-border);
+    border-radius: var(--radius-lg);
+    background: var(--fm-surface);
+    box-shadow: var(--fm-shadow-menu);
+    font-size: 0.875rem;
+    line-height: 1.4;
+    pointer-events: none;
+  }
+  .list-failure {
+    padding: 4px 4px 4px 12px;
+    border-inline-start: 3px solid var(--fm-danger);
+    color: var(--fm-danger);
+    pointer-events: auto;
+  }
+  .skeleton-row {
     display: flex;
     align-items: center;
     gap: 12px;
+    height: var(--row-height);
     padding: 0 16px;
-    border-bottom: 1px solid var(--fm-border);
+    border-bottom: 1px solid var(--fm-hairline);
   }
-  .list-notice {
-    gap: 8px;
-    padding-block: 8px;
-    background: var(--fm-surface);
-    font-size: 0.875rem;
-    line-height: 1.4;
-  }
-  .skeleton-row { height: var(--row-height); }
   .skeleton-copy { display: grid; flex: 1; gap: 6px; }
   .wide .skeleton-copy { grid-template-columns: 24% 32% 1fr; gap: 12px; align-items: center; }
 </style>

@@ -28,6 +28,7 @@
   let {
     profile,
     activeSection,
+    heading,
     open = $bindable(false),
     rail = false,
     counts,
@@ -48,6 +49,7 @@
   }: {
     profile: UserProfile;
     activeSection: AppSection;
+    heading?: Snippet;
     open?: boolean;
     rail?: boolean;
     counts: NavigationCounts;
@@ -100,17 +102,6 @@
     };
   });
 
-  const labels = $derived<Record<AppSection, string>>({
-    inbox: t('shell.inbox'),
-    starred: t('shell.starred'),
-    label: userLabels.find((item) => item.id === activeLabelId)?.name ?? t('shell.labels'),
-    sent: t('shell.sent'),
-    drafts: t('shell.drafts'),
-    archive: t('shell.archive'),
-    trash: t('shell.trash'),
-    profile: managementView === 'domains' ? t('shell.domains') : managementView === 'addresses' ? t('shell.addresses') : t('common.settings')
-  });
-
   const navTitle = $derived(rail ? t('shell.mailNavigation') : t('shell.mobileNavigation'));
 
   function countId(section: AttentionSection) {
@@ -145,7 +136,13 @@
     <Menu size={21} aria-hidden="true" />
   </button>
   <BrandMark compact />
-  <strong class="min-w-0 flex-1 truncate text-[15px] font-semibold">{labels[activeSection]}</strong>
+  {#if heading}
+    {@render heading()}
+  {:else if activeSection === 'profile'}
+    <strong class="min-w-0 flex-1 truncate text-base font-semibold">
+      {managementView === 'domains' ? t('shell.domains') : managementView === 'addresses' ? t('shell.addresses') : t('common.settings')}
+    </strong>
+  {/if}
   <button class="compose" type="button" aria-label={t('shell.compose')} title={t('shell.compose')} disabled={pending} onclick={onCompose}>
     <PenLine size={18} aria-hidden="true" /><span>{t('shell.compose')}</span>
   </button>
@@ -299,6 +296,9 @@
   .compose:hover:not(:disabled) { background: var(--fm-primary-hover); }
   .compose:active:not(:disabled) { background: var(--fm-primary-pressed); }
   .compose:disabled { opacity: .6; }
+  @media (max-width: 359px) {
+    .mobile-bar :global(.brand) { display: none; }
+  }
   @media (max-width: 640px) {
     .mobile-bar { gap: var(--space-1); }
 

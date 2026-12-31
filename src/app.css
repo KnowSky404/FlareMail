@@ -44,7 +44,7 @@
   --control-default: 36px;
   --control-prominent: 40px;
   --motion-fast: 100ms;
-  --motion-default: 120ms;
+  --motion-default: 160ms;
   --motion-drawer: 180ms;
   --motion-easing: cubic-bezier(.2, 0, 0, 1);
   --default-transition-duration: var(--motion-fast);
@@ -81,7 +81,9 @@
   --fm-compose-surface: var(--fm-primary);
   --fm-compose-hover: var(--fm-primary-hover);
   --fm-compose-text: var(--fm-text-inverse);
-  --fm-search-surface: var(--fm-surface-subtle);
+  --fm-search-surface: color-mix(in srgb, var(--fm-surface-subtle) 74%, var(--fm-border));
+  --fm-control-edge: color-mix(in srgb, var(--fm-border-strong) 42%, var(--fm-border));
+  --fm-hairline: color-mix(in srgb, var(--fm-border) 78%, var(--fm-surface));
   --fm-compose-header: var(--fm-surface);
   --fm-info: var(--fm-primary);
   --fm-info-soft: var(--fm-primary-soft);
@@ -232,7 +234,7 @@ select {
 @layer components {
 
 .fm-app-shell {
-  --fm-desktop-topbar-height: 52px;
+  --fm-desktop-topbar-height: 60px;
   min-height: 100dvh;
   background: var(--fm-canvas);
 }
@@ -276,8 +278,45 @@ select {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: var(--radius-lg);
+  box-shadow: 0 0 0 1px var(--fm-border);
   background: var(--fm-surface);
+}
+
+.fm-mail-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--fm-primary);
+  cursor: pointer;
+}
+
+@media (forced-colors: none) {
+  .fm-mail-check {
+    display: grid;
+    place-items: center;
+    appearance: none;
+    border: 1.5px solid var(--fm-border-strong);
+    border-radius: 4px;
+    background: var(--fm-surface);
+  }
+  .fm-mail-check:disabled { cursor: not-allowed; opacity: 0.6; }
+  .fm-mail-check:is(:checked, :indeterminate) {
+    border-color: var(--fm-primary);
+    background: var(--fm-primary);
+  }
+  .fm-mail-check:checked::before {
+    width: 9px;
+    height: 5px;
+    transform: translateY(-1px) rotate(-45deg);
+    border-left: 2px solid var(--fm-text-inverse);
+    border-bottom: 2px solid var(--fm-text-inverse);
+    content: '';
+  }
+  .fm-mail-check:indeterminate::before {
+    width: 8px;
+    border-top: 2px solid var(--fm-text-inverse);
+    content: '';
+  }
 }
 
 .fm-field {
@@ -334,6 +373,7 @@ select {
     height: 100%;
     overflow: hidden;
     border-radius: 0;
+    box-shadow: none;
   }
 }
 

@@ -201,6 +201,7 @@
   );
 
   let authenticated = $state(false);
+  let workspaceAnnouncement = $state('');
   let authExpired = $state(false);
   let workspaceAuthGeneration = 0;
   let authRecoveryPending = $state(false);
@@ -720,9 +721,21 @@
     onQueryChange: handleSearchQueryChange,
     onCompositionChange: handleSearchComposition
   });
-  const listCountKnown = $derived(activeSection === 'trash'
-    ? trashLoaded && (!trashError || trashItems.length > 0)
-    : !pagingDisabled && sameIdentityScope(metricsIdentity, mailIdentityFilter));
+  // Summarize the accepted page, never a pending keystroke or a different
+  // identity. A page length is not the total of a paginated mailbox.
+  const scopedResults = $derived(Boolean(displayedMailboxPage?.query) ||
+    mailFilter !== 'all' || (activeSection === 'inbox' && inboxCategory !== 'all'));
+  const listCount = $derived.by(() => {
+    if (activeSection === 'profile' || pagingDisabled) return null;
+    if (activeSection === 'trash') {
+      return trashLoaded && !trashError && mailFilter === 'all' && !metricsIdentity ? metrics.trashCount : null;
+    }
+    if (scopedResults || activeSection === 'label') return displayedMailboxPage?.searchTotal ?? null;
+    if (!sameIdentityScope(metricsIdentity, mailIdentityFilter)) return null;
+    return metrics[`${activeSection}Count`];
+  });
+  const listUnread = $derived(listCount !== null && activeSection === 'inbox' && !scopedResults
+    ? metrics.unreadCount : 0);
 
   $effect(() => {
     activeSection = urlSection;
@@ -825,7 +838,7 @@
           resetUserScoped: decision.resetUserScoped
         });
         if (decision.announceRestore) {
-          notify(t('notify.workspaceRestored'), 'success');
+          workspaceAnnouncement = t('notify.workspaceRestored');
         }
       });
     }
@@ -933,7 +946,6 @@
   });
 
   const attentionCounts = $derived(navigationCounts(metrics, metricsIdentity, mailIdentityFilter));
-  const unreadCount = $derived(sameIdentityScope(metricsIdentity, mailIdentityFilter) ? metrics.unreadCount : 0);
   const recipientSuggestions = $derived(deriveRecipientSuggestions(
     [...mailbox.inbox, ...mailbox.sent],
     mailIdentityOptions.addresses.map((address) => address.email)
@@ -2920,7 +2932,7 @@
       authExpired = false;
       authRecoveryError = '';
       authSessionSync?.publish({ type: 'authenticated' });
-      notify(t('notify.loggedIn'), 'success');
+      workspaceAnnouncement = t('notify.loggedIn');
     } catch (error) {
       loginError = displayError(error, t('auth.loginFailed'));
       notifyError(error, t('auth.loginFailed'));
@@ -5065,6 +5077,20 @@
   {/if}
 {/snippet}
 
+{#snippet folderHeading()}
+  <div class="folder-heading">
+    <h1 class="truncate" title={activeSectionTitle}>{activeSectionTitle}</h1>
+    {#if listCount !== null}
+      <div class="folder-counts">
+        <span>{translateCount(i18n.locale, scopedResults ? 'mail.resultCount' : 'mail.folderCount', listCount)}</span>
+        {#if listUnread > 0}
+          <span class="unread-count">{translateCount(i18n.locale, 'mail.unreadCount', listUnread)}</span>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 <svelte:head>
   <title>FlareMail</title>
   <meta
@@ -5085,6 +5111,7 @@
 {/snippet}
 
 <div class="fm-app-shell" data-density={density} style={`--fm-sidebar-width: ${collapsed ? '64px' : '224px'}`}>
+  <span class="sr-only" aria-live="polite">{authenticated ? workspaceAnnouncement : ''}</span>
   {#if data.runtimeState.state === 'unavailable'}
     <RuntimeUnavailableView state={data.runtimeState} />
   {:else if !authenticated}
@@ -5129,6 +5156,7 @@
 
       <div class:mobile-detail-nav-hidden={mobileDetailOpen}>
         <MobileNavigation
+          heading={mobileTopbar && activeSection !== 'profile' ? folderHeading : undefined}
           bind:open={navigationOpen}
           onOpenShortcuts={openShortcutHelp}
           {rail}
@@ -5204,7 +5232,7 @@
 
           <main class:settings-main={activeSection === 'profile'} class="fm-workspace-main" aria-label={t('shell.mailWorkspace')}>
             {#if activeSection === 'profile'}
-              <div class={`h-full overflow-y-auto lg:p-8 ${managementView === 'settings' ? 'bg-fm-canvas p-4 sm:p-6' : 'bg-fm-surface p-6'}`}>
+              <div class="h-full overflow-y-auto bg-fm-surface p-4 sm:p-6 lg:p-8">
                 {#if managementView === 'settings' && ProfilePane}
                   <ProfilePane
                     tab={urlState.settingsTab}
@@ -5324,19 +5352,10 @@
                 <section id="fm-mail-list" tabindex="-1" class="mail-list-panel" aria-label={t('mail.listLabel', { section: t('shell.mailNavigation') })}>
                   <FolderHeader
                     activeSection={activeSection}
-                    title={activeSection === 'label' ? userLabels.find((label) => label.id === activeLabelId)?.name : undefined}
+                    heading={folderHeading}
+                    mobile={mobileTopbar}
                     {readingLayout}
                     onToggleReadingLayout={toggleReadingLayout}
-                    count={!listCountKnown ? null : (searchQuery.trim() || mailFilter === 'attention' || (activeSection === 'inbox' && inboxCategory !== 'all')) && activeSection !== 'trash'
-                      ? mailboxPages?.[activeSection]?.searchTotal ?? 0
-                      : activeSection === 'inbox' ? metrics.inboxCount
-                        : activeSection === 'archive' ? metrics.archiveCount
-                          : activeSection === 'starred' ? metrics.starredCount
-                            : activeSection === 'label' ? mailboxPages?.label?.searchTotal ?? activeMessages.length
-                          : activeSection === 'sent' ? metrics.sentCount
-                            : activeSection === 'drafts' ? metrics.draftsCount : activeMessages.length}
-                    unreadCount={listCountKnown && activeSection === 'inbox' && inboxCategory === 'all' ? unreadCount : 0}
-                    query={searchQuery}
                     filter={mailFilter}
                     identityFilter={mailIdentityFilter}
                     {scopeName}
@@ -5365,6 +5384,8 @@
                       <div class="bulk-toolbar" class:expanded={bulkExpanded} role="group" tabindex="-1" aria-busy={bulkBusy} aria-label={t('mail.bulkActions')}>
                         <label class="bulk-select-control fm-touch-target" title={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}>
                           <input
+                            id="fm-select-loaded"
+                            class="fm-mail-check"
                             bind:this={bulkSelectInput}
                             type="checkbox"
                             checked={bulkAllSelected}
@@ -5379,7 +5400,10 @@
                             <strong class="bulk-context block text-[var(--fm-text)]">{translateCount(i18n.locale, 'mail.selectedCount', bulkSelectedVisibleCount)}</strong>
                             <bdi class="block truncate" title={scopeName}>{scopeName}</bdi>
                           {:else}
-                            {t('mail.selectPage')}
+                            <label for="fm-select-loaded" title={t('mail.selectPage')} class="select-page">
+                              <span>{t('mail.selectPage')}</span>
+                              <span>{t('mail.selectPageShort')}</span>
+                            </label>
                           {/if}
                         </div>
                         {#if bulkExpanded}
@@ -5890,6 +5914,38 @@
   .skip-links button:focus { transform: none; }
   .mail-list-panel:focus-visible, .mail-detail-panel:focus-visible { outline-offset: -3px; }
 
+  .folder-heading, .folder-counts {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  .folder-heading { flex: 1; gap: var(--space-3); }
+  .folder-heading h1 {
+    min-width: 0;
+    color: var(--fm-text);
+    font-size: 1.3125rem;
+    font-weight: 650;
+    line-height: 1.35;
+    letter-spacing: -0.02em;
+  }
+  .folder-counts {
+    color: var(--fm-text-muted);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .folder-counts span { overflow: hidden; text-overflow: ellipsis; }
+  .unread-count { color: var(--fm-primary); font-weight: 550; }
+  @media (max-width: 900px) {
+    .folder-heading { display: block; padding-inline-start: 2px; }
+    .folder-heading h1 { font-size: 1rem; }
+    .folder-counts { font-size: 0.75rem; gap: 6px; line-height: 1.35; }
+  }
+  @media (max-width: 359px) {
+    .folder-counts span:first-child:not(:only-child) { display: none; }
+  }
+
   .mail-workspace {
     display: grid;
     grid-template-columns: minmax(320px, var(--fm-list-width)) 8px minmax(0, 1fr);
@@ -5907,6 +5963,7 @@
   }
 
   .mail-list-panel {
+    container-type: inline-size;
     display: flex;
     min-width: 0;
     min-height: 0;
@@ -5944,8 +6001,12 @@
     flex-wrap: nowrap;
   }
 
-  .combined .bulk-summary {
-    max-width: clamp(4rem, 100cqi - 16.25rem, 9rem);
+  .select-page { cursor: pointer; }
+  .select-page:hover { color: var(--fm-primary); }
+  .select-page span + span { display: none; }
+  @container (width < 410px) {
+    .combined .select-page span:first-child { display: none; }
+    .combined .select-page span + span { display: inline; }
   }
 
   .bulk-toolbar {
@@ -5972,12 +6033,6 @@
 
   .bulk-select-control:hover {
     background: var(--fm-surface-hover);
-  }
-
-  .bulk-select-control input {
-    width: 16px;
-    height: 16px;
-    accent-color: var(--fm-primary);
   }
 
   .bulk-summary {
