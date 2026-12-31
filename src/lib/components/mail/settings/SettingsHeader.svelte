@@ -25,7 +25,7 @@
   h2 {
     margin: 0;
     color: var(--fm-text);
-    font-size: 1.375rem;
+    font-size: 1.1875rem;
     font-weight: 650;
     line-height: 1.4;
     overflow-wrap: anywhere;

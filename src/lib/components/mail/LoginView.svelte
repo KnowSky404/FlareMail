@@ -57,7 +57,7 @@
         label={t('auth.username')}
         bind:value={username}
         autocomplete="username"
-        placeholder="flower"
+        placeholder={t('auth.usernamePlaceholder')}
         required
         maxlength={128}
         disabled={pending}
@@ -100,19 +100,22 @@
   }
 
   .login-panel {
-    width: min(100%, 400px);
+    width: min(100%, 424px);
     overflow: hidden;
     border: 1px solid var(--fm-border);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-xl);
+    box-shadow: 0 12px 36px color-mix(in srgb, var(--fm-shadow-color) 40%, transparent);
     background: var(--fm-surface);
   }
 
   .brand-row {
+    --brand-wordmark-size: 19px;
+    gap: var(--space-2);
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: var(--space-5) var(--space-6);
-    border-bottom: 1px solid var(--fm-border);
+    padding: var(--space-6) var(--space-6) 0;
   }
 
   .intro {
@@ -122,7 +125,7 @@
   h1 {
     margin: 0;
     color: var(--fm-text);
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 650;
     letter-spacing: -0.025em;
   }
@@ -130,26 +133,35 @@
   .intro p {
     margin: var(--space-2) 0 0;
     color: var(--fm-text-muted);
-    font-size: 13px;
+    font-size: 0.875rem;
   }
 
   form {
     display: grid;
-    gap: var(--space-4);
+    gap: var(--space-5);
     padding: var(--space-6);
   }
 
+  form :global(.fm-control), form :global(button[type="submit"]) { min-height: 44px; }
+  form :global(button[type="submit"]) { font-weight: 600; }
+  form :global(label) { font-size: 0.8125rem; font-weight: 550; }
   footer {
     display: flex;
     align-items: center;
     gap: var(--space-2);
     padding: var(--space-3) var(--space-6);
-    border-top: 1px solid var(--fm-border);
+    justify-content: center;
+    text-wrap: pretty;
     color: var(--fm-text-muted);
-    background: var(--fm-surface-subtle);
+    background: var(--fm-canvas);
     font-size: 12px;
   }
 
+  @media (max-width: 359px) {
+    .brand-row, .intro, form, footer { padding-inline: var(--space-4); }
+    .brand-row { --brand-wordmark-size: 16px; }
+    .brand-row :global(select) { padding-right: 6px; }
+  }
   @media (max-width: 480px) {
     .login-canvas {
       align-items: stretch;
@@ -160,7 +172,9 @@
     .login-panel {
       width: 100%;
       border: 0;
+      padding-top: env(safe-area-inset-top);
       border-radius: 0;
+      box-shadow: none;
     }
   }
 </style>
