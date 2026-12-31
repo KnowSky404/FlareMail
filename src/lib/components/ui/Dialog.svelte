@@ -3,6 +3,7 @@
   import { untrack } from 'svelte';
   import { X } from '@lucide/svelte';
   import { cn, focusRing } from './styles';
+  import { positionDialog } from './dialog-position';
   import { getOverlayFeedback, isTopOverlay, registerOverlay, renderedFocusables } from './overlay';
   import { useLocale } from '$lib/i18n/runtime.svelte';
 
@@ -13,6 +14,8 @@
     open = false,
     title,
     description,
+    targetLabel,
+    anchorElement,
     id,
     children,
     footer,
@@ -29,6 +32,8 @@
     open?: boolean;
     title: string;
     description?: string;
+    targetLabel?: string;
+    anchorElement?: HTMLElement | null;
     id?: string;
     children?: Snippet;
     footer?: Snippet;
@@ -125,9 +130,11 @@
         else dialogElement?.focus({ preventScroll: true });
       });
       const releaseOverlay = registerOverlay(overlayToken, dialogElement);
+      const stopPositioning = anchorElement && positionDialog(dialogElement, anchorElement);
       document.addEventListener('keydown', handleKeydown);
       return () => {
         cancelAnimationFrame(frame);
+        stopPositioning?.();
         releaseOverlay();
         document.removeEventListener('keydown', handleKeydown);
         focusTarget(restoreElement) || focusTarget(fallbackFocus);
@@ -138,11 +145,34 @@
 </script>
 
 {#if open}
-  <div class={cn('fixed inset-0 z-50 grid place-items-center bg-[var(--fm-overlay)] p-2 sm:p-4', backdropClass)} role="presentation" onclick={(event) => { if (isTopOverlay(overlayToken) && closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
-    <div id={dialogId} bind:this={dialogElement} tabindex="-1" class={cn('fm-modal-panel flex max-h-[min(94dvh,48rem)] w-full flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--fm-border)] bg-[var(--fm-surface)] shadow-[var(--fm-shadow-overlay)]', sizeClasses[size], className)} role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`} aria-describedby={description ? `${dialogId}-description` : undefined}>
+  <div class={cn('fixed inset-0 z-50', anchorElement ? 'overflow-hidden overscroll-contain' : 'grid place-items-center bg-[var(--fm-overlay)] p-2 sm:p-4', backdropClass)} role="presentation" onclick={(event) => { if (isTopOverlay(overlayToken) && closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
+    <div
+      id={dialogId}
+      bind:this={dialogElement}
+      tabindex="-1"
+      class={cn(
+        'fm-modal-panel flex flex-col border border-[var(--fm-border)] bg-[var(--fm-surface)]',
+        anchorElement
+          ? 'fm-anchored-panel fixed overflow-y-auto overscroll-contain rounded-[var(--radius-lg)] shadow-[var(--fm-shadow-menu)]'
+          : 'max-h-[min(94dvh,48rem)] w-full overflow-hidden rounded-[var(--radius-xl)] shadow-[var(--fm-shadow-overlay)]',
+        sizeClasses[size], className
+      )}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={`${dialogId}-title`}
+      aria-describedby={description ? `${dialogId}-description` : undefined}
+    >
       <div class="flex min-w-0 flex-none items-start justify-between gap-3 border-b border-[var(--fm-border)] px-4 py-3 sm:gap-4 sm:px-5 sm:py-4">
-        <div class="min-w-0 [overflow-wrap:anywhere]"><h2 id={`${dialogId}-title`} class="break-words text-base font-semibold text-[var(--fm-text)]">{title}</h2>{#if description}<p id={`${dialogId}-description`} class="mt-1 break-words text-sm text-[var(--fm-text-muted)]">{description}</p>{/if}</div>
-        {#if dismissible}<button class={cn('fm-touch-target grid size-8 shrink-0 place-items-center rounded text-[var(--fm-text-muted)] hover:bg-[var(--fm-surface-hover)] hover:text-[var(--fm-text)]', focusRing)} type="button" aria-label={t('common.close')} onclick={() => onClose?.()}><X class="size-4" aria-hidden="true" /></button>{/if}
+        <div class="min-w-0 [overflow-wrap:anywhere]">
+          <h2 id={`${dialogId}-title`} class="break-words text-base font-semibold text-[var(--fm-text)]">{title}</h2>
+          {#if description}
+            <p id={`${dialogId}-description`} class="mt-1 break-words text-sm text-[var(--fm-text-muted)]">
+              {description}
+              {#if targetLabel}<bdi class="mt-2 block font-medium text-[var(--fm-text)]">{targetLabel}</bdi>{/if}
+            </p>
+          {/if}
+        </div>
+        {#if dismissible && !anchorElement}<button class={cn('fm-touch-target grid size-8 shrink-0 place-items-center rounded text-[var(--fm-text-muted)] hover:bg-[var(--fm-surface-hover)] hover:text-[var(--fm-text)]', focusRing)} type="button" aria-label={t('common.close')} onclick={() => onClose?.()}><X class="size-4" aria-hidden="true" /></button>{/if}
       </div>
       {@render feedback?.(overlayToken)}
       {#if children}<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">{@render children()}</div>{/if}
@@ -150,3 +180,24 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .fm-anchored-panel { scroll-padding-bottom: 4rem; }
+  .fm-anchored-panel > div:first-child {
+    border: 0;
+    padding: 16px 16px 12px;
+  }
+  .fm-anchored-panel > footer {
+    position: sticky;
+    bottom: 0;
+    padding: 8px 12px max(8px, env(safe-area-inset-bottom));
+    background: var(--fm-surface);
+  }
+  @media (max-height: 480px) {
+    .fm-anchored-panel > div:first-child { padding: 8px 12px; }
+    .fm-anchored-panel bdi { margin-top: 4px; }
+  }
+  @media (forced-colors: active) {
+    .fm-anchored-panel { border-color: CanvasText; }
+  }
+</style>

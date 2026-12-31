@@ -7,6 +7,8 @@
     open = false,
     title,
     description,
+    targetLabel,
+    anchorElement,
     id,
     confirmLabel,
     cancelLabel,
@@ -18,6 +20,9 @@
     open?: boolean;
     title?: string;
     description: string;
+    targetLabel?: string;
+    /** Float next to this control, start on Cancel and return focus here. */
+    anchorElement?: HTMLElement | null;
     id?: string;
     confirmLabel?: string;
     cancelLabel?: string;
@@ -32,9 +37,22 @@
   const dialogCancel = $derived(cancelLabel ?? t('common.cancel'));
 </script>
 
-<Dialog {open} id={id} title={dialogTitle} {description} size="sm" dismissible={!pending} closeOnBackdrop={!pending} onClose={onCancel}>
+<Dialog
+  {open}
+  {id}
+  title={dialogTitle}
+  {description}
+  {targetLabel}
+  {anchorElement}
+  restoreFocusElement={anchorElement}
+  initialFocus={anchorElement ? '.fm-confirm-cancel' : undefined}
+  size="sm"
+  dismissible={!pending}
+  closeOnBackdrop={!pending}
+  onClose={onCancel}
+>
   {#snippet footer()}
-    <Button variant="ghost" disabled={pending} onclick={onCancel}>{dialogCancel}</Button>
+    <Button class="fm-confirm-cancel" variant="ghost" disabled={pending} onclick={onCancel}>{dialogCancel}</Button>
     <Button {variant} loading={pending} onclick={() => onConfirm?.()}>{dialogConfirm}</Button>
   {/snippet}
 </Dialog>

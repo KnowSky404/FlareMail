@@ -237,6 +237,7 @@
   let trashRefreshing = $state(false);
   let trashError = $state<'load' | 'page' | null>(null);
   let emptyTrashConfirmOpen = $state(false);
+  let emptyTrashTrigger = $state<HTMLButtonElement>();
   let activeSection = $state<AppSection>('inbox');
   let userLabels = $state<MailUserLabel[]>([]);
   let activeLabelId = $state<string | null>(null);
@@ -4053,7 +4054,12 @@
     }
   }
 
+  $effect(() => {
+    if (activeSection !== 'trash' || authExpired || !trashItems.length) emptyTrashConfirmOpen = false;
+  });
+
   async function handleEmptyTrash() {
+    if (!emptyTrashConfirmOpen || activeSection !== 'trash' || pending || authExpired || !trashItems.length) return;
     pending = true;
     try {
       const result = await protectBulkRemoval([],true,()=>emptyTrash());
@@ -5351,7 +5357,7 @@
                   {#if activeSection === 'trash'}
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2">
                       <span class="text-xs text-[var(--fm-text-muted)]">{t('mail.trashRetention')}</span>
-                      <button class="min-h-9 rounded-[var(--radius-md)] border border-[var(--fm-danger)]/40 px-2.5 text-xs font-medium text-[var(--fm-danger)] hover:bg-[var(--fm-danger-soft)]" type="button" disabled={pending || trashItems.length === 0} onclick={() => (emptyTrashConfirmOpen = true)}>{t('mail.emptyTrash')}</button>
+                      <button bind:this={emptyTrashTrigger} class="fm-touch-target min-h-9 rounded-[var(--radius-md)] border border-[var(--fm-danger)]/40 px-2.5 text-xs font-medium text-[var(--fm-danger)] hover:bg-[var(--fm-danger-soft)]" type="button" disabled={pending || trashItems.length === 0} onclick={() => (emptyTrashConfirmOpen = true)}>{t('mail.emptyTrash')}</button>
                     </div>
                   {/if}
                   {#if activeSection !== 'drafts' && activeSection !== 'trash'}
@@ -5805,6 +5811,7 @@
     <ConfirmDialog
       id="empty-trash-confirm"
       open={emptyTrashConfirmOpen}
+      anchorElement={emptyTrashTrigger}
       title={t('mail.emptyTrashConfirm')}
       description={t('mail.emptyTrashDescription')}
       confirmLabel={t('mail.emptyTrash')}
