@@ -133,6 +133,61 @@ test('preserves newer draft edits while preparing an attachment', async ({ page,
   await assertNoConsoleErrors(consoleErrors);
 });
 
+for (const outcome of ['saved', 'unknown'] as const) {
+  test(`waits for a background save before uploading a selected file (${outcome})`, async ({ page, baseURL }) => {
+    expect(new URL(baseURL!).hostname).toBe('127.0.0.1');
+    await login(page);
+    const mode = await page.request.get('/api/workspace/send-mode');
+    expect(mode.ok()).toBe(true);
+    test.skip((await mode.json()).data.mode !== 'legacy', 'Manual-only drafts do not autosave.');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let savedId = '';
+    let saves = 0;
+    const uploads: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'PUT' && path.includes('/attachments/')) uploads.push(path);
+    });
+    await page.route('**/api/workspace/drafts', async route => {
+      if (route.request().method() !== 'POST' || ++saves > 1) return route.continue();
+      const response = await route.fetch();
+      savedId = (await response.json()).data.receipt.id;
+      await held;
+      if (outcome === 'unknown') return route.fulfill({ status: 503, json: {
+        ok: false, error: { code: 'DRAFT_SAVE_UNKNOWN', message: 'Unknown', retryable: false }
+      } });
+      await route.fulfill({ response });
+    });
+    await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+    const compose = page.getByRole('dialog', { name: '新邮件' });
+    const file = compose.getByLabel('选择附件');
+    try {
+      await compose.locator('#compose-subject').fill('E2E Compose Safety background ' + outcome);
+      await expect.poll(() => savedId).not.toBe('');
+      await expect(file).toBeEnabled();
+      await file.setInputFiles({ name: 'queued.txt', mimeType: 'text/plain', buffer: Buffer.from('Selected during autosave') });
+      await expect(compose.getByRole('list', { name: '附件上传状态' })).toContainText('queued.txt');
+      await expect(compose.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled();
+      expect(saves).toBe(1);
+      expect(uploads).toEqual([]);
+    } finally {
+      release();
+    }
+    if (outcome === 'unknown') {
+      await expect(compose.getByRole('alert').filter({ hasText: '无法确认保存结果' })).toBeVisible();
+      await expect(file).toBeDisabled();
+      await expect(compose.getByRole('list', { name: '附件上传状态' }).getByRole('alert')).toBeVisible();
+      expect(saves).toBe(1);
+      expect(uploads).toEqual([]);
+    } else {
+      await expect(compose.getByLabel('附件名称 queued.txt')).toBeVisible({ timeout: 15_000 });
+      expect(uploads).toHaveLength(1);
+      expect(uploads[0]).toContain('/drafts/' + encodeURIComponent(savedId) + '/attachments/');
+    }
+  });
+}
+
 test('blocks compose exits during upload and restores saving when it completes', async ({ page, consoleErrors }) => {
   await login(page);
   await page.getByRole('button', { name: '写邮件', exact: true }).first().click();

@@ -3308,7 +3308,9 @@
     clearComposeAutosaveTimer();
     const pendingSave = composeSavePromise;
     if (pendingSave) await pendingSave;
-    if (draftConflict || !current() || composeBusy || realComposerLocked) throw new LocalizedError(t('compose.draftUnavailable'));
+    if (draftConflict || !current() || composeBusy || realComposerLocked || (pendingSave && composeAutosaveStatus === 'error')) {
+      throw new LocalizedError(t('compose.draftUnavailable'));
+    }
     // An upload's explicit pre-save belongs to the exact rendered lane. A
     // fresh server mode change must stop BEFORE a legacy or modern save, not
     // after a draft has already been created or changed in the wrong lane.
@@ -5719,6 +5721,7 @@
           onCancelOriginalFile={()=>{if(!forwardCopyBusy)forwardFileChoice=null;}}
           mode={composeMode}
           pending={composeBusy}
+          backgroundAutosave={composeAutosavePending && !pending && !composeManualPending && !composeClosePending && !composeAttachmentsBusy}
           locked={realComposerLocked}
           lockedCloseAllowed={realDraftLocked||typedDraftLocked||realSaveUncertain}
           saveOutcomeUnknown={realSaveUncertain||typedDraftLocked}
