@@ -1023,7 +1023,7 @@
 {/if}
 
 <style>
-  .resource-manager { max-width: 80rem; margin-inline: auto; min-width: 0; color: var(--fm-text); font-size: 14px; }
+  .resource-manager { container: mail-resources / inline-size; max-width: 80rem; margin-inline: auto; min-width: 0; color: var(--fm-text); font-size: 14px; }
   .resource-header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 18px; }
   .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .refresh-status { display: flex; align-items: center; gap: 4px; color: var(--fm-text-muted); font-size: 12px; margin-block: 8px; }
@@ -1130,22 +1130,23 @@
     th.actions-column { width: 116px; }
     .resource-manager :global([role="menuitem"]) { min-height: 44px; }
   }
-  @media (max-width: 760px) {
+  /* Base the column count on space left after the sidebar and gutters,
+     including when a desktop window is zoomed. */
+  @container mail-resources (max-width: 728px) {
     .secondary-column { display: none; }
     th:first-child { width: auto; }
     th.capability-column { width: 16%; }
     .mobile-summary { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--fm-text-muted); font-size: 13px; }
     .toolbar-field { flex: 1; min-width: 7rem; max-width: 100%; }
   }
-  @media (max-width: 360px) {
+  @container mail-resources (max-width: 328px) {
     .header-actions > :global(button:not([aria-busy="true"]) svg) { display: none; }
   }
-  @media (max-width: 540px) {
+  @container mail-resources (max-width: 508px) {
     .resource-header { gap: 8px; margin-bottom: 12px; }
     .header-actions { width: 100%; gap: 6px; }
     .header-actions > :global(button) { flex: 1; min-width: 44px; padding-inline: 8px; }
     td.actions-column { vertical-align: top; }
-    .info-help { min-width: 44px; min-height: 44px; }
     .capability-column { display: none; }
     .mobile-capabilities { display: flex; gap: 8px; flex-wrap: wrap; color: var(--fm-text-secondary); font-size: 13px; margin-top: 5px; }
     .resource-toolbar { gap: 8px; }
@@ -1159,6 +1160,9 @@
     th.actions-column { width: 104px; }
     .row-actions { gap: 0; }
     .resource-header :global(button), .text-action, .identity-link, .detail-link { min-height: 44px; }
+  }
+  @media (max-width: 540px) {
+    .info-help { min-width: 44px; min-height: 44px; }
     .delete-preview dl > div { grid-template-columns: 1fr; }
   }
 </style>
