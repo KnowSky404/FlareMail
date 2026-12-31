@@ -1204,6 +1204,14 @@ test.describe('mail resource management', () => {
     expect(footerBox).not.toBeNull();
     expect((dialogBox?.x ?? 0) + (dialogBox?.width ?? 0)).toBeLessThanOrEqual(390);
     expect((footerBox?.y ?? 0) + (footerBox?.height ?? 0)).toBeLessThanOrEqual(360);
+    const focusedName = dialog.getByLabel(/显示名称|Display name/u);
+    await expect(focusedName).toBeFocused();
+    for (const control of [focusedName, dialog.locator('footer button').first(), dialog.locator('footer button').last()]) {
+      expect(await control.evaluate(element => {
+        const box = element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })).toBe(true);
+    }
     await page.keyboard.press('Tab');
     await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('#add-mail-address-dialog')))).toBe(true);
     await page.keyboard.press('Shift+Tab');
