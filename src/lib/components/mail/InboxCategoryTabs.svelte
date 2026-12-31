@@ -33,11 +33,23 @@
         container?.querySelector<HTMLElement>(compact ? 'select' : '[aria-selected="true"]')?.focus();
       });
     };
-    const observer = new ResizeObserver(fit);
+    // Selecting rows moves the categories to a wider line. Swapping the
+    // picker and tabs resizes the observed strip, so write outside delivery.
+    let frame: number | undefined;
+    const observer = new ResizeObserver(() => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        fit();
+      });
+    });
     observer.observe(container);
     observer.observe(strip);
     fit();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   });
 
   function navigate(event: KeyboardEvent, index: number) {
