@@ -1670,11 +1670,17 @@ test('keeps reading space when a message has many labels', async ({ page, consol
     await assertNoHorizontalOverflow(page);
   } finally {
     if (createdIds.length) {
-      await page.evaluate(async (ids) => {
-        for (let index = 0; index < ids.length; index += 6) {
-          await Promise.all(ids.slice(index, index + 6).map((id) => fetch(`/api/workspace/labels/${encodeURIComponent(id)}`, { method: 'DELETE' })));
+      const cleanupErrors = await page.evaluate(async (ids) => {
+        // Deleting one label advances the shared catalog revision. Parallel
+        // deletes race the same fence and leave fixtures in later tests.
+        const errors: number[] = [];
+        for (const id of ids) {
+          const response = await fetch(`/api/workspace/labels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (!response.ok) errors.push(response.status);
         }
+        return errors;
       }, createdIds);
+      expect(cleanupErrors).toEqual([]);
     }
   }
   await assertNoConsoleErrors(consoleErrors);
