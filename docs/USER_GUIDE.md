@@ -125,7 +125,9 @@ Check the save status at the bottom of the editor. If it asks you to save manual
 
 If you see **Save unconfirmed**, use **Check save result** to look up the original save. Keep the editor open and avoid saving or sending again while the result is unknown.
 
-Choose the paperclip or click the drop area to pick a file. You can also focus the drop area and press Enter or Space, drop files there, or paste an image. Cancelling the file picker adds nothing. When the editor says it saves the draft before adding a file, check the draft and attachment status before trying an uncertain upload again.
+Choose the paperclip or click the drop area to pick a file. You can also focus the drop area and press Enter or Space, drop files there, or paste an image. Cancelling the file picker adds nothing.
+
+If you select a file during an autosave, the editor waits for the save to finish before uploading. If the save result is unknown, the upload stops. Check the draft and attachment status before retrying a save or upload.
 
 If another tab changes a draft, load the saved version, save your text as a separate copy, or explicitly confirm an overwrite. A copy does not carry attachments. Recheck the files before sending. Restore a trashed draft and reopen it before editing. If a save or upload might have completed, keep the editor open and check Drafts in another tab before trying again.
 

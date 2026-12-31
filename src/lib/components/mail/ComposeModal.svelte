@@ -75,6 +75,7 @@
     recipientSuggestions = [],
     authExpired = false,
     pending = false,
+    backgroundAutosave = false,
     locked = false,
     lockedCloseAllowed = false,
     saveOutcomeUnknown = false,
@@ -117,6 +118,7 @@
     recipientSuggestions?: MailAddress[];
     authExpired?: boolean;
     pending?: boolean;
+    backgroundAutosave?: boolean;
     locked?: boolean;
     lockedCloseAllowed?: boolean;
     saveOutcomeUnknown?: boolean;
@@ -302,7 +304,14 @@
   );
   const attachmentBusy = $derived(activeAttachmentOperations > 0 || attachmentTasks.some((task) => task.state !== 'failed'));
   $effect(() => { onAttachmentBusyChange?.(attachmentBusy || forwardAttachmentImporting); });
-  const attachmentDisabled = $derived(authExpired || pending || locked || fileMode==='checking' || Boolean(draftConflict) || attachmentBusy);
+  // A file picker can return while a background save is in progress. Only
+  // new files can wait for that save. Existing attachment actions stay locked.
+  const fileSelectionBlocked = $derived(
+    (pending && !(backgroundAutosave && fileMode === 'legacy')) || locked || fileMode === 'checking' ||
+    Boolean(draftConflict) || attachmentBusy || sending || showCloseConfirm || forwardAttachmentImporting
+  );
+  const fileSelectionDisabled = $derived(authExpired || fileSelectionBlocked);
+  const attachmentDisabled = $derived(pending || fileSelectionDisabled);
   const closeDisabled = $derived(sending || forwardAttachmentImporting || attachmentBusy || (locked && !lockedCloseAllowed));
   const saveDisabled = $derived(authExpired || pending || locked || closeDisabled);
   const attachmentFailed = $derived(attachmentTasks.some((task) => task.state === 'failed'));
@@ -521,7 +530,7 @@
   }
 
   async function addFiles(files: File[]) {
-    if (draftConflict || pending || locked || attachmentBusy || fileMode==='checking') return;
+    if (fileSelectionBlocked) return;
     if (authExpired) {
       for (const file of files) {
         const id = crypto.randomUUID();
@@ -988,8 +997,8 @@
     <section class="compose-attachments grid gap-2" aria-labelledby="compose-attachments-title">
       <div class="flex items-center justify-between gap-3">
         <h2 id="compose-attachments-title" class="text-sm font-medium text-[var(--fm-text)]">{t('mail.attachments')} <span class="font-normal text-[var(--fm-text-muted)]">({input.attachments?.length ?? 0}/10)</span></h2>
-        <button class="fm-touch-target inline-flex min-h-9 items-center gap-1.5 rounded-[var(--radius-md)] px-2.5 text-xs font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" />{t('compose.chooseFile')}</button>
-        <input bind:this={fileInput} disabled={attachmentDisabled} tabindex="-1" class="sr-only" type="file" multiple aria-label={t('compose.chooseAttachment')} onchange={(event) => void addFiles([...event.currentTarget.files ?? []])} />
+        <button class="fm-touch-target inline-flex min-h-9 items-center gap-1.5 rounded-[var(--radius-md)] px-2.5 text-xs font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={fileSelectionDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" />{t('compose.chooseFile')}</button>
+        <input bind:this={fileInput} disabled={fileSelectionDisabled} tabindex="-1" class="sr-only" type="file" multiple aria-label={t('compose.chooseAttachment')} onchange={(event) => void addFiles([...event.currentTarget.files ?? []])} />
         <input bind:this={retryFileInput} disabled={attachmentDisabled} tabindex="-1" class="sr-only" type="file" aria-label={t('compose.retryChooseAttachment')} onchange={(event) => retryPersistedAttachment(event.currentTarget.files?.[0])} />
       </div>
       <div
@@ -998,15 +1007,15 @@
         class:border-[var(--fm-primary)]={dragActive}
         class:bg-[var(--fm-primary-soft)]={dragActive}
         role="button"
-        tabindex={attachmentDisabled ? -1 : 0}
-        aria-disabled={attachmentDisabled}
-        onclick={() => { if (!attachmentDisabled) fileInput?.click(); }}
+        tabindex={fileSelectionDisabled ? -1 : 0}
+        aria-disabled={fileSelectionDisabled}
+        onclick={() => { if (!fileSelectionDisabled) fileInput?.click(); }}
         aria-label={`${t('compose.dropAttachment')}: ${t('compose.attachmentLimits')}`}
         ondragenter={(event) => { event.preventDefault(); dragActive = true; }}
         ondragover={(event) => event.preventDefault()}
         ondragleave={() => (dragActive = false)}
         ondrop={(event) => { event.preventDefault(); dragActive = false; void addFiles([...event.dataTransfer?.files ?? []]); }}
-        onkeydown={(event) => { if (!attachmentDisabled && shouldHandleRecipientKey(event) && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); fileInput?.click(); } }}
+        onkeydown={(event) => { if (!fileSelectionDisabled && shouldHandleRecipientKey(event) && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); fileInput?.click(); } }}
       >
         <span><Upload class="mx-auto mb-1 size-4" aria-hidden="true" />{t('compose.attachmentLimits')}</span>
       </div>
@@ -1117,7 +1126,7 @@
         {#if onCheckSave}<Button variant="outline" size="sm" disabled={authExpired||checkSavePending} loading={checkSavePending} onclick={()=>void onCheckSave?.()}>{t('compose.typedCheckDraft')}</Button>{/if}
         <div class="compose-meta-tools flex shrink-0 items-center">
           <div class="relative">
-            <IconButton ariaLabel={t('compose.attachFile')} ariaDescribedBy={readyAttachmentCount ? 'compose-mobile-attachment-count' : undefined} title={t('compose.attachFile')} tooltipSide="top" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" /></IconButton>
+            <IconButton ariaLabel={t('compose.attachFile')} ariaDescribedBy={readyAttachmentCount ? 'compose-mobile-attachment-count' : undefined} title={t('compose.attachFile')} tooltipSide="top" disabled={fileSelectionDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" /></IconButton>
             {#if readyAttachmentCount}
               <span class="compose-attachment-count pointer-events-none absolute -right-1 -top-1 grid size-5 place-items-center rounded-full bg-[var(--fm-primary)] text-[10px] font-semibold text-[var(--fm-text-inverse)]" aria-hidden="true">{readyAttachmentCount}</span>
             {/if}
