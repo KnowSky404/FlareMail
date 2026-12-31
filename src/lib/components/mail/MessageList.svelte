@@ -91,10 +91,26 @@
     return getComputedStyle(element).overflowY === 'visible' ? element.parentElement ?? element : element;
   }
 
+  let failureNotice = $state<HTMLDivElement>();
+  function keepFocusClear(target: Element | null) {
+    if (!failureNotice || !listElement?.contains(target) || !target?.matches(':focus-visible') ||
+        target === listElement || failureNotice.contains(target)) return;
+    const bounds = target.getBoundingClientRect();
+    const notice = failureNotice.getBoundingClientRect();
+    if (bounds.bottom > notice.top && bounds.top < notice.bottom) {
+      scrollport(listElement).scrollTop += bounds.bottom - notice.top + 8;
+    }
+  }
+
+  $effect(() => {
+    if (failureNotice) keepFocusClear(document.activeElement);
+  });
+
   // Firefox can leave a partly visible row clipped on reverse Tab.
   // Only the short-window layout delegates scrolling to the outer panel.
   function revealFocusedRow(event: FocusEvent) {
     const target = event.target;
+    if (target instanceof Element) keepFocusClear(target);
     if (listElement && target instanceof HTMLElement && target.matches('.mail-list-item-button:focus-visible') &&
         scrollport(listElement) !== listElement) {
       target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -169,21 +185,6 @@
 </script>
 
 <section id={category ? "inbox-category-panel" : undefined} role={category && !compactCategories ? "tabpanel" : undefined} aria-labelledby={category && !compactCategories ? `inbox-tab-${category}` : undefined} bind:this={listElement} tabindex="-1" class:wide={fullWidth} onfocusin={revealFocusedRow} class="fm-list-scroll min-h-0 flex-1 overflow-y-auto bg-[var(--fm-surface)]" class:fm-list-loading={loadingMore} aria-label={t('mail.listLabel', { section: sectionLabels[activeSection] })}>
-  {#if !showSkeleton && refreshing}
-    <div class="list-notice text-[var(--fm-text-secondary)]" role="status">
-      <RefreshCw class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-      {t('mail.refreshingList')}
-    </div>
-  {:else if !showSkeleton && error === 'load' && visibleItems.length && dismissedErrorScope !== viewKey}
-    <div class="list-notice list-failure">
-      <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-      <span role="alert">{t('mail.cachedListError')}</span>
-      <Button size="sm" class="ml-auto shrink-0" variant="secondary" onclick={() => runListAction(onRefresh)}>{t('mail.retry')}</Button>
-      <IconButton size="sm" ariaLabel={t('common.closeNotification')} onclick={() => runListAction(() => { dismissedErrorScope = viewKey; })}>
-        <X size={16} aria-hidden="true" />
-      </IconButton>
-    </div>
-  {/if}
   {#if showSkeleton}
     <div class="h-full overflow-clip" role="status" aria-label={t('mail.loadingList')}>
       <span class="sr-only">{t('mail.loadingList')}</span>
@@ -246,6 +247,21 @@
       pending={pending || loadingMore || refreshing} empty={visibleItems.length === 0}
       onPrevious={onPreviousPage} onNext={onLoadMore} />
   {/if}
+  {#if !showSkeleton && refreshing}
+    <div class="list-notice text-[var(--fm-text-secondary)]" role="status">
+      <RefreshCw class="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+      {t('mail.refreshingList')}
+    </div>
+  {:else if !showSkeleton && error === 'load' && visibleItems.length && dismissedErrorScope !== viewKey}
+    <div class="list-notice list-failure" bind:this={failureNotice}>
+      <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+      <span role="alert">{t('mail.cachedListError')}</span>
+      <Button size="sm" class="shrink-0" variant="secondary" onclick={() => runListAction(onRefresh)}>{t('mail.retry')}</Button>
+      <IconButton size="sm" ariaLabel={t('common.closeNotification')} onclick={() => runListAction(() => { dismissedErrorScope = viewKey; })}>
+        <X size={16} aria-hidden="true" />
+      </IconButton>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -260,33 +276,27 @@
     .fm-list-scroll:not(.wide) { --row-height: 84px; }
   }
   .fm-list-scroll:focus-visible { outline-offset: -3px; }
-  /* Keep scroll geometry and focus stable, even on a cached, deeply
-     scrolled list. The top notice clears the filters and bottom undo. */
+  /* Put the notice after pagination so the last controls scroll clear.
+     Scroll padding on the list itself would also move the retry button. */
   .list-notice {
-    position: fixed;
-    z-index: 42;
-    top: calc(8px + env(safe-area-inset-top));
-    left: 50%;
-    transform: translateX(-50%);
+    position: sticky;
+    z-index: 4;
+    bottom: 0;
+    overflow-anchor: none;
     display: flex;
+    justify-content: center;
     align-items: center;
     gap: 8px;
-    width: max-content;
-    max-width: min(29rem, 100vw - 16px);
-    padding: 10px 16px;
-    border: 1px solid var(--fm-border);
-    border-radius: var(--radius-lg);
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--fm-border);
     background: var(--fm-surface);
-    box-shadow: var(--fm-shadow-menu);
     font-size: 0.875rem;
     line-height: 1.4;
-    pointer-events: none;
   }
   .list-failure {
-    padding: 4px 4px 4px 12px;
-    border-inline-start: 3px solid var(--fm-danger);
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom)) 12px;
     color: var(--fm-danger);
-    pointer-events: auto;
+    overflow-wrap: anywhere;
   }
   .skeleton-row {
     display: flex;

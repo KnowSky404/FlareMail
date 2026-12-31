@@ -2428,6 +2428,8 @@ test('fits the longest English category on a 320px screen', async ({ page, conso
   const picker = page.getByRole('combobox', { name: 'Inbox categories' });
   await expect(picker).toHaveValue('updates');
   await expect(picker.locator('option:checked')).toHaveText('Service notifications');
+  await expect(page.locator('.select-page').getByText('This page', { exact: true })).toBeVisible();
+  await expect(page.locator('#fm-select-loaded')).toHaveAccessibleName(/This page/u);
   const room = await picker.evaluate((element: HTMLSelectElement) => {
     const context = document.createElement('canvas').getContext('2d')!;
     const style = getComputedStyle(element);
@@ -2521,6 +2523,9 @@ test('retains the long sender, subject and attachment in the row name at narrow 
   await expect(open).toHaveAccessibleName(/含附件/u);
   for (const width of [320, 390, 901, 1440]) {
     await page.setViewportSize({ width, height: 844 });
+    // Earlier quarantine tests add newer messages to this shared inbox.
+    // Measure the fixture's contents once its row is actually on screen.
+    await open.scrollIntoViewIfNeeded();
     await expect(open.locator('.row-meta svg')).toBeInViewport();
     await expect(open.locator('time')).toBeInViewport();
     await expect.poll(() => open.evaluate((element) => {
@@ -2666,6 +2671,15 @@ test('keeps a scrolled selection still while refreshing, dismissing failure and 
   await expect(checked).toBeFocused();
   await expect(checked).toBeChecked();
   expect(await listPosition(row)).toEqual(before);
+  const compose = page.getByRole('button', { name: '写邮件', exact: true }).first();
+  await compose.focus();
+  await expect(compose).toBeFocused();
+  for (const control of [compose, page.getByRole('searchbox', { name: '搜索邮件' })]) {
+    expect(await control.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    })).toBe(true);
+  }
   await activate(list.getByRole('button', { name: '关闭通知' }));
   await expect(alert).toBeHidden();
   expect(await listPosition(row)).toEqual(before);
@@ -2881,6 +2895,8 @@ test('keeps one mobile Inbox title, returns to the tapped row and leaves paginat
   const rows = list.getByRole('listitem');
   const titles = page.locator('.mobile-bar, .folder-header').getByText('收件箱', { exact: true });
   await expect.poll(() => titles.evaluateAll(elements => elements.filter(el => el.getBoundingClientRect().width > 1).length)).toBe(1);
+  await expect(page.locator('.select-page').getByText('全选本页')).toBeVisible();
+  await expect(page.locator('#fm-select-loaded')).toHaveAccessibleName(/全选本页/u);
   await expect(rows.first()).toBeInViewport({ ratio: 0.99 });
   expect((await rows.first().boundingBox())!.y).toBeLessThanOrEqual(196);
   const row = rows.filter({ hasText: 'E2E Bulk 18' });
@@ -2890,6 +2906,8 @@ test('keeps one mobile Inbox title, returns to the tapped row and leaves paginat
   expect(before.scrollTop).toBeGreaterThan(0);
   await open.tap();
   await expect(page.getByRole('heading', { name: 'E2E Bulk 18' })).toBeFocused();
+  await expect(page.locator('.fm-detail-back button')).toHaveAccessibleName('返回邮件列表');
+  await expect(page.locator('.fm-detail-back > .back-folder')).toHaveText('收件箱');
   await page.getByRole('button', { name: '返回邮件列表' }).tap();
   await expect(open).toBeFocused();
   expect(await listPosition(row)).toEqual(before);
@@ -3579,9 +3597,12 @@ test('scrolls narrow settings tabs without changing the section or losing the pr
   await expect(name).toHaveValue('Unsaved profile');
   await assertNoHorizontalOverflow(page);
 
+  await next.focus();
+  await expect(next).toBeFocused();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(previous).toBeHidden();
   await expect(next).toBeHidden();
+  await expect(profile).toBeFocused();
   await expect(profile).toBeInViewport({ ratio: 0.99 });
   await expect(tabs.getByRole('tab', { name: '诊断' })).toBeInViewport({ ratio: 0.99 });
   await profile.press('ArrowRight');

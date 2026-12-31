@@ -338,7 +338,6 @@
 
   .mail-list-item.wide-row { padding-right: 12px; }
   .wide-row .row-avatar { margin-right: 4px; }
-  .wide-row .row-avatar :global(.fm-avatar) { width: 32px; height: 32px; }
   .wide-row .row-actions { display: inline-flex; }
   .wide-row .row-content {
     display: grid;

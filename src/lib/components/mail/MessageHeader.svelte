@@ -210,10 +210,12 @@
   <header class="message-detail-header flex-none border-b border-[var(--fm-border)] bg-[var(--fm-surface)]">
     <div class="message-header-row flex items-center gap-1 border-b border-[var(--fm-border)]">
       {#if showBack}
-        <IconButton ariaLabel={t('mail.backToList')} title={t('mail.backToList')} size="sm" tooltipSide="right" containerClass="fm-detail-back" class="shrink-0" onclick={() => onBack?.()}>
-          <ArrowLeft class="size-4 shrink-0" aria-hidden="true" />
+        <div class="fm-detail-back flex min-w-0 items-center">
+          <IconButton ariaLabel={t('mail.backToList')} title={t('mail.backToList')} size="sm" tooltipSide="right" onclick={() => onBack?.()}>
+            <ArrowLeft class="size-4" aria-hidden="true" />
+          </IconButton>
           <span class="back-folder" title={folderTitle}>{folderTitle}</span>
-        </IconButton>
+        </div>
       {:else if sectionTitle}<span class="standalone-label">{sectionTitle}</span>{/if}
       <div class="message-view-tools min-w-0">{@render bodyControls?.()}</div>
       <div class="header-spacer min-w-0 flex-1"></div>
@@ -402,13 +404,10 @@
   .sender-name { font-size: 0.9375rem; line-height: calc(4 / 3); font-weight: 600; }
   .sender-address { font-size: 0.8125rem; line-height: calc(18 / 13); }
   .sender-meta time { font-weight: 500; font-variant-numeric: tabular-nums; }
-  .message-header-row :global(.fm-detail-back button) {
-    aspect-ratio: auto;
-    padding-inline: var(--space-2) !important;
-  }
   .back-folder {
     display: block;
     max-width: min(12rem, 24cqi);
+    margin-inline-end: 4px;
     overflow: hidden;
     font-weight: 550;
     text-overflow: ellipsis;

@@ -1088,7 +1088,7 @@ test('keeps readable optional split columns, persists the layout, and opens one 
   await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-preference', '384');
   await page.setViewportSize({ width: 1505, height: 1045 });
   await expect(page.locator('.mail-workspace')).toHaveAttribute('data-list-width-effective', '384');
-  await expect(page.locator('.topbar')).toHaveCSS('height', '52px');
+  await expect(page.locator('.topbar')).toHaveCSS('height', '60px');
   const workspaceBounds = await page.locator('.fm-workspace-body').evaluate((body) => ({
     bottom: body.getBoundingClientRect().bottom,
     viewport: window.innerHeight,
@@ -2542,9 +2542,14 @@ test('keeps short reader notices and keyboard menu focus clear of mail actions',
   await page.goto('/?folder=inbox&message=email%3Ae2e-html-inbox-message', { waitUntil: 'domcontentloaded' });
   const reader = page.getByRole('region', { name: '邮件详情' });
   const actions = reader.getByRole('navigation', { name: '邮件操作' });
-  const notice = page.locator('.toast-region .toast').first();
-  await expect(notice).toBeVisible();
   await expect(reader.locator('.message-content a[download]')).toBeVisible();
+  // Restoring a session no longer shows a technical banner. Trigger a real
+  // multiline success message from the reader without changing the mailbox.
+  await expect(page.locator('.toast-region .toast')).toHaveCount(0);
+  await reader.getByRole('button', { name: '显示选项', exact: true }).press('Enter');
+  await reader.getByRole('menuitem', { name: '下载显示问题报告' }).press('Enter');
+  const notice = page.locator('.toast-region .toast').filter({ hasText: '显示问题报告已下载' });
+  await expect(notice).toBeVisible();
   await actions.getByRole('button').last().focus();
   const bottom = await reader.evaluate(element => element.getBoundingClientRect().bottom);
   const noticeTop = await notice.evaluate(element => element.getBoundingClientRect().top);
