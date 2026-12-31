@@ -34,7 +34,8 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 
 ## Read and organize mail
 
-- The inbox opens as a full-width list. Select a message to read it and return to the same filter. On desktop, the header control can show an optional reading pane. Focused reading and standalone message links are also available.
+- The inbox opens as a full-width list. Open a message and choose **Back to message list** to return to your place in the same view. On desktop, the layout button beside Refresh opens the reading pane. On a phone, use the actions at the bottom of a received message to reply or forward. Focused reading and standalone message links are also available.
+- The folder heading shows totals for the current address scope when available. A filtered view shows a result count only when the server returns one. The dot and bold subject indicate unread mail. Initials are generated locally and do not verify the sender.
 - At 1200 CSS pixels or wider, use the button at the bottom of the sidebar to collapse or expand it. At 901–1199 pixels, the icon rail opens full navigation from the same button. At 900 pixels or less, use **Open navigation**. Resizing the window preserves your sidebar preference.
 - With the reading pane open, choose **Display preferences → List width** for Narrow, Standard (384 px), or Wide. You can also drag the divider or focus it and press Left or Right to adjust by 16 px, Home or End for the limits, or Enter to reset. A narrower window temporarily limits the displayed width without replacing the saved width. Keyboard users can skip directly to the list or open message from the start of the page.
 - Press **?** or choose **Keyboard shortcuts** in Display preferences or the navigation drawer. You can turn off single-key shortcuts for this browser, including **?** and **/**. With shortcuts on, use **/** where search is available, **J** or **K** to open the next or previous message, or **G** followed by **I**, **S** or **D** to open Inbox, Sent or Drafts. Opening a message can mark it read.
@@ -55,8 +56,8 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 - Returning to a recently visited mailbox/category restores the cached list and
   loaded pages immediately. Older views refresh in the background; use Refresh
   to fetch changes immediately.
-- If a refresh fails, the previous list stays visible only for the same view. Choose Retry to reload it. Clear search and filters resets the query, message filter and Inbox category while keeping the selected domain or address. Choose All addresses to expand the scope.
-- Use the checkbox to select a row or the star after the date to flag a message without opening it. In the wide list, hover over a row or Tab through it to reach the other actions. Touch screens show these actions directly in the wide list.
+- If a refresh fails, the previous list stays visible only for the same view. Choose **Retry** to reload it or dismiss the notice to keep reading. Dismissing the notice preserves your selection. Clear search and filters resets the query, message filter and Inbox category while keeping the selected domain or address. Choose All addresses to expand the scope.
+- Use the checkbox to select a row for bulk actions, or the star near the date to flag a message. Neither opens the message. In split view, the highlighted row indicates the message in the reading pane. In the wide list, hover over a row or Tab through it to reach the other actions. Touch screens show these actions directly in the wide list.
 - The Inbox checkbox selects the visible rows on this page. Check the count and address in the bulk tools. A conversation row selects the message shown. If a refresh groups a checked message under another row, its check is removed. Use **Clear selection** (×) to exit even with only some rows checked.
 - **Matching in thread** can include messages on other pages. **Entire thread** can reach other addresses and folders in this account. Labels and categories always apply only to checked messages. Changing the selection or regrouping a selected conversation resets the scope to **Selected only**. If the selection or scope changes while Mark as read or unread waits for a previous update, the bulk action is cancelled. Check the selection again.
 - Star messages, mark them read/unread, archive them, or move them to Trash. A recent delete can be undone; messages in Trash can be restored. Trash spans the Owner's workspace.
@@ -65,6 +66,7 @@ Cloudflare, use Refresh all or Check status before enabling collection.
 - Clients supporting verified file export can save one PDF, PNG, JPEG, GIF or WebP from a managed Inbox or Sent message. Check the account, name, type, size and digest before confirming the destination in Files. If the message changes, select the file again. Files remain untrusted. The default limits are 15 MiB for inbound and 8 MiB for Sent.
 - Clients using Inbox v3 can check and then open plain .txt attachments up to 256 KiB from an enabled managed address. Reopen the message if it changes. Archived messages remain available through existing Web links.
 - Clients that support verified restore show only deleted items with a matching active address. Check the displayed address and original folder before restoring. Archived messages stay archived. If the response is lost, check the original operation receipt and refresh the folder. Leave an unconfirmed result unresolved. If a concurrent restore interrupts a Web bulk action, refresh and select again.
+- To delete one item permanently, open it in Trash and check the subject in the confirmation. Choose **Cancel** or press Escape to go back. If a refresh shows that the item has been restored or replaced, the confirmation closes. **Empty Trash** applies to the whole folder.
 - Open a deleted message or draft in Trash to read its own text. Restore sent mail before checking its delivery timeline. If the body fails to load, refresh the list and reopen the item. A load error does not mean the text is empty.
 - Create, rename, or delete labels from the sidebar. Labels and Starred provide views across folders. Bulk label changes apply to selected messages on the current page.
 - After a bulk label change, the count shows how many messages the server processed. Some may already have had the requested label state. If the count is incomplete or the result is unknown, choose **Refresh list** and check the labels before trying again. Refreshing does not resend the change. Closing and reopening the dialog keeps the warning. A successful manual refresh or clearing the entire selection lets you start again.
@@ -117,15 +119,17 @@ Start a new message, reply, forward, or open a draft to continue editing. Receiv
 
 For new mail, FlareMail prefers a ready sender matching the selected exact address, otherwise the ready global default. Replies and drafts retain their saved identity. Check the sender and its signature before sending.
 
-You can keep typing while a draft saves. The editor stays open if you make another change, and autosave continues on the saved draft. After saving a copy, further edits go to that copy.
+Check the save status at the bottom of the editor. If it asks you to save manually, choose **Save draft** after editing. In autosave mode you can continue typing during a save. The editor stays open and saves later changes to the same draft. After saving a copy, further edits go to that copy.
+
+Choose the paperclip or click the drop area to pick a file. You can also focus the drop area and press Enter or Space, drop files there, or paste an image. Cancelling the file picker adds nothing. When the editor says it saves the draft before adding a file, check the draft and attachment status before trying an uncertain upload again.
 
 If another tab changes a draft, load the saved version, save your text as a separate copy, or explicitly confirm an overwrite. A copy does not carry attachments. Recheck the files before sending. Restore a trashed draft and reopen it before editing. If a save or upload might have completed, keep the editor open and check Drafts in another tab before trying again.
 
-The editor supports To/Cc/Bcc recipients, attachment uploads, and autosaved drafts. Recent-contact suggestions come from mail already loaded in the current session. On desktop, you can move, resize, minimize or maximize the editor. If the window narrows while the editor is minimized, choose **Restore compose window** on the bottom bar to continue editing full screen. The HTML source option starts collapsed.
+Recent-contact suggestions come from mail already loaded in the current session. On desktop, you can move, resize, minimize or maximize the editor. If the window narrows while the editor is minimized, choose **Restore compose window** on the bottom bar to continue editing full screen. The HTML source option starts collapsed.
 
 Choose **Add Cc** or **Add Bcc** to type directly in that field. On narrow screens, **Cc/Bcc** opens both fields and focuses Cc. Press Tab to move to Bcc.
 
-Choose **HTML compose options** in the toolbar to focus the optional HTML source. Collapsing the section keeps your HTML. Use Shift+Tab from the source field to reach the section heading, then Space to collapse it.
+Choose **HTML compose options** in the toolbar to focus the optional HTML source. Collapsing the section keeps your HTML. Use Shift+Tab from the source field to reach the section heading, then Space to collapse it and return focus to the toolbar button.
 
 In Sent, **Submission attempt** records an attempt, including a timeout or rejection. **Submitted to delivery service** confirms acceptance. **Sent** does not guarantee delivery. **Delivered** means the service reported delivery and does not prove anyone read the message. Open and click events do not change delivery status.
 
@@ -155,6 +159,8 @@ issue** to bring back an acknowledged issue that still applies. In Sent, choose
 ## Settings and notifications
 
 Open Settings from the desktop sidebar or mobile navigation. The top-right account menu shows your account information, **About**, and **Sign out**. About opens a centered dialog with the project version, GitHub repository link, and `© KnowSky404` attribution. The version comes from the highest stable release tag reachable from the build commit, with the version in `package.json` as a fallback. Close it with its Close button, Escape, or the backdrop. Focus returns to the account button and unsaved settings remain intact.
+
+When the tabs do not fit, use the chevrons to scroll the strip without changing sections. With a tab focused, use Left or Right to move between tabs, Home or End to reach the first or last tab, and Enter or Space to open it.
 
 Settings includes Profile, Notifications, Telegram, Blocked senders, AI, Integrations, and Diagnostics. In a tab with multiple topics, the first section opens by default. Select other section headings to expand them. Use the top-right Save button for tab settings, and use the buttons inside dialogs for individual changes. Profile and Notifications each keep their unsaved inputs when you switch tabs. Telegram uses its own actions. Diagnostics includes shortcuts to Domains and Email addresses. Choose a theme from global Display preferences on desktop or the navigation drawer on mobile. Old Appearance settings links open Profile.
 
