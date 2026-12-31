@@ -211,7 +211,7 @@
       <IconButton ariaLabel={t('common.close')} title={t('common.close')} size="sm" disabled={closeDisabled} onclick={onClose}><X class="size-5" aria-hidden="true" /></IconButton>
     </div>
     <button
-      class={buttonClass('ghost', 'sm', 'resize-handle !min-w-8 !p-0')}
+      class={buttonClass('ghost', 'sm', 'resize-handle min-w-8 !p-0')}
       type="button"
       aria-label={t('compose.resizeWindow')}
       title={t('compose.resizeWindowHint')}
@@ -223,7 +223,7 @@
       disabled={minimized || maximized}
     ><MoveDiagonal2 class="size-4" aria-hidden="true" /></button>
     <button
-      class={buttonClass('ghost', 'sm', 'move-handle !min-w-8 !p-0')}
+      class={buttonClass('ghost', 'sm', 'move-handle min-w-8 !p-0')}
       type="button"
       aria-label={t('compose.moveWindow')}
       title={t('compose.moveWindowHint')}
@@ -264,42 +264,60 @@
     flex-direction: column;
     overflow: hidden;
     border: 1px solid var(--fm-border);
-    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    border-radius: var(--radius-lg);
     background: var(--fm-surface);
-    box-shadow: var(--fm-shadow-overlay);
+    box-shadow: 0 2px 6px var(--fm-shadow-color), var(--fm-shadow-overlay);
   }
   .compose-window-header {
     display: flex;
     flex: none;
     align-items: center;
-    gap: var(--space-2);
-    min-height: 40px;
-    padding: var(--space-2) var(--space-3);
+    gap: var(--space-1);
+    min-height: 44px;
+    padding: var(--space-1) var(--space-2);
     border-bottom: 1px solid var(--fm-border);
-    background: var(--fm-compose-header);
+    background: color-mix(in srgb, var(--fm-compose-header), var(--fm-surface-subtle) 65%);
     cursor: default;
   }
-  .compose-window-header button { cursor: pointer; }
+  .compose-window-header button:disabled { cursor: default; }
   .mobile-close, .mobile-status { display: none; }
   .compose-window-header .resize-handle { cursor: nwse-resize; touch-action: none; }
   .compose-window-header .move-handle { cursor: move; touch-action: none; }
+  .header-heading { padding-inline: var(--space-1); }
+  .header-heading h2 { font-size: 0.9375rem; }
   .header-heading > p:not(.mobile-status) { display: none; }
-  .compose-window-body { min-height: 0; flex: 1; overflow: auto; padding: var(--space-4); }
-  .compose-window-footer { flex: none; padding: var(--space-3) var(--space-4); }
-  .compose-window.minimized { overflow: visible; border-radius: var(--radius-xl); }
+  .compose-window-body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: var(--space-2);
+    padding: var(--space-1) var(--space-4) var(--space-3);
+  }
+  .compose-window-footer {
+    container-type: inline-size;
+    flex: none;
+    border-top: 1px solid var(--fm-border);
+    padding: var(--space-3);
+    background: var(--fm-surface);
+  }
+  .compose-window.minimized { overflow: visible; }
   .minimized .compose-window-header { border-bottom: 0; border-radius: inherit; }
   @media (width < 641px) {
     /* A minimized editor stays a non-modal strip until explicitly restored. */
     .compose-window:not(.minimized) { inset: 0 !important; width: 100vw !important; height: 100dvh !important; border: 0; border-radius: 0; }
     .compose-window-header .resize-handle, .compose-window-header .move-handle { display: none; }
-    .compose-window:not(.minimized) .compose-window-header { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-height: 64px; padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-3) var(--space-2); touch-action: auto; }
+    .compose-window:not(.minimized) .compose-window-header { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; min-height: 52px; padding: calc(var(--space-1) + env(safe-area-inset-top)) var(--space-2) var(--space-1); touch-action: auto; }
     .compose-window:not(.minimized) .mobile-close, .mobile-status { display: block; }
     .header-heading { text-align: center; }
     .header-heading h2 { font-size: 1rem; }
-    .header-heading > p:not(.mobile-status) { display: none; }
     .compose-window:not(.minimized) .desktop-controls { display: none; }
     .compose-window-body { padding: 0; }
-    .compose-window-footer { padding: var(--space-2) var(--space-3); }
+    .compose-window-footer { padding: var(--space-1) var(--space-3) var(--space-3); }
+  }
+  @media (forced-colors: active) {
+    .compose-window { border-color: CanvasText; }
   }
   /* Floating windows can retain both bars around a scrollable editor.
      Below 19rem there is too little room between the bars and window insets. */

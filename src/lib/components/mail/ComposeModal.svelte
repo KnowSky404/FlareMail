@@ -177,7 +177,7 @@
   let showBcc = $state(false);
   let showHtml = $state(false);
   let htmlOptions = $state<HTMLDetailsElement>();
-  let desktopHtmlTool = $state<HTMLDivElement>();
+  let footerControls = $state<HTMLDivElement>();
   let recipientDraft = $state({ to: '', cc: '', bcc: '' });
   let toInput = $state<HTMLInputElement>();
   let ccInput = $state<HTMLInputElement>();
@@ -771,9 +771,10 @@
   }
 
   function handleHtmlSummaryClick(event: MouseEvent) {
-    // The collapsed summary disappears on desktop, but remains available on mobile.
-    if (htmlOptions?.open && event.currentTarget === document.activeElement && desktopHtmlTool?.getClientRects().length) {
-      desktopHtmlTool.querySelector('button')?.focus();
+    // The collapsed section leaves the layout. Move keyboard focus back
+    // to the visible toolbar control, including after a viewport change.
+    if (htmlOptions?.open && event.currentTarget === document.activeElement) {
+      footerControls?.querySelector<HTMLButtonElement>('[aria-controls="compose-html-options"]')?.focus();
     }
   }
 
@@ -833,14 +834,14 @@
   {closeDisabled}
   onClose={requestClose}
 >
-  <form inert={locked} class="compose-form flex min-h-[34rem] flex-col gap-3 max-[641px]:min-h-0" onsubmit={(event) => event.preventDefault()} onpaste={pastedFiles}>
+  <form inert={locked} class="compose-form flex flex-col" onsubmit={(event) => event.preventDefault()} onpaste={pastedFiles}>
 
-    <div class="compose-fields grid gap-3">
+    <div class="compose-fields grid">
       <div class="compose-from grid gap-2">
         <label class="text-sm font-medium text-[var(--fm-text)]" for="compose-from">{t('compose.senderAddress')}</label>
         <select
           id="compose-from"
-          class="min-h-11 w-full rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-3 text-sm text-[var(--fm-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fm-focus)]"
+          class="w-full truncate rounded-[var(--radius-md)] text-[var(--fm-text)]"
           value={input.senderAddressId ?? ''}
           disabled={verifiedSingleReply}
           aria-describedby="compose-from-status"
@@ -870,7 +871,7 @@
       <div class="compose-row compose-to grid gap-2">
         <label class="text-sm font-medium text-[var(--fm-text)]" for="compose-to">{t('mail.to')}</label>
         <div class="relative">
-          <div class="recipient-field flex min-h-11 flex-wrap items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-2 py-1.5 focus-within:border-[var(--fm-focus)]">
+          <div class="recipient-field flex min-w-0 flex-wrap items-center gap-1.5">
             {#each parseAddressList(input.to ?? input.toEmail ?? '') as address (address.email)}
               <RecipientChip {address} field="to" onRemove={() => removeRecipient('to', address.email)} />
             {/each}
@@ -918,7 +919,7 @@
       {#if showCc}
         <div class="compose-row compose-cc grid gap-2">
           <label class="text-sm font-medium text-[var(--fm-text)]" for="compose-cc">{t('mail.cc')}</label>
-          <div class="recipient-field flex min-h-11 flex-wrap items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-2 py-1.5 focus-within:border-[var(--fm-focus)]">
+          <div class="recipient-field flex min-w-0 flex-wrap items-center gap-1.5">
             {#each parseAddressList(input.cc ?? '') as address (address.email)}
               <RecipientChip {address} field="cc" onRemove={() => removeRecipient('cc', address.email)} />
             {/each}
@@ -931,7 +932,7 @@
       {#if showBcc}
         <div class="compose-row compose-bcc grid gap-2">
           <label class="text-sm font-medium text-[var(--fm-text)]" for="compose-bcc">{t('mail.bcc')}</label>
-          <div class="recipient-field flex min-h-11 flex-wrap items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface)] px-2 py-1.5 focus-within:border-[var(--fm-focus)]">
+          <div class="recipient-field flex min-w-0 flex-wrap items-center gap-1.5">
             {#each parseAddressList(input.bcc ?? '') as address (address.email)}
               <RecipientChip {address} field="bcc" onRemove={() => removeRecipient('bcc', address.email)} />
             {/each}
@@ -961,14 +962,13 @@
       placeholder={t('compose.bodyPlaceholder')}
       value={input.body}
       error={fieldError('body')}
-      class="min-h-[18rem] flex-1 max-[641px]:min-h-[12rem]"
       oninput={(event) => updateInput('body', event.currentTarget.value)}
     /></div>
 
     <details bind:this={htmlOptions} id="compose-html-options" class="compose-advanced" bind:open={showHtml}>
       <summary onclick={handleHtmlSummaryClick} class="fm-touch-target flex cursor-pointer list-none items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--fm-text-secondary)]">
         <span>{t('compose.htmlLabel')}</span>
-        <span class="text-[11px] text-[var(--fm-text-muted)]">{t('compose.htmlHint')}</span>
+        <ChevronDown class="size-4 rotate-180" aria-hidden="true" />
       </summary>
       <div class="pt-2">
         <TextArea
@@ -985,25 +985,28 @@
       </div>
     </details>
 
-    <section class="compose-attachments grid gap-3" aria-labelledby="compose-attachments-title">
+    <section class="compose-attachments grid gap-2" aria-labelledby="compose-attachments-title">
       <div class="flex items-center justify-between gap-3">
         <h2 id="compose-attachments-title" class="text-sm font-medium text-[var(--fm-text)]">{t('mail.attachments')} <span class="font-normal text-[var(--fm-text-muted)]">({input.attachments?.length ?? 0}/10)</span></h2>
         <button class="fm-touch-target inline-flex min-h-9 items-center gap-1.5 rounded-[var(--radius-md)] px-2.5 text-xs font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" />{t('compose.chooseFile')}</button>
-        <input bind:this={fileInput} disabled={attachmentDisabled} class="sr-only" type="file" multiple aria-label={t('compose.chooseAttachment')} onchange={(event) => void addFiles([...event.currentTarget.files ?? []])} />
-        <input bind:this={retryFileInput} disabled={attachmentDisabled} class="sr-only" type="file" aria-label={t('compose.retryChooseAttachment')} onchange={(event) => retryPersistedAttachment(event.currentTarget.files?.[0])} />
+        <input bind:this={fileInput} disabled={attachmentDisabled} tabindex="-1" class="sr-only" type="file" multiple aria-label={t('compose.chooseAttachment')} onchange={(event) => void addFiles([...event.currentTarget.files ?? []])} />
+        <input bind:this={retryFileInput} disabled={attachmentDisabled} tabindex="-1" class="sr-only" type="file" aria-label={t('compose.retryChooseAttachment')} onchange={(event) => retryPersistedAttachment(event.currentTarget.files?.[0])} />
       </div>
       <div
         class="compose-dropzone fm-touch-target grid min-h-20 place-items-center rounded-[var(--radius-md)] border border-dashed px-4 py-3 text-center text-xs text-[var(--fm-text-muted)]"
+        class:border-[var(--fm-border-strong)]={!dragActive}
         class:border-[var(--fm-primary)]={dragActive}
         class:bg-[var(--fm-primary-soft)]={dragActive}
         role="button"
-        tabindex="0"
+        tabindex={attachmentDisabled ? -1 : 0}
+        aria-disabled={attachmentDisabled}
+        onclick={() => { if (!attachmentDisabled) fileInput?.click(); }}
         aria-label={`${t('compose.dropAttachment')}: ${t('compose.attachmentLimits')}`}
         ondragenter={(event) => { event.preventDefault(); dragActive = true; }}
         ondragover={(event) => event.preventDefault()}
         ondragleave={() => (dragActive = false)}
         ondrop={(event) => { event.preventDefault(); dragActive = false; void addFiles([...event.dataTransfer?.files ?? []]); }}
-        onkeydown={(event) => { if (shouldHandleRecipientKey(event) && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); fileInput?.click(); } }}
+        onkeydown={(event) => { if (!attachmentDisabled && shouldHandleRecipientKey(event) && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); fileInput?.click(); } }}
       >
         <span><Upload class="mx-auto mb-1 size-4" aria-hidden="true" />{t('compose.attachmentLimits')}</span>
       </div>
@@ -1011,7 +1014,7 @@
         <p class="rounded-[var(--radius-md)] border border-[var(--fm-danger)]/35 bg-[var(--fm-danger-soft)] px-3 py-2 text-xs text-[var(--fm-danger)]" role="alert">{attachmentMutationError}</p>
       {/if}
       {#if fileMode==='modern'}
-        <p class="text-xs text-[var(--fm-text-muted)]">{t('compose.typedFileSaveInfo')}</p>
+        <p class="text-balance text-xs text-[var(--fm-text-muted)]">{t('compose.typedFileSaveInfo')}</p>
       {/if}
       {#if mode === 'forward' && originalFiles.length}
         <section class="grid gap-2 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2" aria-label={t('compose.originalFiles')}>
@@ -1047,9 +1050,9 @@
       {#if mode === 'forward' && input.forwardAttachmentCandidates?.length}
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--fm-border)] bg-[var(--fm-surface-subtle)] px-3 py-2 text-xs">
           <span class="text-[var(--fm-text-secondary)]">{translateCount(i18n.locale, 'compose.forwardAttachmentMessage', input.forwardAttachmentCandidates.length)}</span>
-          <div class="flex gap-2">
-            <button class="min-h-8 rounded px-2 text-[var(--fm-text-secondary)] hover:bg-[var(--fm-surface-hover)]" type="button" disabled={authExpired || forwardAttachmentImporting} onclick={excludeForwardAttachments}>{t('compose.excludeAttachments')}</button>
-            <button class="min-h-8 rounded px-2 font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled || forwardAttachmentImporting} onclick={() => void includeForwardAttachments()}>{forwardAttachmentImporting ? t('compose.includingAttachments') : t('compose.includeAttachments')}</button>
+          <div class="flex flex-wrap gap-2">
+            <button class="fm-touch-target min-h-8 rounded px-2 text-[var(--fm-text-secondary)] hover:bg-[var(--fm-surface-hover)]" type="button" disabled={authExpired || forwardAttachmentImporting} onclick={excludeForwardAttachments}>{t('compose.excludeAttachments')}</button>
+            <button class="fm-touch-target min-h-8 rounded px-2 font-medium text-[var(--fm-primary)] hover:bg-[var(--fm-primary-soft)]" type="button" disabled={attachmentDisabled || forwardAttachmentImporting} onclick={() => void includeForwardAttachments()}>{forwardAttachmentImporting ? t('compose.includingAttachments') : t('compose.includeAttachments')}</button>
           </div>
         </div>
       {/if}
@@ -1109,10 +1112,10 @@
   </form>
 
   {#snippet footer()}
-    <div class="compose-footer-layout flex w-full flex-col gap-3 min-[641px]:flex-row min-[641px]:items-center min-[641px]:justify-between">
+    <div bind:this={footerControls} class="compose-footer-layout flex w-full flex-col gap-3 min-[641px]:flex-row min-[641px]:items-center min-[641px]:justify-between">
       <div class="compose-footer-meta flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {#if onCheckSave}<Button variant="outline" size="sm" disabled={authExpired||checkSavePending} loading={checkSavePending} onclick={()=>void onCheckSave?.()}>{t('compose.typedCheckDraft')}</Button>{/if}
-        <div class="compose-meta-tools hidden shrink-0 items-center max-[641px]:flex">
+        <div class="compose-meta-tools flex shrink-0 items-center">
           <div class="relative">
             <IconButton ariaLabel={t('compose.attachFile')} ariaDescribedBy={readyAttachmentCount ? 'compose-mobile-attachment-count' : undefined} title={t('compose.attachFile')} tooltipSide="top" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" /></IconButton>
             {#if readyAttachmentCount}
@@ -1122,21 +1125,14 @@
           </div>
           <IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked||verifiedSingleReply} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton>
         </div>
-        <div class="compose-save max-[641px]:hidden"><Button variant="ghost" size="sm" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
-        <span class={`min-w-0 truncate text-xs ${autosaveTone}`} role="status" aria-live="polite">{unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
-        <span class="compose-shortcut hidden text-[11px] text-[var(--fm-text-muted)] md:inline"><kbd class="rounded border border-[var(--fm-border)] px-1 py-0.5 font-mono">⌘/Ctrl + Enter</kbd> {t('compose.send')}</span>
+        <span class={`min-w-0 text-xs [overflow-wrap:anywhere] ${autosaveTone}`} role="status" aria-live="polite">{unsavedRecipient ? t('compose.statusUnsaved') : autosaveMessage}</span>
+        <span class="compose-shortcut text-xs text-[var(--fm-text-muted)]"><kbd class="rounded border border-[var(--fm-border)] px-1 py-0.5 font-mono">⌘/Ctrl + Enter</kbd> {t('compose.send')}</span>
       </div>
       <div class="compose-footer-actions flex shrink-0 items-center justify-end gap-2 pb-[env(safe-area-inset-bottom)] min-[641px]:pb-0">
-        <div class="relative shrink-0 max-[641px]:hidden">
-          <IconButton ariaLabel={t('compose.attachFile')} ariaDescribedBy={readyAttachmentCount ? 'compose-footer-attachment-count' : undefined} title={t('compose.attachFile')} tooltipSide="top" disabled={attachmentDisabled} onclick={() => fileInput?.click()}><Paperclip class="size-4" aria-hidden="true" /></IconButton>
-          {#if readyAttachmentCount}
-            <span class="compose-attachment-count pointer-events-none absolute -right-1 -top-1 grid size-5 place-items-center rounded-full bg-[var(--fm-primary)] text-[10px] font-semibold text-[var(--fm-text-inverse)]" aria-hidden="true">{readyAttachmentCount}</span>
-          {/if}
-          <span id="compose-footer-attachment-count" class="sr-only" role="status" aria-live="polite">{readyAttachmentCount ? t('compose.addedAttachmentCount', { count: readyAttachmentCount }) : ''}</span>
-        </div>
-        <div bind:this={desktopHtmlTool} class="max-[641px]:hidden"><IconButton ariaLabel={t('compose.htmlOptions')} title={t('compose.htmlOptions')} tooltipSide="top" ariaPressed={showHtml} ariaControls="compose-html-options" disabled={locked||verifiedSingleReply} onclick={toggleHtmlOptions}><Code2 class="size-4" aria-hidden="true" /></IconButton></div>
-        <Button variant="outline" disabled={(pending&&!lockedCloseAllowed) || closeDisabled} onclick={requestClose}>{t(lockedCloseAllowed?'common.close':'common.cancel')}</Button>
-        <div class="hidden max-[641px]:block"><Button variant="outline" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => { if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts); }}>{t('compose.saveDraft')}</Button></div>
+        <Button variant="ghost" disabled={(pending && !lockedCloseAllowed) || closeDisabled} onclick={requestClose}>{t(lockedCloseAllowed ? 'common.close' : 'common.cancel')}</Button>
+        <Button variant="outline" disabled={saveDisabled || Boolean(draftConflict)} onclick={() => {
+          if (!saveDisabled && !draftConflict) void onSaveDraft(inputWithRecipientDrafts);
+        }}>{t('compose.saveDraft')}</Button>
         <Button variant="primary" class="compose-send" loading={pending || sending} disabled={sendDisabled} onclick={sendCompose}>{t('compose.sendMail')}</Button>
       </div>
     </div>
@@ -1182,19 +1178,13 @@
     background: var(--fm-primary-soft);
   }
 
+  .compose-advanced:not([open]) { display: none; }
   .compose-advanced > summary {
     list-style: none;
   }
 
   .compose-advanced > summary::-webkit-details-marker {
     display: none;
-  }
-
-  .compose-advanced > summary span:last-child {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .recipient-suggestion {
@@ -1215,96 +1205,137 @@
   .recipient-suggestion small { color: var(--fm-text-secondary); }
   .recipient-suggestion:hover, .recipient-suggestion.active { background: var(--fm-surface-selected); }
 
+  .compose-form {
+    --label-width: 4.5rem;
+    min-height: 100%;
+    gap: 8px;
+  }
+  .compose-form > * { flex: none; min-width: 0; }
+  .compose-from, .compose-row, .compose-subject :global(.fm-text-field) {
+    display: grid;
+    grid-template-columns: var(--label-width) minmax(0, 1fr);
+    align-items: center;
+    gap: 0;
+    min-height: 40px;
+    border-bottom: 1px solid var(--fm-border);
+  }
+  .compose-from > label, .compose-row > label, .compose-subject :global(label) {
+    color: var(--fm-text-secondary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+  .compose-from > select, .recipient-field input, .compose-subject :global(input) {
+    min-width: 0;
+    min-height: 32px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    padding: 4px 8px;
+    background: transparent;
+    font-size: 0.875rem;
+  }
+  .compose-from > select:focus-visible, .recipient-field input:focus-visible,
+  .compose-subject :global(input:focus-visible), .compose-body :global(textarea:focus-visible) {
+    outline: 2px solid var(--fm-focus);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+  .compose-from > p, .compose-row > p, .compose-subject :global(.fm-text-field > span) {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+  .compose-from > p:not(:global(.sr-only)), .compose-row > p { padding-bottom: 6px; }
+  .recipient-field { padding: 3px 0; }
+  .compose-ccbcc { justify-content: flex-end; min-height: 28px; }
+  .compose-ccbcc button { min-height: 28px; }
+
+  /* Share the available height with the attachments. A longer message or
+     more form rows can scroll within the editor, keeping both bars in view. */
+  .compose-form > .compose-body { display: flex; flex: 1 0 auto; }
+  .compose-body > :global(div) { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+  .compose-body :global(textarea) {
+    flex: 1 0 auto;
+    height: 10rem;
+    min-height: 10rem;
+    border: 0;
+    padding: 8px;
+    font-size: 0.9375rem;
+    line-height: 1.6;
+  }
+  .compose-attachments { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .compose-dropzone {
+    min-height: 40px;
+    padding: 8px;
+  }
+  .compose-dropzone:not([aria-disabled="true"]):hover {
+    border-color: var(--fm-primary);
+    background: var(--fm-primary-soft);
+    color: var(--fm-primary);
+    cursor: pointer;
+  }
+  .compose-dropzone :global(svg) { display: inline-block; margin: 0 6px 0 0; vertical-align: middle; }
+  .compose-shortcut { display: none; }
+  @container (min-width: 48rem) {
+    .compose-shortcut { display: inline; margin-inline-start: auto; }
+  }
+
   @media (min-width: 641px) {
-    .compose-form { gap: 12px; min-height: 100%; }
-    .compose-fields { gap: 0; }
-    .compose-from, .compose-row { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; gap: 0; min-height: 40px; border-bottom: 1px solid var(--fm-border); }
-    .compose-from > label, .compose-row > label { color: var(--fm-text-secondary); font-size: 13px; font-weight: 400; }
-    .compose-from > select { min-width: 0; min-height: 36px; border: 0; padding: 0; background: transparent; font-size: 13px; }
-    .compose-from > p, .compose-row > p { grid-column: 1 / -1; }
-    .recipient-field { min-width: 0; min-height: 36px; border: 0; padding: 4px 0; }
-    .compose-ccbcc { justify-content: flex-end; min-height: 28px; }
-    .compose-subject :global(.fm-text-field) { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; min-height: 40px; border-bottom: 1px solid var(--fm-border); }
-    .compose-subject :global(input) { min-width: 0; border: 0; border-radius: 0; padding-inline: 4px; }
-    .compose-subject :global(label) { color: var(--fm-text-secondary); font-size: 13px; font-weight: 400; }
-    .compose-subject :global(.fm-text-field > span) { grid-column: 2; }
-    .compose-body { flex: 1; min-height: 160px; }
     .compose-body :global(label) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .compose-body :global(textarea) { min-height: 180px; border: 0; padding: 8px 0; resize: vertical; font-size: 14px; line-height: 1.6; }
-    .compose-body :global(textarea:focus-visible) { box-shadow: none; }
-    .compose-advanced:not([open]) { display: none; }
-    .compose-dropzone { min-height: 36px; padding: 8px; border: 0; background: var(--fm-surface-subtle); }
-    .compose-dropzone :global(svg) { display: none; }
-    .compose-attachments { gap: 6px; }
     .compose-footer-layout { flex-wrap: wrap; gap: 8px; }
-    .compose-footer-actions { order: -1; flex: 1; justify-content: flex-start; }
-    .compose-footer-actions :global(.compose-send) { order: -1; min-height: 40px; padding-inline: 24px; border-radius: var(--radius-pill); }
-    .compose-footer-meta { width: 100%; justify-content: flex-end; }
-    .compose-shortcut { display: none; }
+    .compose-footer-actions { margin-inline-start: auto; gap: 6px; }
+    .compose-footer-actions :global(.compose-send) { padding-inline: 20px; }
+    .compose-footer-meta { flex: 1 1 12rem; column-gap: 8px; }
+    .compose-footer-meta > span[role="status"] { flex: 1 1 7rem; }
   }
 
-  @media (max-width: 900px) {
-    .recipient-suggestion { min-height: 44px; }
-  }
-
-  @media (max-width: 420px) {
-    .compose-advanced > summary span:last-child { white-space: normal; overflow-wrap: anywhere; }
-    .compose-advanced > summary {
-      align-items: flex-start;
-      flex-direction: column;
-      gap: 0.125rem;
+  @media (max-width: 900px), (any-pointer: coarse) {
+    .compose-from > select, .recipient-field input, .compose-subject :global(input), .compose-body :global(textarea) {
+      min-height: 44px;
+      font-size: max(1rem, 16px);
     }
+    .compose-ccbcc button, .recipient-suggestion, .compose-dropzone, .compose-attachment-name,
+    .compose-footer-actions :global(.compose-send) { min-height: 44px; }
   }
 
   @media (width < 641px) {
-    .compose-form, .compose-fields { gap: 0; }
-    .compose-form > :global(section), .compose-advanced, .compose-form > :global(div[role="alert"]) { margin: var(--space-3); }
-    .compose-from, .compose-row {
-      display: grid;
-      grid-template-columns: 5.6rem minmax(0, 1fr);
-      align-items: center;
-      gap: 0;
-      min-height: 56px;
-      padding: 0 var(--space-3);
-      border-bottom: 1px solid var(--fm-border);
-    }
-    .compose-from > label, .compose-row > label { color: var(--fm-text-secondary); font-weight: 400; }
-    .compose-from > select { min-width: 0; border: 0; padding: 0 var(--space-1); background: transparent; font-size: 0.8125rem; }
-    .compose-from > p { grid-column: 1 / -1; padding-bottom: var(--space-2); }
-    .compose-from > p:global(.sr-only) { padding: 0; }
-    .compose-row > p { grid-column: 2; }
-    .recipient-field { min-width: 0; border: 0; padding: var(--space-1) 0; }
-    .recipient-field input:focus-visible { border-radius: var(--radius-sm); outline-offset: -2px; }
-    .recipient-field :global(.recipient-chip) { max-width: calc(100% - 48px); }
+    .compose-form { gap: 0; padding-inline: var(--space-3); }
+    .compose-form > :global(section), .compose-advanced, .compose-form > :global(div[role="alert"]) { margin-bottom: 12px; }
+    .compose-from, .compose-row, .compose-subject :global(.fm-text-field) { min-height: 50px; }
+    .compose-from > label, .compose-row > label, .compose-subject :global(label) { font-size: 0.875rem; }
+    .recipient-field :global(.recipient-chip) { max-width: calc(100% - 50px); }
     .compose-form :global(.recipient-chip) { min-height: 44px; border: 1px solid var(--fm-border); border-radius: var(--radius-md); background: var(--fm-surface-subtle); color: var(--fm-text); }
     .compose-form :global(.recipient-chip button) { color: var(--fm-text-secondary); }
-    .compose-ccbcc { min-height: 52px; padding: 0 var(--space-3); border-bottom: 1px solid var(--fm-border); }
-    .compose-subject { padding: 0 var(--space-3); border-bottom: 1px solid var(--fm-border); }
-    .compose-subject :global(.fm-text-field) { display: grid; grid-template-columns: 5.6rem minmax(0, 1fr); align-items: center; gap: 0; min-height: 56px; }
-    .compose-subject :global(label) { color: var(--fm-text-secondary); font-size: 0.875rem; font-weight: 400; }
-    .compose-subject :global(input) { min-width: 0; border: 0; padding: 0 var(--space-1); background: transparent; }
-    .compose-subject :global(.fm-text-field > span) { grid-column: 2; }
-    .compose-body { flex: 1; min-height: max(18rem, calc(100dvh - 26rem)); padding: var(--space-3); }
-    .compose-body :global(textarea) { min-height: max(15rem, calc(100dvh - 30rem)); border: 0; padding: var(--space-2); resize: none; }
+    .compose-ccbcc { min-height: 44px; border-bottom: 1px solid var(--fm-border); }
+    .compose-ccbcc button { color: var(--fm-primary); }
+    .compose-body { padding-block: var(--space-2); }
+    .compose-body :global(textarea) { height: 6rem; resize: none; }
     .compose-body :global(textarea:not([aria-invalid="true"]):focus-visible) { box-shadow: inset 2px 0 var(--fm-focus); }
-    .compose-body :global(label) { color: var(--fm-text-secondary); font-size: 0.875rem; font-weight: 400; }
+    .compose-body :global(label) { color: var(--fm-text-secondary); font-size: 0.875rem; font-weight: 500; }
     .compose-attachment-item { display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); }
     .compose-attachment-name { grid-column: 2; width: 100%; }
     .compose-attachment-size { grid-column: 3; white-space: nowrap; }
     .compose-attachment-state { grid-column: 2 / -1; }
     .compose-attachment-actions { grid-column: 4; justify-self: end; margin-left: 0; }
-    .compose-footer-layout { gap: var(--space-2); padding-bottom: var(--space-2); }
-    .compose-footer-meta { justify-content: space-between; flex-wrap: nowrap; }
-    .compose-footer-meta > span[role="status"] { flex: 1; text-align: right; }
+    .compose-footer-layout { gap: var(--space-1); }
+    .compose-footer-meta { justify-content: space-between; }
+    .compose-footer-meta > span[role="status"] { flex: 1 1 10rem; text-align: right; }
     .compose-footer-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
-    .compose-footer-actions > :global(button), .compose-footer-actions > div, .compose-footer-actions > div :global(button) { width: 100%; min-width: 0; min-height: 44px; padding-right: var(--space-1); padding-left: var(--space-1); }
+    .compose-footer-actions > :global(button) { width: 100%; min-width: 0; min-height: 44px; padding-right: var(--space-1); padding-left: var(--space-1); }
   }
 
-  @media (any-pointer: coarse) {
-    .compose-from > select, .recipient-field input { min-height: 44px; font-size: max(1rem, 16px); }
+  @media (forced-colors: active) {
+    .recipient-suggestion.active { outline: 2px solid Highlight; outline-offset: -2px; }
   }
 
   @media (max-width: 359px) {
+    .compose-form { --label-width: 3.625rem; padding-inline: var(--space-2); }
+    .compose-form:lang(en) { --label-width: 4.25rem; }
+    .compose-from > select, .recipient-field input, .compose-subject :global(input) { padding-inline: 4px; }
+    .recipient-field input::placeholder { font-size: 0.8125rem; }
+    .recipient-field input:lang(en)::placeholder { font-size: 0.75rem; }
+    .compose-body :global(textarea) { height: 5rem; }
+    .compose-form > .compose-attachments { margin-bottom: 8px; }
+    .compose-footer-actions { grid-template-columns: 1fr 1fr 1.3fr; gap: 6px; }
+    .compose-footer-actions :global(button) { font-size: 0.8125rem; }
     .compose-attachment-item { grid-template-columns: 1rem minmax(0, 1fr) auto; }
     .compose-attachment-actions { grid-column: 2 / -1; }
   }
