@@ -62,7 +62,7 @@
 </script>
 
 {#snippet refresh()}
-  <IconButton ariaLabel={t('mail.refresh')} size="sm" {loading} onclick={() => onRefresh?.()}>
+  <IconButton ariaLabel={t('mail.refresh')} size="sm" {loading} disabled={mailSearch?.invalid} onclick={() => onRefresh?.()}>
     <RefreshCw size={17} aria-hidden="true" />
   </IconButton>
 {/snippet}

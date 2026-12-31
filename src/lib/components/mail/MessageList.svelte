@@ -68,7 +68,7 @@
     viewKey?: string;
     loadingMore?: boolean;
     pagingDisabled?: boolean;
-    error?: 'load' | 'page' | null;
+    error?: 'load' | 'page' | 'search' | null;
     pageNumber?: number;
     totalPages?: number;
     onPreviousPage?: () => void | Promise<unknown>;
@@ -163,6 +163,7 @@
     : activeSection === 'trash' ? t('mail.trashHint')
     : t('mail.newMailHint'));
   const showSkeleton = $derived(loading || (refreshing && !visibleItems.length));
+  const searchPending = $derived(showSkeleton && pagingDisabled && Boolean(query.trim()));
   let dismissedErrorScope = $state<string | null>(null);
   $effect(() => {
     if (!error || refreshing || loading) dismissedErrorScope = null;
@@ -186,7 +187,7 @@
 
 <section id={category ? "inbox-category-panel" : undefined} role={category && !compactCategories ? "tabpanel" : undefined} aria-labelledby={category && !compactCategories ? `inbox-tab-${category}` : undefined} bind:this={listElement} tabindex="-1" class:wide={fullWidth} onfocusin={revealFocusedRow} class="fm-list-scroll min-h-0 flex-1 overflow-y-auto bg-[var(--fm-surface)]" class:fm-list-loading={loadingMore} aria-label={t('mail.listLabel', { section: sectionLabels[activeSection] })}>
   {#if showSkeleton}
-    <div class="h-full overflow-clip" role="status" aria-label={t('mail.loadingList')}>
+    <div class="h-full overflow-clip" class:search-pending={searchPending} role="status" aria-label={t('mail.loadingList')}>
       <span class="sr-only">{t('mail.loadingList')}</span>
       {#each Array(fullWidth ? 15 : 8) as _, index (index)}
         <div class="skeleton-row" aria-hidden="true">
@@ -200,6 +201,9 @@
         </div>
       {/each}
     </div>
+  {:else if error === 'search'}
+    <EmptyMailbox title={t('mail.invalidSearch')} description={t('mail.invalidSearchHelp')}
+      onClear={() => runListAction(onClearFilters)} />
   {:else if error && visibleItems.length === 0}
     <EmptyMailbox failed title={t('mail.listError')} description={t('mail.listErrorHint')}
       onRefresh={() => runListAction(onRefresh)} />
@@ -239,7 +243,10 @@
       {/each}
     </div>
   {/if}
-  {#if !showSkeleton && (visibleItems.length || (!pagingDisabled && (pageNumber > 1 || hasMore)))}
+  {#if searchPending}
+    <!-- Keep orientation during a pending search without showing the previous scope's page numbers. -->
+    <Pagination page={null} pending />
+  {:else if !showSkeleton && (visibleItems.length || (!pagingDisabled && (pageNumber > 1 || hasMore)))}
     {#if error === 'page' && visibleItems.length && !refreshing}
       <p class="px-4 pt-3 text-center text-sm text-[var(--fm-danger)]" role="alert">{t('mail.pageError')}</p>
     {/if}
@@ -276,6 +283,7 @@
     .fm-list-scroll:not(.wide) { --row-height: 84px; }
   }
   .fm-list-scroll:focus-visible { outline-offset: -3px; }
+  .search-pending { height: calc(100% - 68px); min-height: var(--row-height); }
   /* Put the notice after pagination so the last controls scroll clear.
      Scroll padding on the list itself would also move the retry button. */
   .list-notice {

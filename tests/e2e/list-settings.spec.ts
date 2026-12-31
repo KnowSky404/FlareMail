@@ -2845,6 +2845,61 @@ test('keeps search preedit local and submits only the committed text after compo
   await assertNoConsoleErrors(consoleErrors);
 });
 
+test('holds an incomplete search without showing stale mail or marking a message read', async ({ page, consoleErrors }) => {
+  await login(page);
+  const requests: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.includes('/workspace/messages/') || url.pathname.endsWith('/mailbox/mutate') ||
+        (url.pathname.endsWith('/mailbox') && url.searchParams.has('q'))) requests.push(url.pathname);
+  });
+  const search = page.getByRole('searchbox', { name: '搜索邮件' });
+  const help = page.getByRole('heading', { name: '请检查搜索条件' });
+  const rows = page.locator('.fm-list-scroll').getByRole('listitem');
+  await expect(rows.first()).toBeVisible();
+  for (const term of ['subject:', 'is:trash from:"incomplete', 'date:2026-02-30']) {
+    await search.fill(term);
+    await expect(search).toHaveAttribute('aria-invalid', 'true');
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue(term);
+    await expect(help).toBeVisible();
+    await expect(rows).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '刷新邮件列表', exact: true })).toBeDisabled();
+    await search.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(search).toBeFocused();
+    await expect(rows.first()).toBeVisible();
+  }
+  expect(requests).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
+test('recovers a reloaded invalid search without dropping its address or following the old message link', async ({ page, consoleErrors }) => {
+  await login(page);
+  const identity = 'address:00000000-0000-4000-8000-000000000022';
+  const url = '/?' + new URLSearchParams({ folder: 'inbox', q: 'subject:', identity, message: 'email:e2e-html-inbox-message' });
+  const details: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.includes('/workspace/messages/') || path.endsWith('/mailbox/mutate')) details.push(path);
+  });
+  const response = await page.goto(url, { waitUntil: 'domcontentloaded' });
+  expect(response?.ok()).toBe(true);
+  await expect(page.getByRole('heading', { name: '请检查搜索条件' })).toBeVisible();
+  const input = page.getByRole('searchbox', { name: '搜索邮件' });
+  await expect(input).toHaveValue('subject:');
+  await expect(page.getByRole('listitem')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+  await input.fill('subject:unmatched-fixture');
+  await input.press('Enter');
+  await expect(page.getByRole('heading', { name: '没有匹配的邮件' })).toBeVisible();
+  await expect(input).toHaveValue('subject:unmatched-fixture');
+  await expect(page.locator('#mail-identity-filter')).toHaveValue(identity);
+  await expect(page).not.toHaveURL(/message=/u);
+  expect(details).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test('clears only the search text within an identity and rejects late search results', async ({ page }) => {
   await login(page);
   const search = page.getByRole('searchbox', { name: '搜索邮件' });

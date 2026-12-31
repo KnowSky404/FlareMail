@@ -117,7 +117,7 @@
 
   <div class="topbar-search relative flex w-full min-w-0 items-center justify-center">
     {#if showDesktopSearch && mailSearch}
-      {#key mailSearch.scope}<MailSearchBar id="mail-search-desktop" {mailSearch} disabled={pending} />{/key}
+      {#key mailSearch.scope}<MailSearchBar id="mail-search-desktop" {mailSearch} />{/key}
     {/if}
   </div>
 

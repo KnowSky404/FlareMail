@@ -1,4 +1,4 @@
-import { isInboxCategoryFilter, normalizeInboxCategory } from '$lib/domain/mail';
+import { isInboxCategoryFilter, normalizeInboxCategory, parseMailSearchQuery, SearchQueryParseError } from '$lib/domain/mail';
 import { readSettingsTab, type SettingsTab } from './settings-tabs';
 import type { MailboxIdentityFilter, MailboxSection, InboxCategoryFilter } from '$lib/domain/mail';
 import type { MailFilter, WorkspaceSection } from './mailbox-controller';
@@ -33,6 +33,18 @@ export type WorkspaceUrlUpdates = {
 };
 
 const WORKSPACE_SEARCH_MAX_LENGTH = 200;
+
+// The shallow URL follows typing and can contain an unfinished operator.
+// Without a valid scope, neither a linked message nor an automatic read is safe.
+export function workspaceSearchScope(query: string): 'mail' | 'trash' | 'invalid' {
+  if (!query) return 'mail';
+  try {
+    return parseMailSearchQuery(query).filters.is.includes('trash') ? 'trash' : 'mail';
+  } catch (error) {
+    if (error instanceof SearchQueryParseError) return 'invalid';
+    throw error;
+  }
+}
 
 export function limitWorkspaceSearchQuery(query: string) {
   return query.trimStart().slice(0, WORKSPACE_SEARCH_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/u, '');

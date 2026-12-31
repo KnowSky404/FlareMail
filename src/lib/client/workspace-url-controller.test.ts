@@ -1,7 +1,17 @@
 import { describe, expect, test } from 'bun:test';
-import { readWorkspaceUrl, updateWorkspaceUrl } from './workspace-url-controller';
+import { readWorkspaceUrl, updateWorkspaceUrl, workspaceSearchScope } from './workspace-url-controller';
 
 describe('workspace URL controller', () => {
+  test('an incomplete search cannot authorize a reader or fall back to a mailbox', () => {
+    for (const query of ['subject:', 'is:', 'is:trash subject:', 'from:"incomplete', 'date:2026-02-30', 'unknown:value']) {
+      expect(workspaceSearchScope(query)).toBe('invalid');
+    }
+    expect(workspaceSearchScope('')).toBe('mail');
+    expect(workspaceSearchScope('subject:中文ＡＢ')).toBe('mail');
+    expect(workspaceSearchScope('subject:"is:trash"')).toBe('mail');
+    expect(workspaceSearchScope('subject:中文 is:trash')).toBe('trash');
+  });
+
   test('normalizes invalid state without dropping unrelated parameters', () => {
     const url = new URL('https://flaremail.example/?folder=unknown&q=123456789&filter=bad&keep=yes');
     expect(readWorkspaceUrl(url)).toEqual({ section: 'inbox', managementView: 'settings', managementDomainId: null, settingsTab: 'profile', query: '123456789', filter: 'all', category: 'all', identityFilter: null, messageId: null, labelId: null });
