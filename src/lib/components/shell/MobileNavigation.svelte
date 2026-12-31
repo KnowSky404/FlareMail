@@ -103,6 +103,8 @@
   });
 
   const navTitle = $derived(rail ? t('shell.mailNavigation') : t('shell.mobileNavigation'));
+  // Resource tables already have a page heading, count and primary action.
+  const resourceView = $derived(activeSection === 'profile' && managementView !== 'settings');
 
   function countId(section: AttentionSection) {
     return counts[section] ? `mobile-${section}-count` : undefined;
@@ -131,16 +133,16 @@
   {/if}
 {/snippet}
 
-<header class="mobile-bar">
+<header class="mobile-bar" class:resourceView>
   <button id="fm-mobile-toggle" class="icon" type="button" aria-haspopup="dialog" aria-controls={open ? 'mobile-navigation-drawer' : undefined} aria-label={t('shell.openNavigation')} aria-expanded={open} onclick={() => { accountOpen = false; onCloseNotifications(); open = true; }}>
     <Menu size={21} aria-hidden="true" />
   </button>
-  <BrandMark compact />
+  <BrandMark compact={!resourceView} />
   {#if heading}
     {@render heading()}
-  {:else if activeSection === 'profile'}
+  {:else if activeSection === 'profile' && !resourceView}
     <strong class="min-w-0 flex-1 truncate text-base font-semibold">
-      {managementView === 'domains' ? t('shell.domains') : managementView === 'addresses' ? t('shell.addresses') : t('common.settings')}
+      {t('common.settings')}
     </strong>
   {/if}
   <button class="compose" type="button" aria-label={t('shell.compose')} title={t('shell.compose')} disabled={pending} onclick={onCompose}>
@@ -235,6 +237,11 @@
     min-height: 44px;
   }
 
+  .resourceView :global(.brand) {
+    --brand-mark-size: 28px;
+    flex: 1;
+  }
+
   .icon,
   .compose {
     display: inline-flex;
@@ -297,7 +304,8 @@
   .compose:active:not(:disabled) { background: var(--fm-primary-pressed); }
   .compose:disabled { opacity: .6; }
   @media (max-width: 359px) {
-    .mobile-bar :global(.brand) { display: none; }
+    .mobile-bar:not(.resourceView) :global(.brand),
+    .resourceView :global(.mark) { display: none; }
   }
   @media (max-width: 640px) {
     .mobile-bar { gap: var(--space-1); }
