@@ -2197,14 +2197,15 @@
   }
 
   async function refreshWorkspace(announce = true, preservePage = false, verifyLabels = false) {
-    if (searchScope === 'invalid') return;
     const review = announce || verifyLabels ? bulkLabelReview : null;
     dismissRefreshNotice();
     const revision = refreshRevision;
     mailboxController.invalidate();
     metricsCache.clear();
     metricsRequest.cancel();
-    if (!authenticated || authExpired) return;
+    // A write may have settled during an incomplete search. Expire cached
+    // pages and counts even when the current query cannot be requested.
+    if (!authenticated || authExpired || searchScope === 'invalid') return;
     if (announce) {
       notifications.invalidate();
       void notifications.checkHealth(true);

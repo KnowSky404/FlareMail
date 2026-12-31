@@ -1081,6 +1081,42 @@ test('keeps a split reader on the original message when its archive conflicts', 
   }
 });
 
+test('revalidates a cached inbox after an archive completes during an incomplete search', async ({ page, consoleErrors }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Uses the desktop row archive action.');
+  await login(page);
+  const target = row(page, 'E2E Bulk 04');
+  const archive = await holdArchiveRequest(page);
+  const search = page.getByRole('searchbox', { name: '搜索邮件' });
+  const invalidRequests: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/workspace/mailbox' && url.searchParams.get('q') === 'subject:') invalidRequests.push(url.pathname);
+  });
+  try {
+    const requested = page.waitForRequest(archiveMutationPath);
+    await target.hover();
+    await target.getByRole('button', { name: '归档', exact: true }).press('Enter');
+    await requested;
+    await search.fill('subject:');
+    await expect(search).toHaveAttribute('aria-invalid', 'true');
+    archive.release();
+    await expect(page.getByRole('status').filter({ hasText: '已归档所选邮件' })).toBeVisible();
+    await expect(target).toHaveCount(0);
+    const fresh = page.waitForResponse(response => mailboxResponse(response, 'all', false) &&
+      !new URL(response.url()).searchParams.has('q'));
+    await search.press('Escape');
+    await (await fresh).finished();
+    await expect(search).toHaveValue('');
+    await expect(row(page, 'E2E Bulk 05')).toBeVisible();
+    await expect(target).toHaveCount(0);
+    expect(invalidRequests).toEqual([]);
+    await assertNoConsoleErrors(consoleErrors);
+  } finally {
+    await archive.finish();
+    await restoreArchivedFixture(page, 'e2e-bulk-04');
+  }
+});
+
 test('does not retain a split reader after clearing search after a late archive conflict', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'The simultaneous preview is desktop-only.');
   await login(page);
