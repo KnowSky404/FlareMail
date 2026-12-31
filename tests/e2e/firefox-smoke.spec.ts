@@ -79,6 +79,11 @@ test('keeps English inbox filters on one row across viewport widths', async ({ p
   }
 
   const starred = filters.getByRole('button', { name: 'Starred', exact: true });
+  await page.getByRole('button', { name: 'Refresh message list', exact: true }).hover();
+  const guidance = page.getByRole('tooltip', { name: 'Refresh message list', exact: true });
+  await expect(guidance).toBeInViewport({ ratio: 1 });
+  const guidanceBox = (await guidance.boundingBox())!;
+  expect(guidanceBox.y + guidanceBox.height).toBeLessThanOrEqual((await filters.boundingBox())!.y);
   await starred.click();
   await expect(starred).toHaveAttribute('aria-pressed', 'true');
   await expect(page).toHaveURL(/filter=starred/u);
