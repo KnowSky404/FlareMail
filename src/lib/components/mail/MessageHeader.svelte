@@ -211,10 +211,9 @@
     <div class="message-header-row flex items-center gap-1 border-b border-[var(--fm-border)]">
       {#if showBack}
         <IconButton ariaLabel={t('mail.backToList')} title={t('mail.backToList')} size="sm" tooltipSide="right" containerClass="fm-detail-back" class="shrink-0" onclick={() => onBack?.()}>
-          <ArrowLeft class="size-4" aria-hidden="true" />
+          <ArrowLeft class="size-4 shrink-0" aria-hidden="true" />
+          <span class="back-folder" title={folderTitle}>{folderTitle}</span>
         </IconButton>
-      {/if}
-      {#if showBack}<span class="mobile-folder-label" title={folderTitle}>{folderTitle}</span>
       {:else if sectionTitle}<span class="standalone-label">{sectionTitle}</span>{/if}
       <div class="message-view-tools min-w-0">{@render bodyControls?.()}</div>
       <div class="header-spacer min-w-0 flex-1"></div>
@@ -314,7 +313,7 @@
 
     <div class="message-sender">
       <div class="sender-row flex items-center gap-2">
-        <Avatar name={senderName || senderEmail || '?'} size="lg" />
+        <Avatar name={senderName || senderEmail || '?'} size="lg" tone="sender" />
         <div class="sender-contact min-w-0 flex-1">
           <div class="message-sender-identity flex flex-wrap items-baseline gap-x-2">
             <span class="sender-name min-w-0 max-w-full text-[var(--fm-text)]">
@@ -376,19 +375,45 @@
 
 <style>
   .message-header-row {
-    min-height: 44px;
+    min-height: 48px;
     flex-wrap: wrap;
-    padding: 4px calc(var(--reader-gutter) - 8px);
+    padding: 4px clamp(8px, var(--reader-gutter) - 8px, 20px);
+    border-color: var(--fm-hairline);
   }
   .message-header-tools { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
   .message-view-tools:empty { display: none; }
   .standalone-label { color: var(--fm-text-secondary); font-weight: 550; }
-  .message-sender { padding: 4px var(--reader-gutter) 8px; }
+  .message-sender { padding: 6px var(--reader-gutter) 12px; }
+  .sender-row { gap: var(--space-3); }
+  .sender-address { unicode-bidi: isolate; }
+  @container reader (min-width: 680px) {
+    .message-header-tools { gap: 4px; }
+    .new-window { margin-right: 8px; position: relative; }
+    .new-window::after {
+      content: '';
+      position: absolute;
+      right: -6px;
+      height: 18px;
+      border-right: 1px solid var(--fm-border);
+    }
+    .message-header-tools :global(svg:not([role="menu"] svg)) { width: 17px; height: 17px; }
+  }
   .message-sender-identity { overflow-wrap: anywhere; }
   .sender-name { font-size: 0.9375rem; line-height: calc(4 / 3); font-weight: 600; }
   .sender-address { font-size: 0.8125rem; line-height: calc(18 / 13); }
   .sender-meta time { font-weight: 500; font-variant-numeric: tabular-nums; }
-  .mobile-folder-label { display: none; }
+  .message-header-row :global(.fm-detail-back button) {
+    aspect-ratio: auto;
+    padding-inline: var(--space-2) !important;
+  }
+  .back-folder {
+    display: block;
+    max-width: min(12rem, 24cqi);
+    overflow: hidden;
+    font-weight: 550;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   .subject-collapsed {
     display: -webkit-box;
@@ -398,10 +423,11 @@
     line-clamp: 2;
   }
 
-  .message-subject { padding: 12px var(--reader-gutter) 4px; }
+  .message-subject { padding: 16px var(--reader-gutter) 4px; }
   .message-subject h1 {
     font-size: 1.5rem;
     font-weight: 650;
+    letter-spacing: -0.015em;
     line-height: calc(4 / 3);
     overflow-wrap: anywhere;
   }
@@ -447,25 +473,17 @@
   @container reader (max-width: 639px) {
     .receipt-wide { display: none; }
     .receipt-compact { display: block; }
-    .message-header-row { padding: 0 8px; }
-    .message-sender { padding-bottom: 4px; }
+    .message-header-row { min-height: 44px; padding: 0 8px; }
+    .message-sender { padding-block: 8px; }
     .message-view-tools { order: 1; flex-basis: 100%; padding-inline: 8px; }
-    .message-subject { padding-block: 8px 0; }
+    .message-subject { padding-block: 12px 0; }
     .message-sender-identity { flex-direction: column; align-items: flex-start; }
     .new-window { display: none; }
   }
 
   @media (max-width: 639px) {
     .message-subject h1 { font-size: 1.25rem; line-height: 1.4; }
-    .mobile-folder-label {
-      display: block;
-      flex: 1 1 0;
-      min-width: 0;
-      overflow: hidden;
-      font-weight: 600;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+    .back-folder { max-width: min(10rem, 100cqi - 272px); }
     .header-spacer { display: none; }
     .message-header-tools { margin-inline-start: auto; }
   }
