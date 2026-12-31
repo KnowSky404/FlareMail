@@ -2837,6 +2837,58 @@ test('moves typed mail through category, atomic Trash and restore on the local W
   }
 });
 
+test('explicit reader intent survives deferred verification of an unopened mobile preview', async ({ page, consoleErrors }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem('flaremail-layout-v1', JSON.stringify({ readingLayout: 'split' }));
+  });
+  await login(page);
+  const message = (await readMessages(page)).find(item => item.id === 'e2e-bulk-06')!;
+  const path = '/api/workspace/messages/' + message.id;
+  const flags = path + '/flags';
+  await mutateLocal(page, flags, 'PATCH', { read: false });
+  const gate = Promise.withResolvers<void>();
+  const writes: boolean[] = [];
+  const matches = (url: URL) => url.pathname === path;
+  let checks = 0;
+  await page.route(matches, async route => {
+    checks++;
+    await gate.promise;
+    await route.continue().catch(() => {});
+  });
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === flags && request.method() === 'PATCH') writes.push(request.postDataJSON().read);
+  });
+  try {
+    await page.goto('/?folder=inbox&q=' + encodeURIComponent('subject:"E2E Bulk 06"'));
+    const target = row(page, message.subject).locator('.mail-list-item-button');
+    await expect(target).toBeVisible();
+    const refreshed = page.waitForResponse(response => mailboxResponse(response, 'all'));
+    await page.evaluate(() => {
+      const channel = new BroadcastChannel('flaremail-workspace-v1');
+      channel.postMessage({ type: 'mailbox-refresh' });
+      channel.close();
+    });
+    await (await refreshed).finished();
+    await expect(target).toBeVisible();
+    expect([checks, writes.length]).toEqual([0, 0]);
+    await target.click();
+    await expect.poll(() => checks).toBe(1);
+    expect(writes).toEqual([]);
+    const marked = page.waitForResponse(response => new URL(response.url()).pathname === flags && response.ok());
+    gate.resolve();
+    await (await marked).finished();
+    await expect(page.getByRole('heading', { level: 1, name: message.subject, exact: true })).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    expect(writes).toEqual([true]);
+    await assertNoConsoleErrors(consoleErrors);
+  } finally {
+    gate.resolve();
+    await page.unroute(matches);
+    await mutateLocal(page, flags, 'PATCH', { read: message.read });
+  }
+});
+
 test('explicit reader intent never auto-reads a default preview or system replacement', async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.includes('desktop'), 'Uses the desktop split preview.');
   await login(page);
