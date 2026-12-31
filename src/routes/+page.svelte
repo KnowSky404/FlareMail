@@ -2706,14 +2706,24 @@
     } finally { turningPageScope = null; }
   }
 
+  function restoreOpenComposer(mode: ComposeMode, draftId?: string | null) {
+    if (!composeOpen) return false;
+    // Release the reader's modal focus trap before the editor focuses its recipient.
+    readerOpen = false;
+    window.dispatchEvent(new Event('flaremail:restore-compose'));
+    const sameDraft = mode === 'draft' && draftId != null && draftId === composeDraftId;
+    if (mode !== 'new' && !sameDraft) {
+      toastController.dismissPassive();
+      notify(t('compose.existingDraftRestored'));
+    }
+    return true;
+  }
+
   function openCompose(mode: ComposeMode = 'new', initialInput: ComposeInput | null = null, authority?:WebVerifiedReply,exactDraft?:WebTypedDraft) {
     if(forwardPreview||forwardBusy||failedPanelOpen||failedRecoveryBusy)return;
     draftOpenRequest.cancel();
+    if (restoreOpenComposer(mode, initialInput?.draftId)) return;
     if (readerOpen) void closeReader();
-    if (composeOpen) {
-      window.dispatchEvent(new Event('flaremail:restore-compose'));
-      return;
-    }
     clearForwardFiles();
     toastController.dismissPassive();
     const senderAddressId = selectInitialComposeSenderAddressId(
@@ -4260,7 +4270,8 @@
   }
 
   async function handleEditDraft(message: MailMessage) {
-    if(failedPanelOpen||failedRecoveryBusy)return;
+    if (failedPanelOpen || failedRecoveryBusy || !authenticated || authExpired) return;
+    if (restoreOpenComposer('draft', message.id)) return;
     const request = draftOpenRequest.begin();
     const context = currentWorkspaceUrl.href, generation=workspaceAuthGeneration;
     try {
@@ -4392,7 +4403,7 @@
   async function handleReplyMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
     if(authExpired||replyBusy||replyChoice||replyRecovery||forwardBusy||forwardPreview)return;
-    if(composeOpen){window.dispatchEvent(new Event('flaremail:restore-compose'));return;}
+    if (restoreOpenComposer('reply')) return;
     const generation=workspaceAuthGeneration,origin=currentWorkspaceUrl.href;
     replyBusy=true;
     try{
@@ -4597,7 +4608,7 @@
   async function handleForwardMessage(message: MailMessage) {
     if (message.quarantinedAt) { notify(t('blocked.releaseToReply'), 'error'); return; }
     if(authExpired||forwardBusy||forwardPreview||replyBusy||replyChoice||replyRecovery||realReviewPending)return;
-    if(composeOpen){window.dispatchEvent(new Event('flaremail:restore-compose'));return;}
+    if (restoreOpenComposer('forward')) return;
     const gen=workspaceAuthGeneration,origin=currentWorkspaceUrl.href,task=++forwardTask;
     const current=()=>task===forwardTask&&authenticated&&!authExpired&&gen===workspaceAuthGeneration&&origin===currentWorkspaceUrl.href&&!composeOpen;
     forwardBusy=true;
