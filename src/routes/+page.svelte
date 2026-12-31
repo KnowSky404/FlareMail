@@ -1206,7 +1206,7 @@
         readerRevision++;
         readerCheckScope = null;
       }
-      if (verify && selectedMessage && readerCheckScope === null) void verifyReader(selectedMessage);
+      if (verify && selectedMessage && readerCheckScope === null) void verifyReader(selectedMessage, { opening: true });
     });
   });
 
@@ -2320,9 +2320,14 @@
     return reconcileReader(current);
   }
 
-  function verifyReader(current: MailMessage, freshPage?: Promise<MailboxPage | undefined>) {
+  function verifyReader(current: MailMessage, options: {
+    opening?: boolean;
+    freshPage?: Promise<MailboxPage | undefined>;
+  } = {}) {
     targetMessageRequest.cancel();
-    readActivation.suppress(current.id);
+    // A sync retires any previous opening. When the user later opens a
+    // deferred row, keep that new intent blocked until verification succeeds.
+    if (!options.opening) readActivation.suppress(current.id);
     unverifiedReaders.add(readerKey(current));
     deepLinkedRefreshError = null;
     if (current.source === 'inbound') inboundDetailCache.invalidate(current.id);
@@ -2338,7 +2343,7 @@
     }
     selectedMessageId = current.id;
     deepLinkedMessage = current;
-    return reconcileReader(current, freshPage);
+    return reconcileReader(current, options.freshPage);
   }
 
   async function reconcileReader(current: MailMessage, freshPage?: Promise<MailboxPage | undefined>) {
@@ -2466,8 +2471,10 @@
     if (active) {
       // A broad signal may reuse a newly accepted page. A missing row
       // (pagination, category, archive, labels) is never proof of deletion.
-      void verifyReader(active, event.id ? undefined : refresh.then(() =>
-        !mailboxError && !pagingDisabled && mailboxPublication !== previousPage ? displayedMailboxPage : undefined));
+      void verifyReader(active, {
+        freshPage: event.id ? undefined : refresh.then(() =>
+          !mailboxError && !pagingDisabled && mailboxPublication !== previousPage ? displayedMailboxPage : undefined)
+      });
     }
     void refresh.then(() => {
       if (event.delivery && viewingDiagnostics) void refreshOwnerMetrics(true);
