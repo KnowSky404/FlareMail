@@ -2699,6 +2699,39 @@ test('keeps a scrolled selection still while refreshing, dismissing failure and 
   await assertNoConsoleErrors(consoleErrors.filter(entry => !/^Failed to load resource: the server responded with a status of 503/u.test(entry)));
 });
 
+test('keeps list retry and dismissal reachable beside a persistent notification', async ({ page, consoleErrors }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await login(page);
+  const offline = { status: 503, json: { ok: false, error: { code: 'TEST_OFFLINE', message: 'Synthetic failure' } } };
+  await page.route('**/api/workspace/messages/*/flags', route => route.fulfill(offline));
+  const list = page.locator('.fm-list-scroll');
+  await list.getByRole('listitem').first().locator('.row-star button').click();
+  const toast = page.locator('.toast-region').getByRole('alert');
+  await expect(toast).toBeVisible();
+  let requests = 0;
+  await page.route('**/api/workspace/mailbox?**', route => ++requests === 1 ? route.fulfill(offline) : route.continue());
+  await page.getByRole('button', { name: '刷新邮件列表', exact: true }).click();
+  const retry = list.getByRole('button', { name: '重试', exact: true });
+  const dismiss = list.getByRole('button', { name: '关闭通知', exact: true });
+  const closeError = toast.getByRole('button', { name: '关闭通知', exact: true });
+  for (const button of [retry, dismiss, closeError]) {
+    await expect(button).toBeInViewport({ ratio: 0.99 });
+    expect(await button.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    })).toBe(true);
+  }
+  await retry.click();
+  await expect(page.getByRole('status').filter({ hasText: '邮件列表已刷新' })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(toast).toBeVisible();
+  await closeError.click();
+  await expect(toast).toHaveCount(0);
+  expect(requests).toBe(2);
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors.filter(entry => !/^Failed to load resource: the server responded with a status of 503/u.test(entry)));
+});
+
 test('keeps cached rows only for the active identity and retries that scope once', async ({ page, consoleErrors }) => {
   await login(page);
   const list = page.locator('.fm-list-scroll');
