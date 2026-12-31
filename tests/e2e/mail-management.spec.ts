@@ -174,6 +174,15 @@ test.describe('mail resource management', () => {
       await menu.press('Enter');
       await expect(tools.getByRole('menu')).toBeVisible();
       await page.keyboard.press('Escape');
+      await expect(tools.getByRole('menu')).toBeHidden();
+      await expect(menu).toBeFocused();
+      // Exercise Escape before the next animation frame can move focus.
+      await menu.evaluate(async trigger => {
+        trigger.click();
+        await Promise.resolve();
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      await expect(menu).toHaveAttribute('aria-expanded', 'false');
       await expect(menu).toBeFocused();
     }
     await assertNoConsoleErrors(consoleErrors);

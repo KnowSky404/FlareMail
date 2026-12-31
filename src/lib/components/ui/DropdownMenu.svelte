@@ -129,6 +129,9 @@
   }
 
   function handleTriggerKeydown(event: KeyboardEvent) {
+    // Initial focus moves on the next frame. Escape also belongs to the
+    // open menu if the user presses it while the trigger still has focus.
+    if (isOpen && event.key === 'Escape') return handleKeydown(event);
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
     setOpen(true);
