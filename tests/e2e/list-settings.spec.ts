@@ -3412,6 +3412,91 @@ test.describe('reader verification', () => {
     channel.close();
   }, id);
 
+  test('anchors permanent deletion to one trash item and retires stale confirmation after a restore', async ({ page, context, hasTouch, consoleErrors }) => {
+    await login(page);
+    const original = (await (await page.request.get(endpoint(workspace))).json()).data.message;
+    const { metrics } = (await (await page.request.get('/api/workspace/trash?limit=40')).json()).data;
+    let items = ['A', 'B', 'C'].map(letter => {
+      const id = 'synthetic-trash-' + letter;
+      return { id, kind: 'workspace', originalFolder: 'inbox', deletedAt: original.sentAt,
+        message: { ...original, id, subject: 'Synthetic trash ' + letter, read: true } };
+    });
+    const writes: string[] = [];
+    await page.route('**/api/workspace/messages/synthetic-trash-*/body?**', route =>
+      route.fulfill({ json: { ok: true, data: { body: 'Synthetic trash body', attachments: [] } } })
+    );
+    await page.route('**/api/workspace/trash**', route => {
+      const request = route.request();
+      if (request.method() === 'GET') {
+        return route.fulfill({ json: { ok: true, data: { items, metrics, hasMore: false, nextCursor: null } } });
+      }
+      const path = new URL(request.url()).pathname;
+      writes.push(request.method() + ' ' + path);
+      const deletedId = path.split('/').at(-1);
+      items = items.filter(item => item.id !== deletedId);
+      return route.fulfill({ json: { ok: true, data: { deletedId, metrics, idempotent: false } } });
+    });
+    await openFolder(page, '垃圾箱');
+    if (page.viewportSize()!.width > 900) await page.getByRole('button', { name: '显示分栏预览' }).press('Enter');
+    await page.getByRole('button', { name: /Synthetic trash A/u }).press('Enter');
+    const reader = page.locator('#fm-mail-reader');
+    await expect(reader.getByRole('heading', { name: 'Synthetic trash A' })).toBeVisible();
+    await expect(reader.getByText('Synthetic trash body')).toBeVisible();
+    const trigger = reader.getByRole('button', { name: hasTouch ? '更多邮件操作' : '永久删除', exact: true });
+    const dialog = page.getByRole('dialog', { name: '永久删除此项目？' });
+    const cancel = dialog.getByRole('button', { name: '取消', exact: true });
+    const activate = (control: Locator) => hasTouch ? control.tap() : control.press('Enter');
+    const openConfirmation = async (subject: string) => {
+      const anchor = (await trigger.boundingBox())!;
+      await activate(trigger);
+      if (hasTouch) await page.getByRole('menuitem', { name: '永久删除' }).tap();
+      await expect(cancel).toBeFocused();
+      await expect(dialog.getByText(subject, { exact: true })).toBeVisible();
+      await expect(dialog).toContainText('无法恢复');
+      await expect(dialog).toBeInViewport({ ratio: 0.99 });
+      // The floating confirmation fits above or below its button without covering it.
+      await expect.poll(async () => {
+        const box = (await dialog.boundingBox())!;
+        const gap = Math.max(box.y - anchor.y - anchor.height, anchor.y - box.y - box.height);
+        return gap >= -1 && gap <= 16 && box.x <= anchor.x + anchor.width && box.x + box.width >= anchor.x;
+      }).toBe(true);
+    };
+    const geometry = () => page.locator('.fm-list-scroll, .mail-list-item, .message-subject, .message-sender')
+      .evaluateAll(elements => elements.map(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return [el.scrollTop, x, y, width, height];
+      }));
+    const before = await geometry();
+    for (const action of ['escape', 'outside', 'cancel']) {
+      await openConfirmation('Synthetic trash A');
+      expect(await geometry()).toEqual(before);
+      if (action === 'escape') await page.keyboard.press('Escape');
+      else if (action === 'outside') await (hasTouch ? page.touchscreen.tap(2, 2) : page.mouse.click(2, 2));
+      else await activate(cancel);
+      await expect(dialog).toBeHidden();
+      await expect(trigger).toBeFocused();
+      expect(await geometry()).toEqual(before);
+      expect(writes).toEqual([]);
+    }
+
+    await openConfirmation('Synthetic trash A');
+    const other = await context.newPage();
+    await other.goto('/robots.txt');
+    items = items.slice(1); // A was restored in another tab.
+    await sync(other, 'synthetic-trash-A');
+    await expect(reader.getByRole('heading', { name: 'Synthetic trash B' })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(writes).toEqual([]);
+    await other.close();
+    await openConfirmation('Synthetic trash B');
+    await activate(dialog.getByRole('button', { name: '永久删除', exact: true }));
+    await expect(dialog).toBeHidden();
+    await expect(reader.getByRole('heading', { name: 'Synthetic trash C' })).toBeVisible();
+    expect(writes).toEqual(['DELETE /api/workspace/trash/synthetic-trash-B']);
+    await assertNoHorizontalOverflow(page);
+    await assertNoConsoleErrors(consoleErrors);
+  });
+
   for (const id of [workspace, inbound]) {
     test('retires only the externally deleted reader ' + id, async ({ page, context }, info) => {
       if (info.project.name.includes('desktop')) await page.setViewportSize({ width: 1440, height: 900 });

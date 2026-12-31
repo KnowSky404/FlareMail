@@ -90,7 +90,13 @@
     trashMode?: boolean;
   } = $props();
 
-  let removeConfirmOpen = $state(false);
+  let removal = $state.raw<{
+    message: MailMessage;
+    permanent: boolean;
+    action: (message: MailMessage) => void | Promise<void>;
+    anchor: HTMLElement;
+  } | null>(null);
+  let removing = $state(false);
   let actionsMenuOpen = $state(false);
   let subjectExpanded = $state(false);
   let blockTarget = $state<{ messageId: string; email: string; restoreFocus: HTMLElement | null } | null>(null);
@@ -125,6 +131,39 @@
   const senderEmail = $derived(message?.folder === 'inbox' ? message.fromEmail : message?.toEmail);
   const blockEmail = $derived(!trashMode && message?.folder === 'inbox' && isValidMailboxEmail(message.fromEmail)
     ? normalizeMailboxEmail(message.fromEmail) : null);
+
+  const removeAction = $derived(trashMode ? onPermanentDelete : onRemove);
+  // A refresh can replace the reader while its confirmation is still open.
+  // Compare the source and entity as well as the ID, even within one folder.
+  const removalCurrent = $derived(removal && message &&
+    removal.permanent === trashMode && removal.action === removeAction &&
+    removal.message.id === message.id && removal.message.source === message.source &&
+    removal.message.folder === message.folder && removal.message.entityKind === message.entityKind &&
+    removal.message.ownerUserId === message.ownerUserId && removal.message.subject === message.subject);
+
+  $effect(() => {
+    if (removal && !removalCurrent) removal = null;
+  });
+
+  function requestRemoval(event: MouseEvent) {
+    if (!message || !removeAction || removal || pending || removing || isClientAuthExpired()) return;
+    const trigger = event.currentTarget as HTMLElement;
+    // Selecting a menu item unmounts it. Anchor and return to its menu button.
+    const anchor = trigger.closest('.message-actions-menu')?.querySelector<HTMLElement>('.fm-menu-trigger') ?? trigger;
+    removal = { message: { ...message }, permanent: trashMode, action: removeAction, anchor };
+  }
+
+  async function confirmRemoval() {
+    if (!removal || !removalCurrent || pending || removing || isClientAuthExpired()) return;
+    const target = removal;
+    removing = true;
+    try {
+      await target.action(target.message);
+    } finally {
+      if (removal === target) removal = null;
+      removing = false;
+    }
+  }
 
   $effect(() => {
     if (blockTarget && blockTarget.messageId !== message?.id) closeBlockDialog();
@@ -196,7 +235,7 @@
           </IconButton>
         {/if}
         {#if !trashMode && onRemove}
-          <IconButton ariaLabel={t('mail.moveTrash')} title={t('mail.moveTrash')} size="sm" onclick={() => (removeConfirmOpen = true)} disabled={pending}>
+          <IconButton ariaLabel={t('mail.moveTrash')} title={t('mail.moveTrash')} size="sm" onclick={requestRemoval} disabled={pending || removing}>
             <Trash2 class="size-4" aria-hidden="true" />
           </IconButton>
         {/if}
@@ -223,7 +262,7 @@
             {#snippet children()}
               {#if trashMode}
                 {#if onRestore}<button class="menu-action fm-touch-target" role="menuitem" type="button" onclick={() => onRestore?.(message)}><RotateCcw class="size-4" aria-hidden="true" />{t('mail.restoreOriginal')}</button>{/if}
-                {#if onPermanentDelete}<button class="menu-action fm-touch-target text-[var(--fm-danger)]" role="menuitem" type="button" onclick={() => (removeConfirmOpen = true)}><Trash2 class="size-4" aria-hidden="true" />{t('mail.permanentDelete')}</button>{/if}
+                {#if onPermanentDelete}<button class="menu-action menu-danger fm-touch-target" role="menuitem" type="button" onclick={requestRemoval} disabled={pending || removing}><Trash2 class="size-4" aria-hidden="true" />{t('mail.permanentDelete')}</button>{/if}
               {:else}
                 {#if standaloneHref}<a class="menu-action fm-touch-target" role="menuitem" href={standaloneHref} target="_blank" rel="noopener noreferrer"><ArrowUpRight class="size-4" aria-hidden="true" />{t('mail.openNewWindowShort')}</a>{/if}
                 {#if message.folder === 'drafts' && onEditDraft}<button class="menu-action fm-touch-target" role="menuitem" type="button" onclick={() => onEditDraft?.(message)}><Archive class="size-4" aria-hidden="true" />{t('mail.continueDraft')}</button>{/if}
@@ -233,7 +272,7 @@
                 {#if onRetryDelivery}<button class="menu-action fm-touch-target" role="menuitem" type="button" onclick={() => onRetryDelivery?.(message)} disabled={pending}><RotateCcw class="size-4" aria-hidden="true" />{t('mail.retryDelivery')}</button>{/if}
                 {#if downloadHref}<a class="menu-action fm-touch-target" role="menuitem" href={downloadHref} download rel="noopener noreferrer"><ArrowUpRight class="size-4" aria-hidden="true" />{t('mail.downloadRaw')}</a>{/if}
                 {#if blockEmail}<hr class="my-1 border-[var(--fm-border)]" />{/if}
-                {#if onRemove}<button class="menu-action menu-danger fm-touch-target" role="menuitem" type="button" onclick={() => (removeConfirmOpen = true)}><Trash2 class="size-4" aria-hidden="true" />{t('mail.moveTrash')}</button>{/if}
+                {#if onRemove}<button class="menu-action menu-danger fm-touch-target" role="menuitem" type="button" onclick={requestRemoval} disabled={pending || removing}><Trash2 class="size-4" aria-hidden="true" />{t('mail.moveTrash')}</button>{/if}
                 {#if blockEmail}
                   <button class="menu-action menu-danger fm-touch-target" role="menuitem" type="button" disabled={pending} onclick={openBlockDialog}>
                     <Ban class="size-4" aria-hidden="true" />{t('blocked.readerAction')}
@@ -252,7 +291,7 @@
       {#if trashMode && (onRestore || onPermanentDelete)}
         <nav class="flex items-center gap-1" aria-label={t('mail.actions')}>
           {#if onRestore}<IconButton ariaLabel={t('mail.restore')} title={t('mail.restore')} variant="primary" size="sm" onclick={() => onRestore?.(message)} disabled={pending}><RotateCcw class="size-4" aria-hidden="true" /></IconButton>{/if}
-          {#if onPermanentDelete}<IconButton ariaLabel={t('mail.permanentDelete')} title={t('mail.permanentDelete')} variant="danger" size="sm" onclick={() => (removeConfirmOpen = true)} disabled={pending}><Trash2 class="size-4" aria-hidden="true" /></IconButton>{/if}
+          {#if onPermanentDelete}<IconButton ariaLabel={t('mail.permanentDelete')} title={t('mail.permanentDelete')} variant="danger" size="sm" onclick={requestRemoval} disabled={pending || removing}><Trash2 class="size-4" aria-hidden="true" /></IconButton>{/if}
         </nav>
       {/if}
     </div>
@@ -320,20 +359,18 @@
   <BlockSenderDialog email={blockTarget.email} restoreFocusElement={blockTarget.restoreFocus} onBlocked={reportBlockedSender} onClose={closeBlockDialog} />
 {/if}
 
-{#if message}
+{#if removal && removalCurrent}
   <ConfirmDialog
-    id={`message-remove-confirm-${message.id}`}
-    open={removeConfirmOpen}
-    title={trashMode ? t('mail.permanentDeleteConfirm') : t('mail.moveTrashConfirm')}
-    description={trashMode ? t('mail.permanentDeleteDescription') : t('mail.moveTrashDescription')}
-    confirmLabel={trashMode ? t('mail.permanentDelete') : t('mail.moveTrash')}
-    {pending}
-    onCancel={() => (removeConfirmOpen = false)}
-    onConfirm={async () => {
-      if (trashMode) await onPermanentDelete?.(message);
-      else await onRemove?.(message);
-      removeConfirmOpen = false;
-    }}
+    id={`message-remove-confirm-${removal.message.id}`}
+    open
+    anchorElement={removal.anchor}
+    targetLabel={removal.message.subject || t('mail.noSubject')}
+    title={removal.permanent ? t('mail.permanentDeleteConfirm') : t('mail.moveTrashConfirm')}
+    description={removal.permanent ? t('mail.permanentDeleteDescription') : t('mail.moveTrashDescription')}
+    confirmLabel={removal.permanent ? t('mail.permanentDelete') : t('mail.moveTrash')}
+    pending={pending || removing}
+    onCancel={() => (removal = null)}
+    onConfirm={confirmRemoval}
   />
 {/if}
 
