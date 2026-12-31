@@ -5389,7 +5389,10 @@
                             bind:this={bulkSelectInput}
                             type="checkbox"
                             checked={bulkAllSelected}
-                            aria-label={bulkAllSelected ? t('mail.clearSelection') : t('mail.selectPage')}
+                            aria-label={bulkAllSelected ? t('mail.clearSelection')
+                              : activeSection === 'inbox' && !bulkExpanded
+                                ? `${t('mail.selectPage')} (${t('mail.selectPageShort')})`
+                                : t('mail.selectPage')}
                             aria-checked={bulkSomeSelected ? 'mixed' : bulkAllSelected ? 'true' : 'false'}
                             disabled={bulkBusy || bulkSelectableIds.length === 0 || mailboxLoading || Boolean(mailboxError)}
                             onchange={selectAllVisible}

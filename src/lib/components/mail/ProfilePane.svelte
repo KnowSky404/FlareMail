@@ -127,7 +127,11 @@
   // themselves mounted. Include font and language changes in the measurement.
   onMount(() => {
     const observer = new ResizeObserver(async () => {
-      overflow = tabList.scrollWidth > tabBar.clientWidth + 1;
+      const needsArrows = tabList.scrollWidth > tabBar.clientWidth + 1;
+      if (overflow && !needsArrows && tabBar.contains(document.activeElement) && !tabList.contains(document.activeElement)) {
+        tabList.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+      }
+      overflow = needsArrows;
       await tick();
       if (!tabList?.isConnected) return;
       revealTab(tabList.contains(document.activeElement) ? focusedTab : tab);

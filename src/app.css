@@ -82,7 +82,8 @@
   --fm-compose-hover: var(--fm-primary-hover);
   --fm-compose-text: var(--fm-text-inverse);
   --fm-search-surface: color-mix(in srgb, var(--fm-surface-subtle) 74%, var(--fm-border));
-  --fm-control-edge: color-mix(in srgb, var(--fm-border-strong) 42%, var(--fm-border));
+  /* Keep input edges above 3:1 against the tinted search field as well as white. */
+  --fm-control-edge: color-mix(in srgb, var(--fm-border-strong) 84%, var(--fm-border));
   --fm-hairline: color-mix(in srgb, var(--fm-border) 78%, var(--fm-surface));
   --fm-compose-header: var(--fm-surface);
   --fm-info: var(--fm-primary);
@@ -104,6 +105,7 @@
   --fm-surface-selected: #203958;
   --fm-border: #383e48;
   --fm-border-strong: #95a4b9;
+  --fm-control-edge: color-mix(in srgb, var(--fm-border-strong) 64%, var(--fm-border));
   --fm-text: #f4f6fa;
   --fm-text-secondary: #d7dfea;
   --fm-text-muted: #b0bdcf;
