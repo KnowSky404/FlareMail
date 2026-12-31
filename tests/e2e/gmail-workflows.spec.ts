@@ -1490,6 +1490,12 @@ test('opens only the newest draft and ignores a delayed draft after leaving its 
     const editor = page.getByRole('dialog', { name: '编辑草稿' });
     const subject = editor.getByRole('textbox', { name: '主题', exact: true });
     const intercept = (url: URL) => url.pathname === '/api/workspace/drafts/' + first.id;
+    const staleReads: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path !== '/api/workspace/composition/v1/selection' && path !== '/api/workspace/composition/v2/draft-lineage') return;
+      if (request.postDataJSON()?.target?.id === first.id) staleReads.push(path);
+    });
     await openFolder(page, '草稿箱');
     for (const action of ['open newer', 'leave folder']) {
       const gate = Promise.withResolvers<void>();
@@ -1511,6 +1517,7 @@ test('opens only the newest draft and ignores a delayed draft after leaving its 
         }
         gate.resolve();
         await page.waitForLoadState('networkidle');
+        expect(staleReads).toEqual([]);
         if (action === 'open newer') {
           await expect(subject).toHaveValue(second.subject);
           await expect(editor.getByLabel('发件地址')).toHaveValue(supportAddressId);
