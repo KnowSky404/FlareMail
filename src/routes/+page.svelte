@@ -36,7 +36,7 @@
   import WebRealSendDialog from '$lib/components/mail/WebRealSendDialog.svelte';
   import WebForwardDialog from '$lib/components/mail/WebForwardDialog.svelte';
   import WebFailedFileRecoveryDialog from '$lib/components/mail/WebFailedFileRecoveryDialog.svelte';
-  import { probeWebSendMode, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult, type WebSendMode } from '$lib/client/web-real-send';
+  import { probeWebSendMode, requestWebTypedDraft, confirmWebRealReview, cancelWebRealReview, lookupWebRealSend, webLookupStore, type WebRealReview, type WebLookupProof, type WebSendResult, type WebSendMode } from '$lib/client/web-real-send';
   import { prepareWebComposerReview, WebRealComposeUnsupported } from '$lib/client/web-real-send-compose';
   import { readWebTypedDraft,lookupWebTypedDraft,webTypedDraftStore,withWebDraftMutationLock,selectWebForwardDraft,previewWebForwardDraft,prepareWebForwardCreate,cancelWebForwardPreview,selectWebForwardFile,prepareWebForwardCopy,prepareWebReadyFileChange,webReadyFileMime,webReadyFileName,selectWebFailedFileRecovery,refreshWebFailedFileRecovery,prepareWebFailedFileAbandon,commitWebFailedFileAbandon,lookupWebFailedFileAbandon,WebIncompleteDraftFiles,commitWebTypedDraft,type WebFailedFileRecovery,type WebReadyFileIntent,type WebReadyFileChange,type WebForwardBinding,type WebForwardFileChoice,type WebForwardPreview,type WebTypedDraft,type WebTypedDraftProof,type WebTypedDraftResult } from '$lib/client/web-typed-draft';
   import { routeWebComposeSave,pendingTypedProof,typedRecoveryAction,TypedDraftLookupRequired,TypedComposeUnavailable,type RoutedComposeSave,type ComposeSaveReason,type TypedEditorAttempt } from '$lib/client/web-compose-save-router';
@@ -629,6 +629,7 @@
 
   function acceptHistoryUrl() {
     shortcuts.reset();
+    if (location.href !== currentWorkspaceUrl.href) draftOpenRequest.cancel();
     // An accepted history entry can change q without changing identity or
     // folder. Retire the native preedit before a late compositionend can
     // overwrite the restored entry. Ordinary typing never takes this path.
@@ -1683,6 +1684,7 @@
   ) {
     const next = buildWorkspaceUrl(currentWorkspaceUrl, updates);
     const nextState = readWorkspaceUrl(next);
+    if (next.href !== currentWorkspaceUrl.href) draftOpenRequest.cancel();
     if (readUrlScope(nextState) !== readUrlScope(urlState) ||
         (urlMessageId && urlMessageId !== nextState.messageId)) readActivation.reset();
     browserWorkspaceUrl = next.href;
@@ -4268,8 +4270,13 @@
         const current=()=>request.isCurrent()&&currentWorkspaceUrl.href===context&&workspaceAuthGeneration===generation&&authenticated&&!authExpired&&!composeOpen;
         const pending=readTypedDraftProofs(mode.ownerUserId).find(p=>p.kind==='failed-abandon'&&p.draftId===message.id);
         if(pending){if(current())openFailedRecovery(null,pending);return;}
+        // Opening a draft reads detail, selection and lineage in sequence.
+        // Stop the whole read when its row or folder is no longer current.
+        // The editor's writes and receipt lookup have independent lifetimes.
+        const read: typeof requestWebTypedDraft = (path, init) =>
+          requestWebTypedDraft(path, { ...init, signal: request.signal });
         try{
-          const d=await readWebTypedDraft(mode,message.id,$state.snapshot(mailIdentityOptions.addresses));
+          const d=await readWebTypedDraft(mode,message.id,$state.snapshot(mailIdentityOptions.addresses),read);
           if(!current())return;
           openCompose(typedComposeMode(d),typedComposeInput(d),undefined,d);return;
         }catch(error){
@@ -4277,7 +4284,7 @@
           // may lead here. Auth, permissions, malformed detail and normal
           // ready-object selection failures do not enter recovery.
           if(!(error instanceof WebIncompleteDraftFiles)||!current())throw error;
-          const selection=await selectWebFailedFileRecovery(mode,$state.snapshot(message),$state.snapshot(mailIdentityOptions.addresses));
+          const selection=await selectWebFailedFileRecovery(mode,$state.snapshot(message),$state.snapshot(mailIdentityOptions.addresses),read);
           if(!current())return;
           if(selection.status==='clear')throw new TypedComposeUnavailable();
           openFailedRecovery(selection);return;
