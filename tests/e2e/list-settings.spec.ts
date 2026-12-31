@@ -2438,6 +2438,16 @@ test('fits the longest English category on a 320px screen', async ({ page, conso
       - context.measureText(element.selectedOptions[0].text).width;
   });
   expect(room).toBeGreaterThanOrEqual(16); // Space for the native indicator.
+  const refresh = page.getByRole('button', { name: 'Refresh message list', exact: true });
+  await refresh.focus();
+  const tip = page.getByRole('tooltip', { name: 'Refresh message list', exact: true });
+  await expect(tip).toBeInViewport({ ratio: 1 });
+  const bounds = (await tip.boundingBox())!;
+  const filters = page.getByRole('group', { name: 'Mail filters' });
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual((await filters.boundingBox())!.y);
+  await page.keyboard.press('Escape');
+  await expect(tip).toBeHidden();
+  await expect(refresh).toBeFocused();
   await assertNoHorizontalOverflow(page);
   await assertNoConsoleErrors(consoleErrors);
 });
