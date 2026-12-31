@@ -2436,12 +2436,14 @@ test('sends through the local fake provider and applies a signed delivered webho
   await page.getByRole('button', { name: '发送邮件' }).click();
   const detail = page.getByRole('region', { name: '邮件详情' });
   await expect(detail.getByRole('heading', { name: subject, exact: true })).toBeVisible();
-  await expect(detail.getByText('已提交', { exact: true }).first()).toBeVisible();
+  const timeline = detail.getByRole('region', { name: '投递时间线', exact: true });
+  await expect(timeline.getByText('已提交至投递服务', { exact: true })).toBeVisible();
+  await expect(timeline.getByText('已送达', { exact: true })).toHaveCount(0);
   expect(externalRequests).toEqual([]);
   expect(outboundPayload?.senderAddressId).toBe('00000000-0000-4000-8000-000000000022');
   expect(outboundPayload?.html).toBe('<p>This <em>HTML</em> message is sent by the local fake provider.</p>');
 
-  const providerLine = detail.locator('p').filter({ hasText: 'Provider ID' }).first();
+  const providerLine = timeline.locator('p').filter({ hasText: 'Provider ID' }).first();
   await expect(providerLine).toBeVisible();
   const providerMessageId = (await providerLine.textContent())?.match(/Provider ID\s+(\S+)/u)?.[1];
   expect(providerMessageId).toBeTruthy();
@@ -2462,9 +2464,9 @@ test('sends through the local fake provider and applies a signed delivered webho
     }
   });
   expect(webhook.ok(), await webhook.text()).toBe(true);
-  await detail.locator('section[aria-labelledby="delivery-title"]').getByRole('button', { name: '刷新投递回执' }).click();
-  await expect(detail.locator('section[aria-labelledby="delivery-title"]').getByText('已送达', { exact: true }).first()).toBeVisible();
-  await expect(detail.getByRole('list', { name: '投递事件列表' })).toContainText('已送达');
+  await timeline.getByRole('button', { name: '刷新投递回执' }).click();
+  await expect(timeline.getByText('已送达', { exact: true }).first()).toBeVisible();
+  await expect(timeline.getByRole('list', { name: '投递事件列表' })).toContainText('已送达');
   await assertNoConsoleErrors(consoleErrors);
 });
 
