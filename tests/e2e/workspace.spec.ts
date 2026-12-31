@@ -959,20 +959,24 @@ test('opens dedicated domain and address tables with modal management actions', 
   await assertNoConsoleErrors(consoleErrors);
 });
 
-test('keeps a partially configured address visible without replaying an uncertain create', async ({ page }) => {
+test('keeps a partially configured address visible without replaying an uncertain create', async ({ page, baseURL }) => {
+  expect(new URL(baseURL!).hostname).toBe('127.0.0.1');
   await login(page);
   await page.goto('/?folder=settings&view=addresses&domain=00000000-0000-4000-8000-000000000011');
   let createRequests = 0;
-  page.on('request', (request) => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/workspace/mail-identities') createRequests++;
+  // A known routing conflict can be reconciled from the response. Lose just
+  // the response after the local Worker writes, so this exercises an unknown outcome.
+  await page.route((url) => url.pathname === '/api/workspace/mail-identities', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    createRequests++;
+    if (createRequests === 1) await route.fetch({ maxRetries: 0 });
+    await route.abort('failed');
   });
   const trigger = page.locator('#add-mail-address');
   await trigger.click();
   const dialog = page.locator('#add-mail-address-dialog');
   await dialog.getByLabel(/地址前缀|Address prefix|邮件地址或本地部分|Mail address or local part/u).fill('full-e2e');
   await dialog.getByRole('button', { name: /创建并配置收信规则|Create and configure|保存/u }).last().click();
-  // The local fixture has no routing token. D1 can save the address before
-  // the routing step returns 503, so the existing UI keeps the outcome unknown.
   await expect(dialog.getByRole('alert')).toContainText(/已找到此地址的记录|address.*found|record.*address/iu);
   await expect(dialog.getByRole('button', { name: /创建并配置收信规则|Create and configure|保存/u }).last()).toBeDisabled();
   await expect(page.getByRole('table', { name: /邮箱地址|Email addresses/u })).toContainText('full-e2e@flaremail.test');
