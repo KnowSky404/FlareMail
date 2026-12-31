@@ -301,6 +301,29 @@ test('focuses the requested copy recipient when its disclosure disappears', asyn
   await assertNoConsoleErrors(consoleErrors);
 });
 
+test('opens the file picker from the drop area without saving or sending on cancel', async ({ page, consoleErrors }) => {
+  await login(page);
+  await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: '新邮件' });
+  const area = dialog.getByRole('button', { name: /^拖放附件/u });
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' && !new URL(request.url()).pathname.endsWith('/attention/summary')) {
+      writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+    }
+  });
+  await expect(area).toBeEnabled();
+  for (const open of [() => area.click(), () => area.press('Enter')]) {
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), open()]);
+    expect(picker.isMultiple()).toBe(true);
+    await picker.setFiles([]);
+    await expect(dialog.getByRole('button', { name: '发送邮件', exact: true })).toBeDisabled();
+    await expect(area).toBeEnabled();
+  }
+  expect(writes).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors);
+});
+
 test('reaches HTML source from the toolbar and keeps focus on collapse', async ({ page, consoleErrors }) => {
   await login(page);
   await page.getByRole('button', { name: '写邮件', exact: true }).first().click();
