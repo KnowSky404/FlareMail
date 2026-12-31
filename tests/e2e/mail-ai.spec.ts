@@ -6,6 +6,15 @@ import { test, expect, login, assertNoHorizontalOverflow, assertNoConsoleErrors 
 const title = '邮件 AI';
 const path = '/api/workspace/messages/e2e-inbox-message/ai';
 
+async function loginBeforeStandaloneReader(page: Page) {
+  // A full navigation can cancel the inbox summary while WebKit is still reading it.
+  const [summary] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/workspace/attention/summary' && response.ok()),
+    login(page)
+  ]);
+  await summary.finished();
+}
+
 async function confirmAnalysis(page: Page, action: Locator, name: string) {
   await action.click();
   const dialog = page.getByRole('dialog', { name: /关于 AI 分析|About AI analysis/u });
@@ -543,12 +552,7 @@ test('cached AI suggestion matching the current category needs no confirmation',
       suggestion: { category: 'primary', confidence: 0.98, reason: 'Synthetic category explanation' }
     } } } });
   });
-  // Let the initial workspace request finish before leaving for the standalone reader.
-  const [summary] = await Promise.all([
-    page.waitForResponse((response) => new URL(response.url()).pathname === '/api/workspace/attention/summary' && response.ok()),
-    login(page)
-  ]);
-  await summary.finished();
+  await loginBeforeStandaloneReader(page);
   const panel = page.getByRole('region', { name: title });
   await page.goto(messageUrl, { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(messageUrl);
@@ -646,7 +650,7 @@ test('AI disabled state does not generate and standalone reader shares the panel
     if (route.request().method() === 'POST') posts++;
     await route.fulfill({ json: { ok: true, data: { status: 'disabled', analysis: null }, requestId: 'fake-ai' } });
   });
-  await login(page);
+  await loginBeforeStandaloneReader(page);
   await page.goto('/messages/e2e-inbox-message?folder=inbox', { waitUntil: 'domcontentloaded' });
   const panel = page.getByRole('region', { name: title });
   await expect(panel.getByText('AI 默认关闭', { exact: false })).toBeVisible();
