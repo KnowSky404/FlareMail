@@ -86,6 +86,28 @@
   }
 </script>
 
+{#snippet labelNavigation()}
+  <div class="label-navigation" aria-label={t('shell.labels')}>
+    <div class="label-navigation-heading flex items-center justify-between pl-3 text-xs font-bold uppercase tracking-wide text-[var(--fm-text-muted)]">
+      <span class="label min-w-0 truncate">{t('shell.labels')}</span>
+      <Tooltip content={t('label.create')} side="right" floating>
+        {#snippet trigger(tooltipId)}
+          <button type="button" class="collapse-toggle fm-touch-target" aria-label={t('label.create')} aria-describedby={tooltipId} onclick={() => onCreateLabel?.()}><Plus size={16} aria-hidden="true" /></button>
+        {/snippet}
+      </Tooltip>
+    </div>
+    {#each labels as userLabel (userLabel.id)}
+      <Tooltip content={userLabel.name} side="right" floating disabled={!collapsed} class="w-full">
+        {#snippet trigger(tooltipId)}
+          <button type="button" class:active={activeSection === 'label' && activeLabelId === userLabel.id} aria-current={activeSection === 'label' && activeLabelId === userLabel.id ? 'page' : undefined} aria-label={userLabel.name} aria-describedby={collapsed ? tooltipId : undefined} class="nav-item fm-touch-target" onclick={() => onSelectLabel?.(userLabel.id)}>
+            <Tag size={17} strokeWidth={1.8} aria-hidden="true" /><span class="label min-w-0 truncate">{userLabel.name}</span>
+          </button>
+        {/snippet}
+      </Tooltip>
+    {/each}
+  </div>
+{/snippet}
+
 <aside id="fm-main-sidebar" class:collapsed class="sidebar flex min-h-0 flex-col overflow-hidden bg-[var(--fm-canvas)]" aria-label={t('shell.mailNavigation')}>
   <Tooltip content={t('shell.compose')} side="right" floating disabled={!collapsed} class="w-full">
     {#snippet trigger(tooltipId)}
@@ -97,8 +119,9 @@
   </Tooltip>
 
   <div class="sidebar-navigation flex min-h-0 w-full flex-1 flex-col overflow-y-auto">
-  <nav class="flex-none" aria-label={t('shell.mainNavigation')}>
+  <nav aria-label={t('shell.mainNavigation')}>
     {#each navigation as item}
+      {#if item.id === 'domains'}{@render labelNavigation()}{/if}
       {@const Icon = item.icon}
       {@const countDescription = item.count && item.count > 0 ? describeNavigationCount(i18n.locale, item.id as AttentionSection, item.count) : ''}
       <Tooltip content={countDescription ? `${item.label} · ${countDescription}` : item.label} side="right" floating disabled={!collapsed} class={item.id === 'domains' ? 'w-full management-start' : 'w-full'}>
@@ -122,30 +145,9 @@
       </Tooltip>
     {/each}
   </nav>
-
-  <div class="label-navigation" aria-label={t('shell.labels')}>
-    <div class="label-navigation-heading flex items-center justify-between pl-3 text-xs font-bold uppercase tracking-wide text-[var(--fm-text-muted)]">
-      <span class="label min-w-0 truncate">{t('shell.labels')}</span>
-      <Tooltip content={t('label.create')} side="right" floating>
-        {#snippet trigger(tooltipId)}
-          <button type="button" class="collapse-toggle fm-touch-target" aria-label={t('label.create')} aria-describedby={tooltipId} onclick={() => onCreateLabel?.()}><Plus size={16} aria-hidden="true" /></button>
-        {/snippet}
-      </Tooltip>
-    </div>
-    {#each labels as userLabel (userLabel.id)}
-      <Tooltip content={userLabel.name} side="right" floating disabled={!collapsed} class="w-full">
-        {#snippet trigger(tooltipId)}
-          <button type="button" class:active={activeSection === 'label' && activeLabelId === userLabel.id} aria-current={activeSection === 'label' && activeLabelId === userLabel.id ? 'page' : undefined} aria-label={userLabel.name} aria-describedby={collapsed ? tooltipId : undefined} class="nav-item fm-touch-target" onclick={() => onSelectLabel?.(userLabel.id)}>
-            <Tag size={17} strokeWidth={1.8} aria-hidden="true" /><span class="label min-w-0 truncate">{userLabel.name}</span>
-          </button>
-        {/snippet}
-      </Tooltip>
-    {/each}
-  </div>
   </div>
 
   <footer class="sidebar-footer w-full flex-none pt-2">
-    <p class="powered px-3 py-2 text-xs text-[var(--fm-text-muted)]">{t('shell.powered')}</p>
     <Tooltip content={toggleLabel} side="right" floating disabled={!collapsed} class="w-full">
       {#snippet trigger(tooltipId)}
         <button id="fm-nav-toggle" class="nav-item sidebar-collapse fm-touch-target" type="button" aria-expanded={rail ? navigationOpen : !collapsed} aria-haspopup={rail ? 'dialog' : undefined} aria-controls={rail ? (navigationOpen ? 'mobile-navigation-drawer' : undefined) : 'fm-main-sidebar'} aria-label={toggleLabel} aria-describedby={collapsed ? tooltipId : undefined} onclick={() => onToggleCollapsed?.()}>
@@ -159,15 +161,16 @@
 
 <style>
   .sidebar {
-    --nav-height: 36px;
+    --nav-height: 38px;
     gap: var(--space-4);
-    padding: var(--space-2) var(--space-2) var(--space-3);
+    padding: 0 var(--space-3) var(--space-3);
   }
 
   :global([data-density='compact']) .sidebar:not(.collapsed) { --nav-height: 32px; }
   .sidebar-navigation { overscroll-behavior: contain; scrollbar-width: thin; }
   .collapsed .label-navigation-heading { justify-content: center; padding-left: 0; }
-  nav :global(.management-start) { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--fm-border); }
+  .sidebar-footer { border-top: 1px solid var(--fm-border); }
+  nav :global(.management-start) { margin-top: auto; padding-top: var(--space-3); border-top: 1px solid var(--fm-border); }
 
   .collapse-toggle {
     display: inline-grid;
@@ -181,7 +184,7 @@
 
   /* Shrink the label scroller first. Scrolling the whole rail on label focus
      can move another folder under a stationary pointer and steal its tooltip. */
-  .label-navigation { min-height: 44px; max-height: 35dvh; overflow-y: auto; margin-top: var(--space-4); scrollbar-width: thin; }
+  .label-navigation { min-height: 44px; margin-bottom: var(--space-2); max-height: 35dvh; overflow-y: auto; margin-top: var(--space-4); scrollbar-width: thin; }
   .label-navigation:has(.nav-item) { min-height: 96px; }
 
   .compose {
@@ -215,8 +218,7 @@
   }
 
   .collapsed .compose span,
-  .collapsed .label,
-  .collapsed .powered {
+  .collapsed .label {
     display: none;
   }
 
@@ -256,6 +258,8 @@
 
   nav {
     display: flex;
+    min-height: 100%;
+    flex: none;
     flex-direction: column;
     gap: 2px;
   }
@@ -323,12 +327,12 @@
   }
 
   @media (max-height: 480px) {
-    .powered { display: none; }
     .sidebar { gap: 6px; }
   }
 
   @media (max-height: 280px) {
     .sidebar { overflow-y: auto; }
+    nav { min-height: auto; }
     .sidebar-navigation, .label-navigation { flex: none; max-height: none; overflow: visible; }
   }
 </style>

@@ -2616,6 +2616,75 @@ test('keeps the inbox tools and focused selection reachable without opening a me
   await assertNoConsoleErrors(consoleErrors);
 });
 
+function listPosition(row: Locator) {
+  return row.evaluate(element => {
+    const list = element.closest('.fm-list-scroll')!;
+    const bounds = [list, element, element.nextElementSibling!].map(item => {
+      const { x, y, width, height } = item.getBoundingClientRect();
+      return [x, y, width, height];
+    });
+    return { scrollTop: list.scrollTop, bounds };
+  });
+}
+
+test('keeps a scrolled selection still while refreshing, dismissing failure and retrying', async ({ page, consoleErrors, hasTouch }) => {
+  await login(page);
+  const list = page.locator('.fm-list-scroll');
+  const row = list.getByRole('listitem').filter({ hasText: 'E2E Bulk 18' });
+  const checked = row.getByRole('checkbox');
+  const refresh = page.getByRole('button', { name: '刷新邮件列表', exact: true });
+  const alert = list.getByRole('alert').filter({ hasText: '已保留上次列表' });
+  const updating = list.getByRole('status').filter({ hasText: '正在更新邮件' });
+  const activate = (control: Locator) => hasTouch ? control.tap() : control.press('Enter');
+  await checked.check();
+  await row.evaluate(element => element.scrollIntoView({ block: 'center' }));
+  const before = await listPosition(row);
+  expect(before.scrollTop).toBeGreaterThan(0);
+
+  const writes: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET' && path.startsWith('/api/workspace/')) writes.push(path);
+  });
+  const first = Promise.withResolvers<void>();
+  let requests = 0;
+  await page.route('**/api/workspace/mailbox?**', async route => {
+    const attempt = ++requests;
+    if (attempt === 1) await first.promise;
+    if (attempt > 2) return route.continue();
+    return route.fulfill({ status: 503, json: { ok: false, error: { code: 'TEST_OFFLINE', message: 'Synthetic failure' } } });
+  });
+  try {
+    await activate(refresh);
+    await expect(updating).toBeInViewport();
+    await checked.focus();
+    expect(await listPosition(row)).toEqual(before);
+  } finally {
+    first.resolve();
+  }
+  await expect(alert).toBeInViewport();
+  await expect(checked).toBeFocused();
+  await expect(checked).toBeChecked();
+  expect(await listPosition(row)).toEqual(before);
+  await activate(list.getByRole('button', { name: '关闭通知' }));
+  await expect(alert).toBeHidden();
+  expect(await listPosition(row)).toEqual(before);
+  expect(requests).toBe(1);
+
+  await activate(refresh);
+  await expect(alert).toBeInViewport();
+  const retry = list.getByRole('button', { name: '重试', exact: true });
+  await expect(retry).toBeInViewport({ ratio: 0.99 });
+  await activate(retry);
+  await expect(page.getByRole('status').filter({ hasText: '邮件列表已刷新' })).toBeVisible();
+  await expect(alert).toBeHidden();
+  await expect(checked).toBeChecked();
+  expect(await listPosition(row)).toEqual(before);
+  expect(requests).toBe(3);
+  expect(writes).toEqual([]);
+  await assertNoConsoleErrors(consoleErrors.filter(entry => !/^Failed to load resource: the server responded with a status of 503/u.test(entry)));
+});
+
 test('keeps cached rows only for the active identity and retries that scope once', async ({ page, consoleErrors }) => {
   await login(page);
   const list = page.locator('.fm-list-scroll');
@@ -2800,6 +2869,45 @@ test('clears only the search text within an identity and rejects late search res
   } finally {
     release();
   }
+});
+
+test('keeps one mobile Inbox title, returns to the tapped row and leaves pagination reachable', async ({ page, consoleErrors, hasTouch }) => {
+  test.skip(!hasTouch, 'Exercises touch navigation in the phone layout.');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await login(page);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const list = page.locator('.fm-list-scroll');
+  const rows = list.getByRole('listitem');
+  const titles = page.locator('.mobile-bar, .folder-header').getByText('收件箱', { exact: true });
+  await expect.poll(() => titles.evaluateAll(elements => elements.filter(el => el.getBoundingClientRect().width > 1).length)).toBe(1);
+  await expect(rows.first()).toBeInViewport({ ratio: 0.99 });
+  expect((await rows.first().boundingBox())!.y).toBeLessThanOrEqual(196);
+  const row = rows.filter({ hasText: 'E2E Bulk 18' });
+  const open = row.getByRole('button', { name: /E2E Bulk 18/u });
+  await row.evaluate(element => element.scrollIntoView({ block: 'center' }));
+  const before = await listPosition(row);
+  expect(before.scrollTop).toBeGreaterThan(0);
+  await open.tap();
+  await expect(page.getByRole('heading', { name: 'E2E Bulk 18' })).toBeFocused();
+  await page.getByRole('button', { name: '返回邮件列表' }).tap();
+  await expect(open).toBeFocused();
+  expect(await listPosition(row)).toEqual(before);
+
+  const next = list.getByRole('button', { name: '下一页', exact: true });
+  await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  for (const target of [rows.last(), next]) {
+    await expect(target).toBeInViewport({ ratio: 0.99 });
+    expect(await target.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })).toBe(true);
+  }
+  await next.tap();
+  await expect(list.getByRole('button', { name: '上一页', exact: true })).toBeEnabled();
+  await expect(row).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+  await assertNoConsoleErrors(consoleErrors);
 });
 
 test('restores the filtered message row and heading through keyboard and history navigation', async ({ page, consoleErrors }) => {
@@ -3400,6 +3508,46 @@ test('bulk label receipts require a successful check after committed writes with
     await page.unrouteAll({ behavior: 'wait' });
     expect((await page.request.delete('/api/workspace/labels/' + id, { headers })).ok()).toBe(true);
   }
+});
+
+test('reports only counts for the current Inbox view across desktop and mobile', async ({ page, consoleErrors }) => {
+  await login(page);
+  const { data: { metrics } } = await (await page.request.get('/api/workspace/mailbox/metrics')).json();
+  expect(metrics.unreadCount).toBeGreaterThan(0);
+  const totals = [metrics.inboxCount + ' 封', metrics.unreadCount + ' 未读'];
+  const filters = page.getByRole('group', { name: '邮件筛选' });
+  const heading = page.locator('.folder-heading:visible');
+  const checkHeading = async (width: number, counts: string[]) => {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByRole('heading', { name: '收件箱', exact: true })).toHaveCount(1);
+    await expect(heading).toBeInViewport();
+    if (counts.length) await expect(heading.locator('.folder-counts span:visible')).toHaveText(counts);
+    else await expect(heading).toHaveText('收件箱');
+  };
+  await checkHeading(1440, totals);
+  await checkHeading(390, totals);
+  for (const [filter, label] of [['unread', '未读'], ['starred', '已加星标']]) {
+    const loaded = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/workspace/mailbox' && url.searchParams.get('filter') === filter;
+    });
+    const button = filters.getByRole('button', { name: label, exact: true });
+    await button.press('Enter');
+    const result = await (await loaded).json();
+    expect(result.data.page.filter).toBe(filter);
+    expect(result.data.page.searchTotal).toBeUndefined();
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('status', { name: '正在加载邮件' })).toBeHidden();
+    await checkHeading(390, []);
+    await checkHeading(1440, []);
+  }
+  await filters.getByRole('button', { name: '全部', exact: true }).press('Enter');
+  await checkHeading(1440, totals);
+  await page.getByRole('searchbox', { name: '搜索邮件' }).fill('subject:"E2E Inbox Welcome"');
+  await expect(page.locator('.fm-list-scroll').getByRole('listitem')).toHaveCount(1);
+  await checkHeading(1440, ['1 个结果']);
+  await checkHeading(390, ['1 个结果']);
+  await assertNoConsoleErrors(consoleErrors);
 });
 
 test.describe('reader verification', () => {

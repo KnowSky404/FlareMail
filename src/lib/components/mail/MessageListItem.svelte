@@ -186,7 +186,7 @@
       <label class="row-select fm-touch-target grid min-h-8 min-w-8 cursor-pointer shrink-0 place-items-center">
         <span class="sr-only">{t('mail.select', { subject: itemSubject })}</span>
         <input
-          class="size-4 accent-[var(--fm-primary)]"
+          class="fm-mail-check"
           type="checkbox"
           disabled={pending}
           checked={selectedForBulk}
@@ -213,7 +213,7 @@
         {#if isDraft}
           <Avatar name={counterpart}><FileText class="size-4" aria-hidden="true" /></Avatar>
         {:else}
-          <Avatar name={counterpart} tone={isUnread ? 'primary' : 'neutral'} />
+          <Avatar name={counterpart} tone="sender" />
         {/if}
       </span>
       <span class="row-content min-w-0 flex-1">
@@ -279,7 +279,7 @@
         disabled={pending}
         onclick={handleStar}
       >
-        <Star class={`size-4 ${isStarred ? 'fill-[var(--fm-brand-orange)]' : ''}`} color={isStarred ? 'var(--fm-brand-orange-strong)' : 'currentColor'} aria-hidden="true" />
+        <Star class={`size-[17px] ${isStarred ? 'fill-[var(--fm-brand-orange)]' : ''}`} color={isStarred ? 'var(--fm-brand-orange-strong)' : 'currentColor'} aria-hidden="true" />
       </IconButton>
       </span>
     {/if}
@@ -308,9 +308,19 @@
 <style>
   .mail-list-item {
     padding-inline: 12px 4px;
+    border-color: var(--fm-hairline);
   }
   .mail-list-item-button { min-height: calc(var(--row-height) - 1px); }
-  .row-sender { font-size: 0.9375rem; line-height: 1.3334; }
+  .row-sender { font-size: 0.9375rem; font-weight: 550; line-height: 1.4; }
+  .row-content { line-height: 1.45; }
+  .row-avatar { flex: none; }
+  .row-avatar :global(.fm-avatar) { font-size: 0.875rem; }
+  .row-meta { font-weight: 450; }
+  .row-subject { font-weight: 450; }
+  .row-select { border-radius: var(--radius-md); }
+  .row-select:hover { background: var(--fm-surface-pressed); }
+  .row-select + .mail-list-item-button { padding-left: 4px; }
+  .mail-list-item-button:focus-visible { outline-offset: -3px; border-radius: var(--radius-md); }
   .row-preview { font-size: 0.8125rem; line-height: 1.385; }
   .unread-row :is(.row-sender, .row-subject) { font-weight: 650; }
   .mail-list-item:not(.unread-row) .row-sender,
@@ -318,34 +328,48 @@
   .row-actions { display: none; }
   .row-star :global(button:focus-visible), .row-actions :global(button:focus-visible) { outline-offset: -2px; }
   .row-actions.draft-actions, .row-secondary-action { display: inline-flex; }
-  .bulk-selected { background: var(--fm-surface-pressed); }
+  .mail-list-item.bulk-selected { background: var(--fm-primary-soft); }
+  .mail-list-item.bulk-selected:hover { background: var(--fm-surface-pressed); }
   .mail-list-item.fm-selected {
     background: var(--fm-surface-selected);
     box-shadow: inset 3px 0 var(--fm-primary);
     --fm-text-muted: var(--fm-text-secondary);
   }
 
-  .mail-list-item.wide-row { padding-right: 8px; }
-  .wide-row .row-avatar { display: none; }
+  .mail-list-item.wide-row { padding-right: 12px; }
+  .wide-row .row-avatar { margin-right: 4px; }
+  .wide-row .row-avatar :global(.fm-avatar) { width: 32px; height: 32px; }
   .wide-row .row-actions { display: inline-flex; }
   .wide-row .row-content {
     display: grid;
-    grid-template-columns: minmax(0, 24%) minmax(0, auto) minmax(0, 1fr) max-content;
+    grid-template-columns: clamp(7.25rem, 14cqi, 13.5rem) minmax(0, max-content) minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
   }
   .wide-row .row-sender-line { display: contents; }
-  .wide-row .row-meta { grid-column: 4; grid-row: 1; min-width: 4.5rem; }
-  .wide-row .row-subject { max-width: min(26vw, 24rem); }
+  .wide-row .row-sender { font-size: 0.875rem; }
+  .wide-row .row-meta { grid-column: 4; grid-row: 1; font-size: 0.8125rem; }
+  .wide-row .row-subject { max-width: min(30cqi, 24rem); }
+  .wide-row .row-preview { overflow: hidden; font-size: 0.875rem; }
+  .wide-row .row-preview::before { content: '–'; margin-right: 3px; }
   @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+    /* Share the trailing slot with the date. Keep the star and all click
+       targets fixed when the pointer crosses into a different row. */
+    .wide-row .row-actions:not(.draft-actions) { min-width: 96px; justify-content: flex-end; }
     .wide-row:not(:hover, :focus-within) .row-actions:not(.draft-actions) {
       opacity: 0;
       pointer-events: none;
     }
+    .wide-row:not(:hover, :focus-within):has(.row-actions:not(.draft-actions)) .row-meta {
+      position: absolute;
+      right: 20px;
+      pointer-events: none;
+    }
+    :global([data-density='compact']) .wide-row .row-avatar { display: none; }
   }
   @media (max-width: 767px) {
-    .row-select + .mail-list-item-button { padding-inline: 0 4px; column-gap: 4px; }
-    .row-avatar :global(.fm-avatar) { width: 28px; height: 28px; }
+    .row-select + .mail-list-item-button { padding-inline: 0 4px; column-gap: 6px; }
+    .row-avatar :global(.fm-avatar) { width: 28px; height: 28px; font-size: 0.8125rem; }
   }
   @media (forced-colors: active) {
     .fm-selected { border-inline-start: 3px solid Highlight; }

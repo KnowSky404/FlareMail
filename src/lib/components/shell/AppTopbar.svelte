@@ -225,7 +225,7 @@
     position: relative;
     z-index: 40;
     display: grid;
-    grid-template-columns: 208px minmax(240px, 720px) minmax(172px, 1fr);
+    grid-template-columns: 192px minmax(240px, 760px) minmax(172px, 1fr);
     align-items: center;
     height: var(--fm-desktop-topbar-height);
     gap: var(--space-4);
@@ -234,8 +234,8 @@
   }
 
   .identity {
-    --brand-mark-size: 32px;
-    --brand-wordmark-size: 18px;
+    --brand-mark-size: 34px;
+    --brand-wordmark-size: 20px;
   }
 
   .topbar :global(.fm-menu-trigger[aria-expanded="true"]) { background: var(--fm-primary-soft); color: var(--fm-primary); }

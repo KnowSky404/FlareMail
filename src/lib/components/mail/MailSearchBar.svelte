@@ -93,7 +93,7 @@
       {#if mailSearch.busy}
         <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
       {:else}
-        <Search class="size-4" />
+        <Search class="size-[17px]" />
       {/if}
     </span>
     <input
@@ -147,7 +147,7 @@
     title={t('mail.searchHelp')}
     onclick={() => helpOpen = true}
   >
-    <CircleHelp class="size-4" aria-hidden="true" />
+    <CircleHelp class="size-[17px]" aria-hidden="true" />
   </button>
 </div>
 
@@ -173,11 +173,14 @@
 
 <style>
   input.fm-field {
-    height: 36px;
+    height: 40px;
+    border-color: var(--fm-control-edge);
     padding-right: 36px;
     border-radius: var(--radius-lg);
     background: var(--fm-search-surface);
   }
+  input.fm-field:hover { border-color: var(--fm-border-strong); }
+  kbd { border-color: var(--fm-control-edge); background: var(--fm-surface); }
   input.fm-field:focus { border-color: var(--fm-focus); background: var(--fm-surface); }
   .leading-icon:has(+ input:focus) { color: var(--fm-primary); }
   input:focus ~ kbd { visibility: hidden; }
