@@ -376,6 +376,11 @@ for (const change of ['refresh', 'bulk reclassification']) {
     await expect(row).toBeVisible();
     const detail = page.getByRole('region', { name: '邮件详情' });
     await expect(detail).toBeHidden();
+    const requests: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'GET' && path === '/api/workspace/messages/e2e-inbox-message') requests.push(path);
+    });
     if (change === 'refresh') {
       removed = true;
       await page.evaluate(() => {
@@ -391,6 +396,8 @@ for (const change of ['refresh', 'bulk reclassification']) {
     await expect(row).toHaveCount(0);
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(detail.getByText('选择一封邮件开始阅读')).toBeVisible();
+    await expect(detail.getByRole('heading', { name: 'E2E Inbox Welcome', exact: true })).toHaveCount(0);
+    expect(requests).toEqual([]);
     await assertNoConsoleErrors(consoleErrors);
   });
 }

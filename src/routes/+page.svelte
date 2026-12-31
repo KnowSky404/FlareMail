@@ -1139,6 +1139,10 @@
   });
   const keepSplitReader = $derived(readingLayout === 'split' &&
     retainedSplitMessageId !== null && retainedSplitMessageId === selectedMessage?.id);
+  // A split layout can nominate its first row even on a device that has
+  // never displayed a reader. Only a mounted reader or a link owns a target.
+  const hasReaderTarget = $derived(messageReaderVisible || keepSplitReader ||
+    Boolean(urlMessageId && urlMessageId === selectedMessage?.id));
   const selectedThreadMessages = $derived(selectedMessage && selectedThread && activeSection !== 'trash' && activeSection !== 'profile'
     ? threadDetailMessages(mailbox, activeSection, activeMessages, selectedMessage) : selectedMessage ? [selectedMessage] : []);
   const selectedReplyAllAvailable = $derived(Boolean(
@@ -1194,7 +1198,7 @@
 
   $effect.pre(() => {
     const scope = readerScope;
-    const verify = authenticated && !authExpired && readerBlocked;
+    const verify = authenticated && !authExpired && readerBlocked && hasReaderTarget;
     untrack(() => {
       if (readerCheckScope !== null && readerCheckScope !== scope) {
         // Retire this opening even across A → B → A. An already dispatched
@@ -2318,8 +2322,6 @@
   function verifyReader(current: MailMessage, freshPage?: Promise<MailboxPage | undefined>) {
     targetMessageRequest.cancel();
     readActivation.suppress(current.id);
-    selectedMessageId = current.id;
-    deepLinkedMessage = current;
     unverifiedReaders.add(readerKey(current));
     deepLinkedRefreshError = null;
     if (current.source === 'inbound') inboundDetailCache.invalidate(current.id);
@@ -2327,6 +2329,14 @@
       workspaceBodyCache.invalidate(bodyCacheKey(current, false));
       if (current.folder === 'sent') deliveryDetailCache.invalidate(current.id);
     }
+    // Invalidate the cache even for an unopened row. Defer the detail
+    // request until an actual opening, and let a refreshed list drop it.
+    if (!hasReaderTarget) {
+      clearRetainedMessage(current.id);
+      return;
+    }
+    selectedMessageId = current.id;
+    deepLinkedMessage = current;
     return reconcileReader(current, freshPage);
   }
 
