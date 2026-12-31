@@ -279,9 +279,16 @@ test.describe('mail resource management', () => {
     await dialog.getByRole('button', { name: /取消|Cancel/u }).click();
     const discardAfterFailure = page.locator('#discard-mail-resource-changes');
     await expect(discardAfterFailure).toBeVisible();
+    await discardAfterFailure.getByRole('button', { name: /继续编辑|Keep editing/u }).press('Escape');
+    await expect(discardAfterFailure).toBeHidden();
+    await expect(dialog).toBeVisible();
+    await expect(nameInput).toHaveValue('Preserved draft');
+    await dialog.getByRole('button', { name: /取消|Cancel/u }).press('Enter');
+    await expect(discardAfterFailure).toBeVisible();
     await discardAfterFailure.getByRole('button', { name: /放弃更改|Discard changes/u }).click();
     await expect(dialog).toBeHidden();
     await expect(trigger).toBeFocused();
+    expect(posts).toHaveLength(1);
 
     const row = page.locator('[data-address-id="00000000-0000-4000-8000-000000000022"]');
     await row.getByRole('button', { name: /编辑名称与签名|Edit name and signature/u }).click();
