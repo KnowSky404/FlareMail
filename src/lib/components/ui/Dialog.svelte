@@ -145,7 +145,7 @@
 </script>
 
 {#if open}
-  <div class={cn('fixed inset-0 z-50', anchorElement ? 'overflow-hidden overscroll-contain' : 'grid place-items-center bg-[var(--fm-overlay)] p-2 sm:p-4', backdropClass)} role="presentation" onclick={(event) => { if (isTopOverlay(overlayToken) && closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
+  <div class={cn('fixed inset-0 z-50', anchorElement ? 'overflow-hidden overscroll-contain' : 'grid grid-cols-1 grid-rows-1 place-items-center bg-[var(--fm-overlay)] p-2 sm:p-4', backdropClass)} role="presentation" onclick={(event) => { if (isTopOverlay(overlayToken) && closeOnBackdrop && event.target === event.currentTarget) onClose?.(); }}>
     <div
       id={dialogId}
       bind:this={dialogElement}
@@ -154,7 +154,7 @@
         'fm-modal-panel flex flex-col border border-[var(--fm-border)] bg-[var(--fm-surface)]',
         anchorElement
           ? 'fm-anchored-panel fixed overflow-y-auto overscroll-contain rounded-[var(--radius-lg)] shadow-[var(--fm-shadow-menu)]'
-          : 'max-h-[min(94dvh,48rem)] w-full overflow-hidden rounded-[var(--radius-xl)] shadow-[var(--fm-shadow-overlay)]',
+          : 'max-h-[min(100%,94dvh,48rem)] w-full overflow-hidden rounded-[var(--radius-xl)] shadow-[var(--fm-shadow-overlay)]',
         sizeClasses[size], className
       )}
       role="dialog"

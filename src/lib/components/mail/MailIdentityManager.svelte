@@ -1092,9 +1092,9 @@
   .resource-manager :global([role="menuitem"]:hover:not(:disabled)) { background: var(--fm-surface-hover); }
   .resource-manager :global([role="menuitem"]:disabled) { opacity: .5; }
   .identity-form { display: grid; gap: 12px; font-size: 14px; }
-  /* Keep the form actions in view on short screens. With less than 20em
-     of height, allow the entire dialog to scroll, including long errors. */
-  @media (min-height: 20em) and (max-height: 480px) {
+  /* A zoomed panel may be short even on a tall screen. With less than
+     20em of viewport height, scroll the whole dialog instead. */
+  @media (min-height: 20em) {
     :global(.fm-modal-panel > div):has(> .identity-form) {
       flex: 1 1 auto;
       min-height: 7rem;

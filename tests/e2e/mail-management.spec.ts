@@ -1464,6 +1464,8 @@ test.describe('mail resource management', () => {
     await page.locator('#add-mail-address').click();
     const zoomDialog = page.locator('#add-mail-address-dialog');
     await expect(zoomDialog).toBeVisible();
+    await expect(zoomDialog).toBeInViewport({ ratio: 0.99 });
+    await expect(zoomDialog.locator('footer')).toBeInViewport({ ratio: 0.99 });
     const zoomInput = zoomDialog.getByLabel(/地址前缀|Address prefix|邮件地址或本地部分|Mail address or local part/u);
     await zoomInput.fill('zoom-interaction');
     await expect(zoomInput).toHaveValue('zoom-interaction');
