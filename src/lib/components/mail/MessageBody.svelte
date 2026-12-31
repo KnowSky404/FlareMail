@@ -43,7 +43,7 @@
   .message-plain-body {
     max-width: min(72ch, 42em);
     font-size: 1rem;
-    line-height: 1.7;
+    line-height: 1.625;
     text-wrap: pretty;
     overflow-wrap: anywhere;
   }
