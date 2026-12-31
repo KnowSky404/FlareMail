@@ -1112,10 +1112,15 @@ test('does not retain a split reader after clearing search after a late archive 
     });
     expect(movedElsewhere.ok()).toBe(true);
 
-    const firstSearch = page.waitForRequest(matchesSearch);
-    await page.getByRole('button', { name: '清除搜索', exact: true }).click();
-    await firstSearch;
-    await expect(detail.getByRole('heading', { name: original.subject, exact: true })).toBeVisible();
+    const clear = page.getByRole('button', { name: '清除搜索', exact: true });
+    await expect(clear).toBeEnabled();
+    await Promise.all([page.waitForRequest(matchesSearch), clear.click()]);
+    // Leaving a query must immediately retire its reader, even if an older
+    // archive is still pending. The new scope has not returned any rows yet.
+    await expect(page.getByRole('status', { name: '正在加载邮件' })).toBeVisible();
+    await expect(detail.getByRole('heading', { name: original.subject, exact: true })).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: '归档', exact: true })).toHaveCount(0);
+    await expect(row(page, original.subject)).toHaveCount(0);
     const retrySearch = page.waitForRequest(matchesSearch);
     const conflict = page.waitForResponse((response) => response.url().endsWith('/api/workspace/mailbox/mutate') && response.status() === 404);
     archive.release();

@@ -3,6 +3,8 @@
     scope: string;
     query: string;
     busy: boolean;
+    disabled: boolean;
+    invalid: boolean;
     shortcutsEnabled: boolean;
     onQueryChange: (query: string) => void;
     onCompositionChange: (active: boolean) => void;
@@ -17,14 +19,14 @@
   import { useLocale } from '$lib/i18n/runtime.svelte';
   import { limitWorkspaceSearchQuery } from '$lib/client/workspace-url-controller';
 
-  let { mailSearch, disabled = false, id = 'mail-search' }: {
+  let { mailSearch, id = 'mail-search' }: {
     mailSearch: MailSearch;
-    disabled?: boolean;
     id?: string;
   } = $props();
 
   const { t } = useLocale();
   const query = $derived(mailSearch.query);
+  const disabled = $derived(mailSearch.disabled);
   let searchInput = $state<HTMLInputElement>();
   let helpButton = $state<HTMLButtonElement>();
   let helpOpen = $state(false);
@@ -109,6 +111,7 @@
       spellcheck="false"
       class="fm-field w-full pl-9 text-sm"
       aria-describedby={`${id}-hint`}
+      aria-invalid={mailSearch.invalid || undefined}
       aria-keyshortcuts={mailSearch.shortcutsEnabled && !disabled ? '/' : undefined}
       aria-busy={mailSearch.busy}
       onkeydown={handleKeydown}
@@ -136,7 +139,7 @@
     {:else if mailSearch.shortcutsEnabled && id === 'mail-search-desktop'}
       <kbd aria-hidden="true" class="pointer-events-none absolute right-2 top-1/2 inline-grid size-5 -translate-y-1/2 place-items-center rounded border border-[var(--fm-border-strong)] text-xs text-[var(--fm-text-muted)]">/</kbd>
     {/if}
-    <span class="sr-only" id={`${id}-hint`}>{t('mail.searchHint')}</span>
+    <span class="sr-only" id={`${id}-hint`}>{mailSearch.invalid ? t('mail.invalidSearchHelp') : t('mail.searchHint')}</span>
   </div>
   <button
     bind:this={helpButton}

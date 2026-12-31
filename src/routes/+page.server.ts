@@ -5,7 +5,7 @@ import { loadWorkspaceSnapshot } from '$lib/server/workspace';
 import { parseMailboxQuery } from '$lib/server/workspace/mailbox-query';
 import { parseBoolean } from '$lib/server/config/env';
 import { telegramConfigurationSummary } from '$lib/server/telegram/config';
-import { classifyRuntimeError, runtimeUnavailableState } from '$lib/server/http/api';
+import { ApiError, classifyRuntimeError, runtimeUnavailableState } from '$lib/server/http/api';
 import type { RuntimeState } from '$lib/domain/runtime-state';
 
 const mailFolders: MailboxSection[] = ['inbox', 'sent', 'drafts', 'archive', 'starred', 'label'];
@@ -107,6 +107,11 @@ export const load: PageServerLoad = async ({ platform, locals, url }) => {
       lastTimestamp: latest?.sentAt ?? null
     };
   } catch (error) {
+    // A reload can capture a half-typed shallow URL. Only the authenticated
+    // page gets an editor. Do not retry without q or fetch a linked message.
+    if (error instanceof ApiError && (error.code === 'INVALID_SEARCH_QUERY' || error.code === 'QUERY_TOO_LONG')) {
+      return { ...emptyData({ state: 'ready', requestId }), invalidSearch: true };
+    }
     const classified = classifyRuntimeError(error);
     if (classified.status < 500) throw error;
     const runtimeState = runtimeUnavailableState(classified, requestId);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MailSearchRecovery from '$lib/components/mail/MailSearchRecovery.svelte';
   import DeliveryNotificationsMenu from '$lib/components/shell/DeliveryNotificationsMenu.svelte';
   import { DeliveryNotifications } from '$lib/client/delivery-notifications.svelte';
   import type { DeliveryAttentionAction } from '$lib/domain/mail';
@@ -114,7 +115,7 @@
   import { isEditableShortcutTarget, WorkspaceShortcutController, type WorkspaceShortcutAction } from '$lib/client/workspace-shortcuts';
   import { ToastController, type ToastMessage, type ToastTone } from '$lib/client/toast-controller';
   import { TrashController } from '$lib/client/trash-controller';
-  import { limitWorkspaceSearchQuery, readWorkspaceUrl, updateWorkspaceUrl as buildWorkspaceUrl, type WorkspaceUrlState } from '$lib/client/workspace-url-controller';
+  import { limitWorkspaceSearchQuery, readWorkspaceUrl, updateWorkspaceUrl as buildWorkspaceUrl, workspaceSearchScope, type WorkspaceUrlState } from '$lib/client/workspace-url-controller';
   import { WorkspaceSnapshotController } from '$lib/client/workspace-snapshot-controller';
   import { createWorkspaceSync, WORKSPACE_SESSION_ENDED_EVENT, type WorkspaceSyncController } from '$lib/client/workspace-sync';
   import { LOCALE_CHANGE_EVENT } from '$lib/client/locale-preferences';
@@ -138,7 +139,6 @@
     createReplyAllComposeInput,
     createReplyComposeInput,
     hasDistinctReplyAllRecipients,
-    parseMailSearchQuery,
     selectInitialComposeSenderAddressId,
     serializeAddressList,
     type DeliveryDetail,
@@ -406,8 +406,9 @@
   let loginError = $state('');
   let profileStatus = $state('');
   let pending = $state(false);
+  let archivingRow = $state(false);
   let mailboxLoading = $state(false);
-  let mailboxError = $state<'load' | 'page' | null>(null);
+  let mailboxError = $state<'load' | 'page' | 'search' | null>(null);
   let mailboxLoadingMore = $state(false);
   let mailboxRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let workspaceSync: WorkspaceSyncController | null = null;
@@ -673,6 +674,7 @@
   const urlManagementView = $derived(urlState.managementView);
   const urlManagementDomainId = $derived(urlState.managementDomainId);
   const urlQuery = $derived(urlState.query);
+  const searchScope = $derived(workspaceSearchScope(urlQuery));
   const urlFilter = $derived(urlState.filter);
   const urlCategory = $derived(urlState.category);
   const urlIdentityFilter = $derived(urlState.identityFilter);
@@ -686,7 +688,7 @@
 
   function armLinkedRead(state: WorkspaceUrlState, resume = false) {
     if (!state.messageId || state.section === 'profile' || state.section === 'trash' ||
-        parseMailSearchQuery(state.query).filters.is.includes('trash')) return;
+        workspaceSearchScope(state.query) !== 'mail') return;
     readActivation.open({ id: state.messageId, generation: workspaceAuthGeneration, scope: readScope(state, 1), link: true });
     if (resume) readActivation.suppress(state.messageId);
     readActivationRevision++;
@@ -703,10 +705,10 @@
   // Only the validated query on the displayed page determines the state of
   // search results. The search input can already contain the next query.
   const readingTrash = $derived(activeSection === 'trash' ||
-    Boolean(displayedMailboxPage?.query && parseMailSearchQuery(displayedMailboxPage.query).filters.is.includes('trash')));
+    workspaceSearchScope(displayedMailboxPage?.query ?? '') === 'trash');
   // A cancelled or failed navigation can leave the last page in memory.
   // Only expose it to rows, keyboard navigation and bulk controls in its own scope.
-  const pagingDisabled = $derived(activeSection !== 'trash' && !matchesActiveMailboxScope(displayedMailboxPage));
+  const pagingDisabled = $derived(activeSection !== 'trash' && (searchScope === 'invalid' || !matchesActiveMailboxScope(displayedMailboxPage)));
   const listRefreshing = $derived(activeSection === 'trash' ? trashRefreshing : mailboxRefreshing);
   const listLoading = $derived(activeSection === 'trash'
     ? trashLoading && (!trashLoaded || !trashItems.length)
@@ -718,6 +720,8 @@
     shortcutsEnabled: singleKeyShortcuts,
     query: searchQuery,
     busy: Boolean(searchQuery.trim()) && (listLoading || listRefreshing),
+    disabled: authExpired || (pending && !archivingRow),
+    invalid: mailboxError === 'search' && searchScope === 'invalid',
     onQueryChange: handleSearchQueryChange,
     onCompositionChange: handleSearchComposition
   });
@@ -753,6 +757,7 @@
   $effect(() => {
     const section = urlSection;
     const query = urlQuery;
+    const invalid = searchScope === 'invalid';
     const filter = urlFilter;
     const identity = urlIdentityFilter;
     const label = urlLabelId;
@@ -763,6 +768,13 @@
       dismissRefreshNotice();
       if (section === 'profile' || section === 'trash') { mailboxController.cancel(); return; }
       mailboxError = null;
+      if (invalid) {
+        mailboxController.cancel();
+        // Use the normal IME-aware delay so a half-typed operator does not
+        // produce a request or an announcement between keystrokes.
+        debounceSearch(() => { mailboxError = 'search'; });
+        return;
+      }
       const navigate = () => { void mailboxController.navigate(section, query, filter, identity, label, category); };
       if (mailboxPages?.[section]?.query !== query && query.trim()) {
         mailboxController.cancel();
@@ -874,7 +886,7 @@
       !authenticated ||
       authExpired ||
       !targetId || section !== urlSection || !sameIdentityScope(urlIdentityFilter, mailIdentityFilter) ||
-      parseMailSearchQuery(urlQuery).filters.is.includes('trash') ||
+      searchScope !== 'mail' ||
       section === 'profile' ||
       section === 'trash' ||
       (section !== 'inbox' && section !== 'archive' && section !== 'sent' && section !== 'drafts' &&
@@ -1107,9 +1119,9 @@
     );
   });
   const selectedMessage = $derived.by(() => {
-    if (activeSection !== urlSection || !sameIdentityScope(urlIdentityFilter, mailIdentityFilter)) return null;
+    if (searchScope === 'invalid' || activeSection !== urlSection || !sameIdentityScope(urlIdentityFilter, mailIdentityFilter)) return null;
     if (readingTrash) return selectedRow;
-    if (parseMailSearchQuery(urlQuery).filters.is.includes('trash')) return null;
+    if (searchScope === 'trash') return null;
     const id = selectedMessageId ?? selectedRow?.id;
     if (!id) return null;
     const draft = targetsDraft(id);
@@ -1989,6 +2001,7 @@
     identityFilter: MailboxIdentityFilter | null = mailIdentityFilter,
     preservePage = false
   ) {
+    if (workspaceSearchScope(query) === 'invalid') return;
     clearMailboxRefreshTimer();
     if (!authenticated || authExpired || folder === 'profile' || folder === 'trash') return;
     mailboxRefreshTimer = setTimeout(() => {
@@ -2103,6 +2116,9 @@
     if (pending || message.folder !== 'inbox') return;
     readActivation.suppress(message.id);
     const authGeneration = workspaceAuthGeneration;
+    // One row has an immutable target. A new search can safely leave it
+    // behind, while mutations and changes to a bulk scope remain locked.
+    archivingRow = true;
     pending = true;
     try {
       let section = activeSection;
@@ -2132,6 +2148,7 @@
       if (authGeneration === workspaceAuthGeneration) notifyError(error, t('notify.bulkFailed'));
       if (error instanceof ClientApiError && error.code === 'MAILBOX_MESSAGE_NOT_FOUND') void refreshArchiveScope();
     } finally {
+      archivingRow = false;
       pending = false;
     }
   }
@@ -2176,6 +2193,7 @@
   }
 
   async function refreshWorkspace(announce = true, preservePage = false, verifyLabels = false) {
+    if (searchScope === 'invalid') return;
     const review = announce || verifyLabels ? bulkLabelReview : null;
     dismissRefreshNotice();
     const revision = refreshRevision;
@@ -2423,7 +2441,7 @@
     metricsCache.clear();
     const current = selectedMessage && (!event.id || event.id === selectedMessage.id) ? selectedMessage : null;
     const active = current && (!urlMessageId || urlMessageId === current.id) && activeSection !== 'profile' && !readingTrash &&
-      !parseMailSearchQuery(urlQuery).filters.is.includes('trash') ? current : null;
+      searchScope === 'mail' ? current : null;
     if (event.id && !active) invalidateMessageCaches(event.id);
     if (!active && urlMessageId && (!event.id || event.id === urlMessageId)) {
       targetMessageRequest.cancel();
@@ -3684,7 +3702,7 @@
       urlId: urlMessageId,
       message,
       eligible: Boolean(authenticated && !authExpired && !readerBlocked && !readingTrash && activeSection !== 'profile' &&
-        !parseMailSearchQuery(urlQuery).filters.is.includes('trash') && mailboxViewScope === readUrlScope(urlState) &&
+        searchScope === 'mail' && mailboxViewScope === readUrlScope(urlState) &&
         !isTurningCurrentPage() && (!pagingDisabled || linked) && message && messageMatchesIdentity(message) &&
         deepLinkedRefreshError !== message.id),
       foreground: readDocumentVisible && messageReaderVisible && !composeOpen && !navigationOpen && !aboutOpen &&
@@ -4688,7 +4706,7 @@
 
     mailboxController.invalidateAttention();
     // The pager only rebuilds through page two, so leave deeper pages visible on focus.
-    if (!showingAttention || (background && mailboxPageNumber > 2)) return;
+    if (!showingAttention || searchScope === 'invalid' || (background && mailboxPageNumber > 2)) return;
 
     const current = selectedMessage;
     if (current && messageReaderVisible) {
@@ -5114,6 +5132,8 @@
   <span class="sr-only" aria-live="polite">{authenticated ? workspaceAnnouncement : ''}</span>
   {#if data.runtimeState.state === 'unavailable'}
     <RuntimeUnavailableView state={data.runtimeState} />
+  {:else if 'invalidSearch' in data && data.invalidSearch}
+    <MailSearchRecovery url={currentWorkspaceUrl} />
   {:else if !authenticated}
     <LoginView
       authConfigured={data.authConfigured}

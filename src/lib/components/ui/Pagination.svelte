@@ -5,7 +5,7 @@
 
   let { page = 1, hasPrevious = false, hasNext = false, pending = false, totalPages,
     empty = false, onPrevious, onNext }: {
-    page?: number; hasPrevious?: boolean; hasNext?: boolean; pending?: boolean; totalPages?: number;
+    page?: number | null; hasPrevious?: boolean; hasNext?: boolean; pending?: boolean; totalPages?: number;
     empty?: boolean; onPrevious?: () => void | Promise<unknown>; onNext?: () => void | Promise<unknown>;
   } = $props();
   const i18n = useLocale();
@@ -14,9 +14,13 @@
 
 <nav class="pagination" aria-label={t('pagination.label')} aria-busy={pending}>
   <Button variant="secondary" size="sm" disabled={!hasPrevious || pending} onclick={() => void onPrevious?.()}>{t('settings.previousPage')}</Button>
-  <span role="status" aria-live="polite">{empty && !hasPrevious && !hasNext ? t('pagination.empty') : totalPages
-    ? t('settings.resourcePage', { page: formatNumber(page, i18n.locale), pages: formatNumber(totalPages, i18n.locale) })
-    : t('pagination.current', { page: formatNumber(page, i18n.locale) })}</span>
+  {#if page === null}
+    <span aria-hidden="true">…</span>
+  {:else}
+    <span role="status" aria-live="polite">{empty && !hasPrevious && !hasNext ? t('pagination.empty') : totalPages
+      ? t('settings.resourcePage', { page: formatNumber(page, i18n.locale), pages: formatNumber(totalPages, i18n.locale) })
+      : t('pagination.current', { page: formatNumber(page, i18n.locale) })}</span>
+  {/if}
   <Button variant="secondary" size="sm" disabled={!hasNext || pending} onclick={() => void onNext?.()}>{t('settings.nextPage')}</Button>
 </nav>
 
