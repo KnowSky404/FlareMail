@@ -1606,6 +1606,13 @@ test('reads three email views with explicit unsafe HTML and a private display re
 test('keeps reading space when a message has many labels', async ({ page, consoleErrors }, testInfo) => {
   test.setTimeout(90_000);
   await login(page);
+  // Earlier label workflows can already have tagged this shared fixture.
+  const initial = await page.request.get('/api/workspace/mailbox?folder=inbox&category=all&limit=100');
+  expect(initial.ok()).toBe(true);
+  const messages: { id: string; userLabels?: { id: string }[] }[] = (await initial.json()).data.page.messages;
+  const fixture = messages.find(message => message.id === 'email:e2e-html-inbox-message');
+  expect(fixture).toBeDefined();
+  const originalCount = fixture?.userLabels?.length ?? 0;
   let createdIds: string[] = [];
   try {
     const seeded = await page.evaluate(async () => {
@@ -1643,7 +1650,7 @@ test('keeps reading space when a message has many labels', async ({ page, consol
     await expect(detail.getByRole('button', { name: '纯文本' })).toBeInViewport();
     const summary = detail.locator('.applied-labels');
     await expect(summary.locator('bdi')).toHaveCount(2);
-    await expect(summary).toContainText('+34');
+    await expect(summary.getByText('+' + (originalCount + createdIds.length - 2), { exact: true })).toBeVisible();
     await detail.getByRole('button', { name: '邮件信息', exact: true }).click();
     await expect(detail.locator('.message-header-labels').getByText(/^E2E Header Stress /u)).toHaveCount(36);
     const moreLabels = detail.locator('summary').filter({ hasText: /另外 \d+ 个标签/u });
