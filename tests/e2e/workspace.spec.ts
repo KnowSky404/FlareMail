@@ -842,6 +842,14 @@ async function installTelegramApiMock(page: Page) {
   };
 }
 
+async function expectTelegramRateLimit(page: Page) {
+  const alert = page.getByRole('alert').filter({ hasText: 'Telegram 操作过于频繁，请稍后再试。' });
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText('telegram-e2e-error');
+  await expect(alert).not.toContainText('模拟 Telegram 限流');
+  return alert;
+}
+
 async function openSettings(page: Page) {
   await selectSettings(page);
   await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
@@ -3082,10 +3090,11 @@ test('binds, confirms, enables, tests, and unbinds Telegram from a non-default m
 
   telegram.setTestFailure(true);
   await page.getByRole('button', { name: '发送测试通知' }).click();
-  await expect(page.getByRole('alert').filter({ hasText: '模拟 Telegram 限流' })).toBeVisible();
+  const rateLimitAlert = await expectTelegramRateLimit(page);
   telegram.setTestFailure(false);
   await page.getByRole('button', { name: '发送测试通知' }).click();
   await expect(page.getByRole('status').filter({ hasText: '测试通知已发送' })).toBeVisible();
+  await expect(rateLimitAlert).toHaveCount(0);
 
   page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: '解除绑定' }).click();
@@ -3110,11 +3119,11 @@ test('keeps Telegram binding polling alive beyond one minute and recovers from a
   }
   telegram.failNextSettings();
   await page.clock.runFor(5_000);
-  await expect(page.getByRole('alert').filter({ hasText: '模拟 Telegram 限流' })).toBeVisible();
+  const rateLimitAlert = await expectTelegramRateLimit(page);
   telegram.receiveStart();
   await page.clock.runFor(5_000);
   await expect(page.getByRole('button', { name: '确认绑定', exact: true })).toBeVisible();
-  await expect(page.getByRole('alert').filter({ hasText: '模拟 Telegram 限流' })).toHaveCount(0);
+  await expect(rateLimitAlert).toHaveCount(0);
 });
 
 test('refreshes Telegram binding when returning to the page even after a reload lost the link', async ({ page }, testInfo) => {
