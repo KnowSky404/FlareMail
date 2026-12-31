@@ -364,7 +364,7 @@ test('keeps remote image controls reachable in the English standalone reader at 
   await expect(page.locator('iframe[title="Safe HTML message body"]')).toHaveAttribute('src', /mode=safe$/u);
 });
 
-test('closes display options when keyboard navigation selects another cached HTML message', async ({ page, baseURL }, testInfo) => {
+test('keeps keyboard navigation inside display options until dismissed, then switches cached HTML messages safely', async ({ page, baseURL }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'Uses the desktop split reader to cache both messages.');
   expect(new URL(baseURL!).hostname).toBe('127.0.0.1');
   await page.route('https://tracker.example/**', (route) => route.fulfill({ status: 204 }));
@@ -405,8 +405,16 @@ test('closes display options when keyboard navigation selects another cached HTM
     await options.click();
     await reader.getByRole('menuitem', { name: '加载本邮件 HTTPS 图片', exact: true }).click();
     await options.press('ArrowDown');
-    await expect(reader.getByRole('menuitem', { name: '阻止远程图片', exact: true })).toBeFocused();
-
+    const blockImages = reader.getByRole('menuitem', { name: '阻止远程图片', exact: true });
+    await expect(blockImages).toBeFocused();
+    // A popup owns the keyboard. An accidental shortcut must not transfer an
+    // image permission or apply the focused command to a different message.
+    await page.keyboard.press('j');
+    await expect(blockImages).toBeFocused();
+    await expect(reader.getByRole('heading', { name: 'E2E HTML Safety', level: 1 })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(options).toBeFocused();
+    await expect(options).toHaveAttribute('aria-expanded', 'false');
     await page.keyboard.press('j');
     await expect(reader.getByRole('heading', { name: 'E2E Deep Link Target', level: 1 })).toBeFocused();
     await expect(options).toHaveAttribute('aria-expanded', 'false');
